@@ -102,10 +102,15 @@ their listeners:
 }
 ```
 
-`pilot_db` is the 19 kHz pilot above the noise, `noise_db` the receiver noise
-measured in the empty band at 62 kHz, as the minimum over the last second so
-that bursts of neighbour splatter do not count (full stereo below -44 dB, mono
-above -32 dB), `stereo_percent` the current L-R gain. `neighbour_khz`/`neighbour_db`
+`pilot_db` is the 19 kHz pilot above the noise. `noise_db` is the receiver
+noise the blend works with (full stereo below -44 dB, mono above -32 dB): the
+lower of two probes, the empty band at 62 kHz (`noise_62k_db`) and the guard
+band between the pilot and the stereo sidebands at 21.2 kHz (`noise_21k_db`,
+14.5 dB lower for the same noise), taken as the minimum over the last second.
+Splatter from a neighbour 100 kHz away reaches 62 kHz with every loud
+passage but not 21 kHz, multipath products the other way round, so the
+clean probe wins and the blend does not pump with somebody's programme.
+`stereo_percent` is the current L-R gain. `neighbour_khz`/`neighbour_db`
 is the strongest signal beyond +-75 kHz and its level relative to the wanted
 station (below -10 dB it is just the station's own sidebands).
 

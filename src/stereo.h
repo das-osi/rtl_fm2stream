@@ -18,9 +18,10 @@ struct stereo
 {
 	float lpf_h[ST_TAPS];
 	/* pilot and noise resonators (phasor, local oscillator step, three one-pole stages) */
-	struct cplx2 z19, w19, y19[3], z62, w62, y62[3];
-	float a19, a62;
-	double p19_acc, n62_acc;
+	struct cplx2 z19, w19, y19[3], z62, w62, y62[3], z21, w21, y21[3];
+	float a19, a62, a21;
+	double p19_acc, n62_acc, n21_acc;
+	float n62_raw_db, n21_raw_db;	/* the two probes of the last block, for the status */
 	int acc_n;
 	float p19_db, n62_db;
 	float n62_hist[12];				/* last 12 block readings (1 s): the floor is their minimum */

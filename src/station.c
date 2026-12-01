@@ -408,6 +408,8 @@ void station_json(struct station *s, struct jbuf *j)
 	if (s->if_auto) { jb_key(j, "neighbour_khz"); jb_int(j, s->nb_khz); jb_key(j, "neighbour_db"); jb_num(j, s->nb_db); }
 	jb_key(j, "pilot_db"); jb_num(j, s->st.p19_db - s->st.n62_db);
 	jb_key(j, "noise_db"); jb_num(j, s->st.n62_db);
+	jb_key(j, "noise_62k_db"); jb_num(j, s->st.n62_raw_db);
+	jb_key(j, "noise_21k_db"); jb_num(j, s->st.n21_raw_db);
 	jb_key(j, "stereo_percent"); jb_num(j, 100.0 * s->st.gain);
 	jb_key(j, "dsp_cpu_percent"); jb_num(j, s->cpu_percent);
 	jb_key(j, "chunk_queue"); jb_int(j, s->qcount);

@@ -31,9 +31,11 @@ void stereo_init(struct stereo *s, int deemphasis_us)
 	fir_lowpass(s->lpf_h, ST_TAPS, 16000, ST_IN_RATE);
 	w = PI2 * 19000.0f / ST_IN_RATE; s->w19.re = cosf(w); s->w19.im = sinf(w);
 	w = PI2 * 62000.0f / ST_IN_RATE; s->w62.re = cosf(w); s->w62.im = sinf(w);
-	s->z19.re = s->z62.re = 1.0f;
+	w = PI2 * 21200.0f / ST_IN_RATE; s->w21.re = cosf(w); s->w21.im = sinf(w);
+	s->z19.re = s->z62.re = s->z21.re = 1.0f;
 	s->a19 = 1.0f - expf(-PI2 * 300.0f / ST_IN_RATE);
 	s->a62 = 1.0f - expf(-PI2 * 1000.0f / ST_IN_RATE);
+	s->a21 = 1.0f - expf(-PI2 * 300.0f / ST_IN_RATE);		/* narrow: the pilot is only 2.2 kHz away (-52 dB after three poles) */
 	s->p19_db = -20; s->n62_db = -60;
 	s->de_a = 1.0f - expf(-1.0f / (ST_OUT_RATE * deemphasis_us * 1e-6f));	/* 50 us Europe, 75 us Americas */
 	/* 75 kHz deviation (2.45 rad/sample) maps to -0.2 dBFS, i.e. full mono modulation (90 %) to -1.1 dBFS */
@@ -47,20 +49,32 @@ static void blend_update(struct stereo *s)
 {
 	float p19 = 10.0f * log10f((float) (s->p19_acc / s->acc_n) + 1e-20f);
 	float n62 = 10.0f * log10f((float) (s->n62_acc / s->acc_n) + 1e-20f);
+	float n21 = 10.0f * log10f((float) (s->n21_acc / s->acc_n) + 1e-20f);
 	float target, m;
-	s->p19_acc = s->n62_acc = 0;
+	s->p19_acc = s->n62_acc = s->n21_acc = 0;
 	s->acc_n = 0;
 	/* keep the oscillators on the unit circle */
 	m = sqrtf(s->z19.re * s->z19.re + s->z19.im * s->z19.im); if (m > 0) { s->z19.re /= m; s->z19.im /= m; }
 	m = sqrtf(s->z62.re * s->z62.re + s->z62.im * s->z62.im); if (m > 0) { s->z62.re /= m; s->z62.im /= m; }
+	m = sqrtf(s->z21.re * s->z21.re + s->z21.im * s->z21.im); if (m > 0) { s->z21.re /= m; s->z21.im /= m; }
 
 	/*
-	 * Receiver noise is stationary; what makes the 62 kHz reading jump around
-	 * are neighbour splatter and intermodulation products that come and go
-	 * with somebody's programme. The minimum over the last second is the
-	 * floor underneath them, so the blend follows the actual noise instead of
-	 * pumping with every burst.
+	 * Two probes of the receiver noise: the empty band at 62 kHz, and the
+	 * guard band between the pilot and the L-R sidebands at 21.2 kHz (300 Hz
+	 * wide). FM noise rises with frequency and the probe is narrower, so the
+	 * 21.2 kHz reading sits 14.5 dB lower for the same noise (measured with
+	 * pilot-only test signals); brought onto the 62 kHz scale, the lower of
+	 * the two is the estimate. A neighbour 100 kHz away sweeps its
+	 * splatter into the 62 kHz band with every loud passage but almost never
+	 * down to 21 kHz, while multipath products hit 21 kHz and leave 62 kHz
+	 * alone, so whichever probe is clean wins and the blend no longer pumps
+	 * with somebody's programme. The minimum over the last second then
+	 * removes what short bursts remain.
 	 */
+	s->n62_raw_db = n62;
+	s->n21_raw_db = n21;
+	n21 += 14.5f;
+	if (n21 < n62) n62 = n21;
 	if (s->warm < 3) { int k; for (k = 0; k < 12; k++) s->n62_hist[k] = n62; }
 	s->n62_hist[s->n62_pos] = n62;
 	s->n62_pos = (s->n62_pos + 1) % 12;
@@ -106,8 +120,10 @@ int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
 
 		resonate(x, &s->w19, &s->z19, s->a19, s->y19);
 		resonate(x, &s->w62, &s->z62, s->a62, s->y62);
+		resonate(x, &s->w21, &s->z21, s->a21, s->y21);
 		s->p19_acc += s->y19[2].re * s->y19[2].re + s->y19[2].im * s->y19[2].im;
 		s->n62_acc += s->y62[2].re * s->y62[2].re + s->y62[2].im * s->y62[2].im;
+		s->n21_acc += s->y21[2].re * s->y21[2].re + s->y21[2].im * s->y21[2].im;
 		s->acc_n++;
 
 		/* pilot phasor c = z19 * y19; cos(2 phi) = Re(c^2)/|c|^2 is the 38 kHz subcarrier */
