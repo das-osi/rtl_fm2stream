@@ -41,6 +41,8 @@ void stereo_init(struct stereo *s, int deemphasis_us)
 	/* 75 kHz deviation (2.45 rad/sample) maps to -0.2 dBFS, i.e. full mono modulation (90 %) to -1.1 dBFS */
 	s->out_scale = 0.98f / (PI2 * FULL_DEVIATION / ST_IN_RATE);
 	s->blend_enabled = 1;
+	s->hiblend = 1;
+	fir_lowpass(s->split_h, ST_SPLIT_TAPS, 2000, ST_OUT_RATE);
 	s->use_62k = 1;
 	/*
 	 * A noise reading N corresponds to an unweighted stereo signal-to-noise ratio of about -N - 2 dB
@@ -162,7 +164,23 @@ int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
 				l += s->lpf_h[k] * ps[-k];
 				d += s->lpf_h[k] * pd[-k];
 			}
-			d *= g;
+			if (s->hiblend)
+			{
+				/* frequency-dependent blend: L-R is split at 2 kHz with a linear-phase FIR (the high part
+				 * is the exact remainder; a filter with phase shift would wreck the separation), L+R is
+				 * delayed to match. The highs go to mono over the first half of the blend range, the lows,
+				 * which carry most of the stereo image, over the second. */
+				float lo = 0, glo = g < 0.5f ? 2 * g : 1, ghi = g > 0.5f ? 2 * g - 1 : 0, dc;
+				int k, p = s->split_pos;
+				s->split_d[p] = s->split_d[p + ST_SPLIT_TAPS] = d;
+				s->split_l[p] = l;
+				for (k = 0; k < ST_SPLIT_TAPS; k++) lo += s->split_h[k] * s->split_d[p + 1 + k];
+				dc = s->split_d[p + 1 + ST_SPLIT_TAPS / 2];								/* L-R delayed by half the filter */
+				l = s->split_l[(p + 1 + ST_SPLIT_TAPS / 2) % ST_SPLIT_TAPS];			/* L+R likewise */
+				s->split_pos = (p + 1) % ST_SPLIT_TAPS;
+				d = lo * glo + (dc - lo) * ghi;
+			}
+			else d *= g;
 			g += gstep;
 			left = l + d;
 			right = l - d;

@@ -218,6 +218,7 @@ static void parse_stream_options(const char *path, struct station_config *cfg)
 			if (klen == 2 && !strncmp(key, "if", 2)) { if (!strncmp(eq + 1, "auto", 4)) cfg->if_bw_khz = 0; else if (channel_valid_if_bandwidth((int) v)) cfg->if_bw_khz = (int) v; }
 			else if (klen == 5 && !strncmp(key, "blend", 5)) cfg->blend = v != 0;
 			else if (klen == 4 && !strncmp(key, "mono", 4)) cfg->mono = v != 0;
+			else if (klen == 7 && !strncmp(key, "hiblend", 7)) cfg->flat_blend = v == 0;
 			else if (klen == 4 && !strncmp(key, "gain", 4) && v >= 0 && v <= 50) { cfg->agc = 0; cfg->gain_tenth_db = (int) (v * 10 + 0.5); }
 			else if (klen == 3 && !strncmp(key, "agc", 3)) cfg->agc = v != 0;
 		}

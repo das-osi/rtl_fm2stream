@@ -138,7 +138,12 @@ band between the pilot and the stereo sidebands at 21.2 kHz (`noise_21k_db`,
 Splatter from a neighbour 100 kHz away reaches 62 kHz with every loud
 passage but not 21 kHz, multipath products the other way round, so the
 clean probe wins and the blend does not pump with somebody's programme.
-`stereo_percent` is the current L-R gain. `multipath_percent` is the part of the IF envelope's ripple that moves in step
+`stereo_percent` is the blend position. The blend is frequency dependent:
+over the first half of the range (100..50 %) only the part of L-R above
+2 kHz goes to mono, over the second half the rest (`stereo_high_percent`,
+`stereo_low_percent`). At 56 % that measured 24 dB of separation at 1 kHz
+instead of 11 dB with an equal blend, the same total noise and 9 dB less of
+it above 3 kHz. `--flat-blend` or `?hiblend=0` gives the equal blend. `multipath_percent` is the part of the IF envelope's ripple that moves in step
 with the station's own modulation: an echo makes the envelope a function of
 the instantaneous frequency, noise and neighbours do not (they show up in
 `envelope_ripple_percent`, the total, instead). With synthetic echoes 5 %

@@ -399,6 +399,7 @@ int station_start(struct station *s, struct device *dev, uint32_t freq, const st
 	spectrum_init(&s->spec);
 	demod_init(&s->dem);
 	stereo_init(&s->st, cfg->deemphasis_us);
+	s->st.hiblend = !cfg->flat_blend;
 	s->st.force_mono = cfg->mono || s->chan.if_bw_khz <= 80;
 	s->st.use_62k = s->chan.if_bw_khz >= 150;
 	s->st.blend_enabled = cfg->blend;
@@ -515,6 +516,8 @@ void station_json(struct station *s, struct jbuf *j)
 	jb_key(j, "noise_62k_db"); jb_num(j, s->st.n62_raw_db);
 	jb_key(j, "noise_21k_db"); jb_num(j, s->st.n21_raw_db);
 	jb_key(j, "stereo_percent"); jb_num(j, 100.0 * s->st.gain);
+	jb_key(j, "stereo_low_percent"); jb_num(j, s->st.hiblend ? (s->st.gain < 0.5f ? 200.0 * s->st.gain : 100.0) : 100.0 * s->st.gain);
+	jb_key(j, "stereo_high_percent"); jb_num(j, s->st.hiblend ? (s->st.gain > 0.5f ? 200.0 * s->st.gain - 100.0 : 0.0) : 100.0 * s->st.gain);
 	jb_key(j, "dsp_cpu_percent"); jb_num(j, s->cpu_percent);
 	jb_key(j, "chunk_queue"); jb_int(j, s->qcount);
 	jb_key(j, "chunk_drops"); jb_int(j, s->chunk_drops);

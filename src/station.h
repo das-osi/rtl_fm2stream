@@ -33,6 +33,7 @@ struct station_config
 	int flac_blocksize;
 	int blend;
 	int mono;						/* force mono */
+	int flat_blend;					/* blend all of L-R equally instead of the highs first */
 	double idle_timeout_s;
 	int deemphasis_us;				/* 50 or 75 */
 	const char *dump_mpx;			/* debug: write the 192 kHz MPX (float32) to this file, NULL = off */

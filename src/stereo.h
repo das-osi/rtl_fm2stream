@@ -14,6 +14,8 @@
 
 struct cplx2 { float re, im; };
 
+#define ST_SPLIT_TAPS	33		/* odd: 2 kHz low-pass at 48 kHz for the frequency-dependent blend */
+
 struct stereo
 {
 	float lpf_h[ST_TAPS];
@@ -29,6 +31,9 @@ struct stereo
 	int n62_pos;
 	int warm, pilot;
 	float gain, gain_prev, target;
+	int hiblend;					/* blend the highs of L-R to mono first */
+	float split_h[ST_SPLIT_TAPS], split_d[2 * ST_SPLIT_TAPS], split_l[ST_SPLIT_TAPS];
+	int split_pos;
 	/* delay lines for the sum and difference low-pass filters */
 	float sum_buf[ST_MAX_IN + ST_TAPS];
 	float dif_buf[ST_MAX_IN + ST_TAPS];
