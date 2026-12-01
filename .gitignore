@@ -1,0 +1,6 @@
+build/
+*.o
+*.flac
+*.wav
+*.bin
+*.f32

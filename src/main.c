@@ -1,0 +1,114 @@
+/*
+ * rtl_fm2stream: FM broadcast receiver for RTL-SDR sticks that serves stations
+ * as FLAC streams over HTTP, one receiver per station, any number of listeners.
+ *
+ * Copyright (C) 2026 das-osi and contributors
+ *
+ * This program is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by the Free
+ * Software Foundation; either version 2 of the License, or (at your option)
+ * any later version. See LICENSE.
+ *
+ * The discriminator, de-emphasis and stereo/RDS approach descend from rtl_fm
+ * (rtl-sdr project, GPL-2.0-or-later) and rtl_fm_streamer.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <signal.h>
+#include <getopt.h>
+#include <pthread.h>
+#include "devices.h"
+#include "channel.h"
+#include "http.h"
+#include "log.h"
+
+#define VERSION "0.1.0"
+
+static void usage(const char *prog)
+{
+	fprintf(stderr,
+		"rtl_fm2stream %s\n"
+		"usage: %s [options]\n"
+		"  -p, --port N          HTTP port (default 2346)\n"
+		"  -b, --bind ADDR       bind address (default 0.0.0.0)\n"
+		"  -g, --gain DB         fixed tuner gain in dB instead of the software AGC\n"
+		"      --max-gain DB     highest gain the AGC may use (default 40.2)\n"
+		"      --if-bw KHZ       IF bandwidth: 80, 110, 150, 200 or 250 (default 250)\n"
+		"      --flac-level N    FLAC compression level 0..8 (default 2)\n"
+		"      --flac-block N    FLAC block size in samples (default 2048 = 43 ms)\n"
+		"      --no-blend        full stereo regardless of signal quality\n"
+		"      --idle S          release a receiver after S seconds without listeners (default 5)\n"
+		"  -d, --device LIST     RTL-SDR sticks to use, by index or serial, comma separated (default: all)\n"
+		"      --max-sticks N    use at most N RTL-SDR sticks\n"
+		"      --file PATH       replay an rtl_sdr recording (1.536 MS/s u8 IQ) instead of a stick;\n"
+		"                        may be given several times, one virtual receiver each\n"
+		"      --dump-mpx FILE   debug: write the demodulated MPX (float32, 192 kHz) to FILE\n"
+		"  -v, --verbose         debug logging\n"
+		"streams:  http://host:port/stream/<MHz>.flac   status: http://host:port/api/status\n",
+		VERSION, prog);
+}
+
+int main(int argc, char **argv)
+{
+	static const struct option opts[] = {
+		{ "port", 1, 0, 'p' }, { "bind", 1, 0, 'b' }, { "gain", 1, 0, 'g' }, { "max-gain", 1, 0, 'G' },
+		{ "if-bw", 1, 0, 'I' }, { "flac-level", 1, 0, 'L' }, { "flac-block", 1, 0, 'B' }, { "no-blend", 0, 0, 'N' },
+		{ "idle", 1, 0, 'T' }, { "max-sticks", 1, 0, 'M' }, { "device", 1, 0, 'd' }, { "file", 1, 0, 'F' }, { "dump-mpx", 1, 0, 'D' }, { "verbose", 0, 0, 'v' },
+		{ "help", 0, 0, 'h' }, { 0, 0, 0, 0 } };
+	struct station_config cfg = { 1, 280, 402, 250, 2, 2048, 1, 5.0, NULL };
+	const char *bind_addr = "0.0.0.0";
+	const char *files[MAX_DEVICES];
+	int n_files = 0, port = 2346, max_sticks = 0, c;
+	const char *stick_list = NULL;
+	sigset_t set;
+	int sig;
+
+	while ((c = getopt_long(argc, argv, "p:b:g:d:vh", opts, NULL)) != -1)
+	{
+		switch (c)
+		{
+		case 'p': port = atoi(optarg); break;
+		case 'b': bind_addr = optarg; break;
+		case 'g': cfg.agc = 0; cfg.gain_tenth_db = (int) (atof(optarg) * 10); break;
+		case 'G': cfg.max_gain_tenth_db = (int) (atof(optarg) * 10); break;
+		case 'I': cfg.if_bw_khz = atoi(optarg); break;
+		case 'L': cfg.flac_level = atoi(optarg); break;
+		case 'B': cfg.flac_blocksize = atoi(optarg); break;
+		case 'N': cfg.blend = 0; break;
+		case 'T': cfg.idle_timeout_s = atof(optarg); break;
+		case 'D': cfg.dump_mpx = optarg; break;
+		case 'M': max_sticks = atoi(optarg); break;
+		case 'd': stick_list = optarg; break;
+		case 'F': if (n_files < MAX_DEVICES) files[n_files++] = optarg; break;
+		case 'v': log_set_level(LOG_DEBUG); break;
+		default: usage(argv[0]); return c == 'h' ? 0 : 1;
+		}
+	}
+	if (!channel_valid_if_bandwidth(cfg.if_bw_khz))
+	{
+		LOGE("--if-bw must be 80, 110, 150, 200 or 250");
+		return 1;
+	}
+
+	/* signals are handled synchronously in main; threads inherit the mask */
+	sigemptyset(&set);
+	sigaddset(&set, SIGINT);
+	sigaddset(&set, SIGTERM);
+	sigaddset(&set, SIGPIPE);
+	pthread_sigmask(SIG_BLOCK, &set, NULL);
+
+	LOGI("rtl_fm2stream %s", VERSION);
+	if (devices_init(files, n_files, max_sticks, stick_list) == 0)
+	{
+		LOGE("no receiver found (no RTL-SDR stick free, and no --file given)");
+		return 1;
+	}
+	if (http_start(bind_addr, port, &cfg)) return 1;
+
+	sigwait(&set, &sig);
+	LOGI("signal %d, shutting down", sig);
+	http_stop();
+	devices_close();
+	return 0;
+}

@@ -1,0 +1,43 @@
+/*
+ * Stereo decoder with blend: MPX (rad/sample at 192 kHz) -> L/R at 48 kHz, de-emphasised,
+ * as floats in -1..1. The 38 kHz subcarrier is regenerated from the pilot (narrow
+ * resonator, phase doubled); the stereo blend scales L-R by the signal quality.
+ */
+#ifndef STEREO_H
+#define STEREO_H
+
+#define ST_IN_RATE		192000		/* = MPX_RATE */
+#define ST_OUT_RATE		48000
+#define ST_DECIM		4
+#define ST_TAPS			128
+#define ST_MAX_IN		4096
+
+struct cplx2 { float re, im; };
+
+struct stereo
+{
+	float lpf_h[ST_TAPS];
+	/* pilot and noise resonators (phasor, local oscillator step, three one-pole stages) */
+	struct cplx2 z19, w19, y19[3], z62, w62, y62[3];
+	float a19, a62;
+	double p19_acc, n62_acc;
+	int acc_n;
+	float p19_db, n62_db;
+	int warm, pilot;
+	float gain, gain_prev;
+	/* delay lines for the sum and difference low-pass filters */
+	float sum_buf[ST_MAX_IN + ST_TAPS];
+	float dif_buf[ST_MAX_IN + ST_TAPS];
+	int decim_phase;
+	/* de-emphasis */
+	float de_a, de_l, de_r;
+	float out_scale;
+	/* settings and readings */
+	int blend_enabled;
+	float stereo_db, mono_db;		/* blend thresholds on the noise reading */
+};
+
+void stereo_init(struct stereo *s);
+/* returns the number of stereo frames written to out (interleaved L,R floats) */
+int stereo_process(struct stereo *s, const float *mpx, int n, float *out);
+#endif

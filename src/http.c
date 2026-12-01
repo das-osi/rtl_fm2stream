@@ -1,0 +1,400 @@
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <errno.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <math.h>
+#include <pthread.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
+#include "http.h"
+#include "log.h"
+
+#define MAX_EVENTS 64
+
+static struct
+{
+	int listen_fd, epoll_fd, wake_fd;
+	pthread_t thread;
+	volatile int running;
+	struct station_config cfg;
+	struct station stations[MAX_STATIONS];
+	int active[MAX_STATIONS];
+	struct client *clients;
+	int port;
+} H;
+
+void http_wake(void)
+{
+	uint64_t one = 1;
+	if (write(H.wake_fd, &one, sizeof(one)) < 0) { /* nothing to do */ }
+}
+
+static void set_nonblock(int fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK); }
+
+static void epoll_set(struct client *c, int out)
+{
+	struct epoll_event ev;
+	ev.events = EPOLLIN | EPOLLRDHUP | (out ? EPOLLOUT : 0);
+	ev.data.ptr = c;
+	epoll_ctl(H.epoll_fd, EPOLL_CTL_MOD, c->fd, &ev);
+	c->want_out = out;
+}
+
+static void client_close(struct client *c, const char *why)
+{
+	struct client **pp;
+	LOGI("%s: %s", c->peer, why);
+	if (c->station) station_remove_client(c->station, c);
+	epoll_ctl(H.epoll_fd, EPOLL_CTL_DEL, c->fd, NULL);
+	for (pp = &H.clients; *pp; pp = &(*pp)->gnext)
+		if (*pp == c) { *pp = c->gnext; break; }
+	client_free(c);
+}
+
+/* push queued data; manage EPOLLOUT; close on error or overflow */
+static int service_client(struct client *c)
+{
+	int r;
+	if (c->overflow) { client_close(c, "client too slow, dropped"); return -1; }
+	r = client_flush(c);
+	if (r < 0) { client_close(c, "connection lost"); return -1; }
+	if (r == 0 && c->close_after_flush) { client_close(c, "done"); return -1; }
+	if (r == 1 && !c->want_out) epoll_set(c, 1);
+	else if (r == 0 && c->want_out) epoll_set(c, 0);
+	return 0;
+}
+
+static void send_simple(struct client *c, int code, const char *status, const char *ctype, const char *body)
+{
+	char hdr[512];
+	int n = snprintf(hdr, sizeof(hdr), "HTTP/1.0 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
+			"Access-Control-Allow-Origin: *\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+			code, status, ctype, strlen(body));
+	client_enqueue_bytes(c, hdr, (size_t) n);
+	client_enqueue_bytes(c, body, strlen(body));
+	c->state = CL_RESPONSE;
+	c->close_after_flush = 1;
+}
+
+/* --- stations --- */
+
+static struct station *station_find(uint32_t freq)
+{
+	int i;
+	for (i = 0; i < MAX_STATIONS; i++)
+		if (H.active[i] && H.stations[i].freq == freq) return &H.stations[i];
+	return NULL;
+}
+
+static struct station *station_create(uint32_t freq, const struct station_config *cfg)
+{
+	int i;
+	struct device *d;
+	for (i = 0; i < MAX_STATIONS; i++) if (!H.active[i]) break;
+	if (i == MAX_STATIONS) return NULL;
+	d = device_acquire();
+	if (!d) return NULL;
+	if (station_start(&H.stations[i], d, freq, cfg)) { device_release(d); return NULL; }
+	H.active[i] = 1;
+	return &H.stations[i];
+}
+
+static void station_destroy(struct station *s)
+{
+	struct device *d = s->dev;
+	int i = (int) (s - H.stations);
+	station_stop(s);
+	device_release(d);
+	H.active[i] = 0;
+}
+
+static void reap_idle_stations(void)
+{
+	int i;
+	double now = now_s();
+	for (i = 0; i < MAX_STATIONS; i++)
+	{
+		struct station *s = &H.stations[i];
+		if (!H.active[i]) continue;
+		if (s->nclients == 0 && now - s->idle_since > H.cfg.idle_timeout_s)
+		{
+			LOGI("station %.1f MHz idle for %.0f s, releasing %s", s->freq / 1e6, H.cfg.idle_timeout_s, s->dev->src.name);
+			station_destroy(s);
+		}
+	}
+}
+
+/* --- requests --- */
+
+static const char *find_header(const char *req, const char *name)
+{
+	size_t n = strlen(name);
+	const char *p = req;
+	while ((p = strcasestr(p, name)) != NULL)
+	{
+		if ((p == req || p[-1] == '\n') && p[n] == ':')
+		{
+			p += n + 1;
+			while (*p == ' ' || *p == '\t') p++;
+			return p;
+		}
+		p += n;
+	}
+	return NULL;
+}
+
+/* "/stream/100.4", "/stream/100.4.flac", "/stream/100400000.flac" -> Hz, 0 if invalid; the query string is ignored here */
+static uint32_t parse_stream_freq(const char *path)
+{
+	char tmp[256], *q;
+	double v;
+	size_t n;
+	if (strncmp(path, "/stream/", 8)) return 0;
+	snprintf(tmp, sizeof(tmp), "%s", path + 8);
+	if ((q = strchr(tmp, '?'))) *q = 0;
+	n = strlen(tmp);
+	if (n > 5 && !strcasecmp(tmp + n - 5, ".flac")) tmp[n - 5] = 0;
+	v = atof(tmp);
+	if (v <= 0) return 0;
+	if (v < 1000) v = v * 1e6;		/* MHz */
+	v = round(v / 1000.0) * 1000.0;	/* 1 kHz steps */
+	if (v < 64e6 || v > 108e6) return 0;
+	return (uint32_t) v;
+}
+
+/* per-station options in the query string: ?if=150&blend=0&gain=28.0 (used when the station is started) */
+static void parse_stream_options(const char *path, struct station_config *cfg)
+{
+	const char *q = strchr(path, '?');
+	while (q)
+	{
+		const char *key = q + 1, *eq = strchr(key, '='), *amp = strchr(key, '&');
+		if (eq && (!amp || eq < amp))
+		{
+			size_t klen = (size_t) (eq - key);
+			double v = atof(eq + 1);
+			if (klen == 2 && !strncmp(key, "if", 2) && channel_valid_if_bandwidth((int) v)) cfg->if_bw_khz = (int) v;
+			else if (klen == 5 && !strncmp(key, "blend", 5)) cfg->blend = v != 0;
+			else if (klen == 4 && !strncmp(key, "gain", 4) && v >= 0 && v <= 50) { cfg->agc = 0; cfg->gain_tenth_db = (int) (v * 10 + 0.5); }
+			else if (klen == 3 && !strncmp(key, "agc", 3)) cfg->agc = v != 0;
+		}
+		q = amp;
+	}
+}
+
+static void status_json(struct jbuf *j)
+{
+	int i;
+	jb_obj_begin(j);
+	jb_key(j, "name"); jb_str(j, "rtl_fm2stream");
+	jb_key(j, "port"); jb_int(j, H.port);
+	jb_key(j, "devices"); jb_arr_begin(j);
+	for (i = 0; i < devices_count(); i++)
+	{
+		struct device *d = devices_get(i);
+		jb_obj_begin(j);
+		jb_key(j, "name"); jb_str(j, d->src.name);
+		jb_key(j, "in_use"); jb_bool(j, d->in_use);
+		jb_obj_end(j);
+	}
+	jb_arr_end(j);
+	jb_key(j, "stations"); jb_arr_begin(j);
+	for (i = 0; i < MAX_STATIONS; i++) if (H.active[i]) station_json(&H.stations[i], j);
+	jb_arr_end(j);
+	jb_obj_end(j);
+}
+
+static void handle_request(struct client *c)
+{
+	char method[8] = "", path[256] = "";
+	const char *icy;
+	uint32_t freq;
+
+	if (sscanf(c->req, "%7s %255s", method, path) != 2) { send_simple(c, 400, "Bad Request", "text/plain", "bad request\n"); return; }
+	LOGD("%s: %s %s", c->peer, method, path);
+
+	if (!strcmp(path, "/api/status") || !strcmp(path, "/api/status/"))
+	{
+		struct jbuf j;
+		jb_init(&j);
+		status_json(&j);
+		send_simple(c, 200, "OK", "application/json", j.p);
+		jb_free(&j);
+		return;
+	}
+	if (!strcmp(path, "/") || !strcmp(path, "/index.html"))
+	{
+		send_simple(c, 200, "OK", "text/plain",
+				"rtl_fm2stream\n\n"
+				"  /stream/<MHz>.flac   FLAC audio of that station (e.g. /stream/100.4.flac)\n"
+				"  /api/status          JSON: receivers, stations, listeners, RDS\n\n"
+				"Options when a station is started, e.g. /stream/100.4.flac?if=150&blend=0&gain=28:\n"
+				"  if=80|110|150|200|250  IF bandwidth in kHz    blend=0|1  stereo blend\n"
+				"  gain=DB  fixed tuner gain (disables the AGC)   agc=0|1\n\n"
+				"Send 'Icy-MetaData: 1' to get the station name and RadioText as stream titles.\n");
+		return;
+	}
+	freq = parse_stream_freq(path);
+	if (!freq) { send_simple(c, 404, "Not Found", "text/plain", "not found\n"); return; }
+	if (strcmp(method, "GET") && strcmp(method, "HEAD")) { send_simple(c, 405, "Method Not Allowed", "text/plain", "GET only\n"); return; }
+
+	{
+		struct station *s = station_find(freq);
+		char hdr[512];
+		int n;
+		if (!s)
+		{
+			struct station_config cfg = H.cfg;
+			parse_stream_options(path, &cfg);
+			s = station_create(freq, &cfg);
+		}
+		if (!s)
+		{
+			send_simple(c, 503, "Service Unavailable", "text/plain", "all receivers are in use\n");
+			return;
+		}
+		icy = find_header(c->req, "Icy-MetaData");
+		c->wants_icy = icy && atoi(icy) == 1;
+		n = snprintf(hdr, sizeof(hdr), "HTTP/1.0 200 OK\r\nContent-Type: audio/flac\r\nCache-Control: no-cache\r\n"
+				"Connection: close\r\nicy-name: FM %.1f MHz\r\n%s\r\n", freq / 1e6,
+				c->wants_icy ? "icy-metaint: 16384\r\nicy-pub: 0\r\n" : "");
+		client_enqueue_bytes(c, hdr, (size_t) n);
+		if (!strcmp(method, "HEAD")) { c->state = CL_RESPONSE; c->close_after_flush = 1; return; }
+		c->state = CL_STREAM;
+		c->icy_count = 0;
+		station_add_client(s, c);
+		LOGI("%s: listening to %.1f MHz%s (%d listener%s)", c->peer, freq / 1e6, c->wants_icy ? " with ICY" : "",
+				s->nclients, s->nclients == 1 ? "" : "s");
+	}
+}
+
+static void on_readable(struct client *c)
+{
+	char buf[4096];
+	ssize_t n = recv(c->fd, buf, sizeof(buf), MSG_DONTWAIT);
+	if (n == 0) { client_close(c, "closed by peer"); return; }
+	if (n < 0) { if (errno != EAGAIN && errno != EINTR) client_close(c, strerror(errno)); return; }
+	if (c->state != CL_REQUEST) return;		/* ignore anything a streaming client sends */
+	if (c->req_len + (size_t) n >= sizeof(c->req) - 1) { client_close(c, "request too long"); return; }
+	memcpy(c->req + c->req_len, buf, (size_t) n);
+	c->req_len += (size_t) n;
+	c->req[c->req_len] = 0;
+	if (strstr(c->req, "\r\n\r\n") || strstr(c->req, "\n\n"))
+	{
+		handle_request(c);
+		service_client(c);
+	}
+}
+
+static void on_accept(void)
+{
+	for (;;)
+	{
+		struct sockaddr_in addr;
+		socklen_t alen = sizeof(addr);
+		int fd = accept(H.listen_fd, (struct sockaddr *) &addr, &alen);
+		struct client *c;
+		struct epoll_event ev;
+		char peer[64];
+		int one = 1;
+		if (fd < 0) return;
+		set_nonblock(fd);
+		setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+		snprintf(peer, sizeof(peer), "%s:%d", inet_ntoa(addr.sin_addr), ntohs(addr.sin_port));
+		c = client_new(fd, peer);
+		if (!c) { close(fd); continue; }
+		c->gnext = H.clients;
+		H.clients = c;
+		ev.events = EPOLLIN | EPOLLRDHUP;
+		ev.data.ptr = c;
+		epoll_ctl(H.epoll_fd, EPOLL_CTL_ADD, fd, &ev);
+	}
+}
+
+static void *http_thread(void *arg)
+{
+	struct epoll_event events[MAX_EVENTS];
+	while (H.running)
+	{
+		int n = epoll_wait(H.epoll_fd, events, MAX_EVENTS, 1000), i;
+		for (i = 0; i < n; i++)
+		{
+			if (events[i].data.ptr == NULL)
+			{
+				/* listening socket or wake-up: data.ptr is NULL for both, tell them apart by fd */
+				on_accept();
+				{
+					uint64_t v;
+					if (read(H.wake_fd, &v, sizeof(v)) > 0)
+					{
+						struct client *c, *next;
+						for (c = H.clients; c; c = next) { next = c->gnext; if (c->state == CL_STREAM) service_client(c); }
+					}
+				}
+				continue;
+			}
+			{
+				struct client *c = events[i].data.ptr;
+				if (events[i].events & (EPOLLHUP | EPOLLERR)) { client_close(c, "hangup"); continue; }
+				if (events[i].events & EPOLLIN) { on_readable(c); if (!(events[i].events & EPOLLOUT)) continue; }
+				if (events[i].events & EPOLLOUT) service_client(c);
+			}
+		}
+		reap_idle_stations();
+	}
+	return NULL;
+}
+
+int http_start(const char *bind_addr, int port, const struct station_config *cfg)
+{
+	struct sockaddr_in addr;
+	struct epoll_event ev;
+	int one = 1;
+
+	memset(&H, 0, sizeof(H));
+	H.cfg = *cfg;
+	H.port = port;
+	H.listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+	setsockopt(H.listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons((uint16_t) port);
+	if (inet_aton(bind_addr, &addr.sin_addr) == 0) { LOGE("bad bind address %s", bind_addr); return -1; }
+	if (bind(H.listen_fd, (struct sockaddr *) &addr, sizeof(addr)) < 0) { LOGE("bind %s:%d: %s", bind_addr, port, strerror(errno)); return -1; }
+	if (listen(H.listen_fd, 16) < 0) { LOGE("listen: %s", strerror(errno)); return -1; }
+	set_nonblock(H.listen_fd);
+
+	H.epoll_fd = epoll_create1(0);
+	H.wake_fd = eventfd(0, EFD_NONBLOCK);
+	ev.events = EPOLLIN; ev.data.ptr = NULL;
+	epoll_ctl(H.epoll_fd, EPOLL_CTL_ADD, H.listen_fd, &ev);
+	ev.events = EPOLLIN; ev.data.ptr = NULL;
+	epoll_ctl(H.epoll_fd, EPOLL_CTL_ADD, H.wake_fd, &ev);
+
+	H.running = 1;
+	if (pthread_create(&H.thread, NULL, http_thread, NULL)) return -1;
+	LOGI("listening on %s:%d", bind_addr, port);
+	return 0;
+}
+
+void http_stop(void)
+{
+	int i;
+	if (!H.running) return;
+	H.running = 0;
+	http_wake();
+	pthread_join(H.thread, NULL);
+	while (H.clients) client_close(H.clients, "server shutting down");
+	for (i = 0; i < MAX_STATIONS; i++) if (H.active[i]) station_destroy(&H.stations[i]);
+	close(H.listen_fd);
+	close(H.wake_fd);
+	close(H.epoll_fd);
+}

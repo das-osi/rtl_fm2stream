@@ -1,0 +1,14 @@
+[Unit]
+Description=rtl_fm2stream FM receiver (FLAC over HTTP)
+After=network.target
+
+[Service]
+Type=simple
+User=pi
+ExecStart=/usr/local/bin/rtl_fm2stream -p 2346 -d 1
+Restart=on-failure
+RestartSec=3
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target

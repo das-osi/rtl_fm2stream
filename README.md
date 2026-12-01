@@ -1,0 +1,180 @@
+# rtl_fm2stream
+
+FM broadcast receiver for RTL-SDR sticks that streams stations as FLAC over
+HTTP, built to behave like a real tuner: software AGC, a selectable IF filter,
+noise-controlled stereo blend, an RDS decoder with the station name and
+RadioText delivered as ICY stream titles, and low latency.
+
+Several sticks are supported. The first listener of a station starts a
+receiver on a free stick; further listeners of the same station share it, and
+a different station takes the next free stick. When every stick is busy, the
+request is refused with HTTP 503.
+
+Works with MPD, VLC, Poweramp and anything else that plays FLAC over HTTP.
+
+## Build
+
+Debian / Raspberry Pi OS:
+
+```
+sudo apt install build-essential cmake pkg-config libflac-dev librtlsdr-dev
+git clone https://github.com/das-osi/rtl_fm2stream
+cd rtl_fm2stream
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+sudo cmake --install build          # installs /usr/local/bin/rtl_fm2stream
+```
+
+`-DWITH_RTLSDR=OFF` builds without librtlsdr (replay of recordings only).
+
+## Run
+
+```
+rtl_fm2stream                       # all sticks, port 2346
+rtl_fm2stream -p 2346 --max-sticks 1
+```
+
+Then play `http://host:2346/stream/100.4.flac` (frequency in MHz, 1 kHz
+resolution) in any player:
+
+```
+mpc add http://host:2346/stream/100.4.flac && mpc play
+vlc http://host:2346/stream/100.4.flac
+```
+
+Players that send `Icy-MetaData: 1` (MPD, VLC, Poweramp, foobar2000, ...)
+get the RDS programme service name and RadioText as the stream title,
+`"PS - RadioText"`, updated whenever it changes.
+
+A receiver is released a few seconds after its last listener leaves
+(`--idle`).
+
+### Options
+
+```
+  -p, --port N          HTTP port (default 2346)
+  -b, --bind ADDR       bind address (default 0.0.0.0)
+  -g, --gain DB         fixed tuner gain in dB instead of the software AGC
+      --max-gain DB     highest gain the AGC may use (default 40.2)
+      --if-bw KHZ       IF bandwidth: 80, 110, 150, 200 or 250 (default 250)
+      --flac-level N    FLAC compression level 0..8 (default 2)
+      --flac-block N    FLAC block size in samples (default 2048 = 43 ms)
+      --no-blend        full stereo regardless of signal quality
+      --idle S          release a receiver after S seconds without listeners (default 5)
+  -d, --device LIST     RTL-SDR sticks to use, by index or serial, comma separated (default: all)
+      --max-sticks N    use at most N RTL-SDR sticks
+      --file PATH       replay an rtl_sdr recording (1.536 MS/s u8 IQ) instead of a stick;
+                        may be given several times, one virtual receiver each
+      --dump-mpx FILE   debug: write the demodulated MPX (float32, 192 kHz) to FILE
+  -v, --verbose         debug logging
+```
+
+Per-station overrides can be given in the stream URL when the station is
+started (the first listener decides; later listeners share the receiver as it
+is): `/stream/100.4.flac?if=150&blend=0&gain=28` with `if=80|110|150|200|250`,
+`blend=0|1`, `gain=DB` (fixed gain, disables the AGC) and `agc=0|1`.
+
+### Status
+
+`GET /api/status` returns JSON with the receivers, the running stations and
+their listeners:
+
+```json
+{
+  "name": "rtl_fm2stream", "port": 2346,
+  "devices": [ { "name": "rtlsdr:1:00000001", "in_use": true } ],
+  "stations": [ {
+    "frequency": 105600000, "device": "rtlsdr:1:00000001", "listeners": 1, "uptime_s": 7.0,
+    "gain_db": 28.0, "agc": true, "if_bandwidth_khz": 250,
+    "pilot_db": 37.4, "noise_db": -56.3, "stereo_percent": 100.0,
+    "dsp_cpu_percent": 3.2, "chunk_queue": 0, "chunk_drops": 0,
+    "latency_ms_estimate": 64.0, "flac_kbps": 897.8,
+    "rds": { "synced": true, "pi": "D123", "ps": "EXAMPLE",
+             "radiotext": "Example RadioText", "pty": 10, "pty_name": "Pop music",
+             "tp": 1, "ta": 0, "blocks_ok": 287, "blocks_bad": 13 },
+    "clients": [ { "peer": "192.168.0.10:45854", "icy": true, "queued_bytes": 0,
+                   "sent_bytes": 786258, "connected_s": 7.0 } ]
+  } ]
+}
+```
+
+`pilot_db` is the 19 kHz pilot above the noise, `noise_db` the receiver noise
+measured in the empty band at 62 kHz (full stereo below -44 dB, mono above
+-32 dB), `stereo_percent` the current L-R gain.
+
+### systemd
+
+`contrib/rtl_fm2stream.service` runs it as a service:
+
+```
+sudo cp contrib/rtl_fm2stream.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now rtl_fm2stream
+```
+
+The unit uses stick 1 (`-d 1`) so that stick 0 stays free for other
+software; edit `ExecStart` for your sticks, the port or a fixed gain. The
+service runs as the `pi` user; change `User=` to suit, that user needs access
+to the sticks (udev rules from librtlsdr, or group `plugdev`).
+
+## How it works
+
+Each stick runs at 1.536 MS/s, tuned 384 kHz above the station so the
+RTL2832's DC spike stays out of the channel. Per station one DSP thread:
+
+```
+u8 IQ 1.536 MS/s
+  -> AGC (ADC histogram: clipping / headroom -> tuner gain steps)
+  -> x j^n (shift the station to DC), 64-tap FIR, decimate by 4 -> 384 kHz complex
+  -> IF filter, 64 taps: 80 / 110 / 150 / 200 / 250 kHz wide
+  -> phase-difference discriminator
+  -> inverse-sinc equaliser + 48-tap FIR, decimate by 2 -> MPX 192 kHz
+  -> RDS decoder (57 kHz, from the pilot phasor cubed)
+  -> stereo decoder: pilot and 62 kHz noise resonators, blend, 16 kHz FIR,
+     decimate by 4, 50 us de-emphasis -> 48 kHz stereo
+  -> FLAC encoder -> listeners (one HTTP thread, epoll, per-client queues)
+```
+
+The 384 kHz intermediate rate matters: at full deviation a stereo signal
+occupies more than +-100 kHz, and demodulating at 192 kHz (as rtl_fm does)
+truncates it to +-96 kHz, which limits stereo separation to about 40 dB and
+adds distortion. The discriminator's sinc roll-off (-0.14 dB at 38 kHz) is
+equalised; without that the separation is capped at 42 dB.
+
+Measured with a synthetic 1 kHz left-only signal at 80 % modulation
+(`tools/stereo_test.sh`, 8-bit IQ with a realistic noise floor):
+
+| IF bandwidth | separation | H3     | THD+N (noise limited) |
+|-------------:|-----------:|-------:|----------------------:|
+| 250 kHz      | > 57 dB    | -80 dB | -55 dB                |
+| 200 kHz      | > 60 dB    | -68 dB | -55 dB                |
+| 150 kHz      | 38 dB      | -49 dB | -48 dB                |
+| 110 kHz      | 22 dB      | -30 dB | -30 dB                |
+| 80 kHz       | 11 dB      | -34 dB | -32 dB                |
+
+Mono at 100 % modulation: -1.5 dBFS, H3 -92 dB (250 kHz) / -70 dB (150 kHz).
+The narrow settings are for DX with neighbours at +-100/200 kHz; like a real
+tuner they trade separation and distortion for selectivity.
+
+Latency: 10.7 ms USB transfers, 10.7 ms DSP chunks, 43 ms FLAC blocks,
+about 70 ms in total before the player's own buffer. The DSP takes about 3 %
+of an x86 core per station.
+
+### RDS
+
+Groups 0A/0B (programme service name, TP/TA, PTY) and 2A/2B (RadioText) are
+decoded; the RDS character set is converted to UTF-8. The PI code is shown in
+the status and the RadioText is kept until the next complete one arrives, so
+titles do not flicker between RadioText rotations.
+
+### Testing without a stick
+
+`--file` replays an `rtl_sdr -s 1536000 -f <station + 384000>` recording in a
+loop as a virtual receiver, so everything except the tuner can be tested on
+any machine. `tools/` has the synthetic signal generator and the measurement
+script used for the table above.
+
+## License
+
+GPL-2.0-or-later. The demodulator and the stereo/RDS ideas descend from
+rtl_fm (rtl-sdr project) and rtl_fm_streamer.

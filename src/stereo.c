@@ -1,0 +1,134 @@
+#include <math.h>
+#include <string.h>
+#include "stereo.h"
+#include "fir.h"
+
+#define PI2				6.283185307179586f
+#define BLEND_PILOT_MIN_DB	6.0f
+#define DEEMPHASIS_S	50e-6f
+#define FULL_DEVIATION	75000.0f
+
+static inline void resonate(float x, const struct cplx2 *w, struct cplx2 *z, float b, struct cplx2 y[3])
+{
+	struct cplx2 t;
+	int k;
+	t.re = z->re * w->re - z->im * w->im;
+	t.im = z->re * w->im + z->im * w->re;
+	*z = t;
+	t.re = x * z->re;
+	t.im = -x * z->im;
+	for (k = 0; k < 3; k++)
+	{
+		y[k].re += b * (t.re - y[k].re);
+		y[k].im += b * (t.im - y[k].im);
+		t = y[k];
+	}
+}
+
+void stereo_init(struct stereo *s)
+{
+	float w;
+	memset(s, 0, sizeof(*s));
+	fir_lowpass(s->lpf_h, ST_TAPS, 16000, ST_IN_RATE);
+	w = PI2 * 19000.0f / ST_IN_RATE; s->w19.re = cosf(w); s->w19.im = sinf(w);
+	w = PI2 * 62000.0f / ST_IN_RATE; s->w62.re = cosf(w); s->w62.im = sinf(w);
+	s->z19.re = s->z62.re = 1.0f;
+	s->a19 = 1.0f - expf(-PI2 * 300.0f / ST_IN_RATE);
+	s->a62 = 1.0f - expf(-PI2 * 1000.0f / ST_IN_RATE);
+	s->p19_db = -20; s->n62_db = -60;
+	s->de_a = 1.0f - expf(-1.0f / (ST_OUT_RATE * DEEMPHASIS_S));
+	/* 75 kHz deviation (2.45 rad/sample) maps to -0.2 dBFS, i.e. full mono modulation (90 %) to -1.1 dBFS */
+	s->out_scale = 0.98f / (PI2 * FULL_DEVIATION / ST_IN_RATE);
+	s->blend_enabled = 1;
+	s->stereo_db = -44; s->mono_db = -32;
+}
+
+/* once per block: readings -> target L-R gain */
+static void blend_update(struct stereo *s)
+{
+	float p19 = 10.0f * log10f((float) (s->p19_acc / s->acc_n) + 1e-20f);
+	float n62 = 10.0f * log10f((float) (s->n62_acc / s->acc_n) + 1e-20f);
+	float target, m;
+	s->p19_acc = s->n62_acc = 0;
+	s->acc_n = 0;
+	/* keep the oscillators on the unit circle */
+	m = sqrtf(s->z19.re * s->z19.re + s->z19.im * s->z19.im); if (m > 0) { s->z19.re /= m; s->z19.im /= m; }
+	m = sqrtf(s->z62.re * s->z62.re + s->z62.im * s->z62.im); if (m > 0) { s->z62.re /= m; s->z62.im /= m; }
+
+	if (s->warm < 3) { s->p19_db = p19; s->n62_db = n62; s->warm++; }
+	else { s->p19_db += 0.5f * (p19 - s->p19_db); s->n62_db += 0.5f * (n62 - s->n62_db); }
+
+	if (s->pilot && s->p19_db - s->n62_db < BLEND_PILOT_MIN_DB - 2) s->pilot = 0;
+	if (!s->pilot && s->p19_db - s->n62_db > BLEND_PILOT_MIN_DB + 2) s->pilot = 1;
+
+	if (!s->pilot) target = 0;
+	else if (!s->blend_enabled) target = 1;
+	else
+	{
+		target = (s->mono_db - s->n62_db) / (s->mono_db - s->stereo_db);
+		if (target > 1) target = 1;
+		if (target < 0) target = 0;
+	}
+	if (s->warm <= 3) s->gain = target;
+	else if (target < s->gain) s->gain += 0.5f * (target - s->gain);	/* towards mono fast */
+	else s->gain += 0.08f * (target - s->gain);							/* back to stereo slowly */
+}
+
+int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
+{
+	float *sum = s->sum_buf + ST_TAPS, *dif = s->dif_buf + ST_TAPS;
+	float g = s->gain_prev, gstep;
+	int i, k, nout = 0, expect_out = (n + ST_DECIM - 1) / ST_DECIM;
+
+	if (n > ST_MAX_IN) n = ST_MAX_IN;
+	gstep = expect_out > 0 ? (s->gain - g) / expect_out : 0;
+
+	for (i = 0; i < n; i++)
+	{
+		float x = mpx[i];
+		struct cplx2 c;
+		float mag2, cos2;
+
+		resonate(x, &s->w19, &s->z19, s->a19, s->y19);
+		resonate(x, &s->w62, &s->z62, s->a62, s->y62);
+		s->p19_acc += s->y19[2].re * s->y19[2].re + s->y19[2].im * s->y19[2].im;
+		s->n62_acc += s->y62[2].re * s->y62[2].re + s->y62[2].im * s->y62[2].im;
+		s->acc_n++;
+
+		/* pilot phasor c = z19 * y19; cos(2 phi) = Re(c^2)/|c|^2 is the 38 kHz subcarrier */
+		c.re = s->z19.re * s->y19[2].re - s->z19.im * s->y19[2].im;
+		c.im = s->z19.re * s->y19[2].im + s->z19.im * s->y19[2].re;
+		mag2 = c.re * c.re + c.im * c.im;
+		cos2 = mag2 > 1e-12f ? (c.re * c.re - c.im * c.im) / mag2 : 0;
+
+		sum[i] = x;
+		dif[i] = 2.0f * x * cos2;
+
+		if (++s->decim_phase == ST_DECIM)
+		{
+			float l = 0, d = 0, left, right;
+			const float *ps = sum + i, *pd = dif + i;
+			s->decim_phase = 0;
+			for (k = 0; k < ST_TAPS; k++)
+			{
+				l += s->lpf_h[k] * ps[-k];
+				d += s->lpf_h[k] * pd[-k];
+			}
+			d *= g;
+			g += gstep;
+			left = l + d;
+			right = l - d;
+			s->de_l += s->de_a * (left - s->de_l);
+			s->de_r += s->de_a * (right - s->de_r);
+			out[2 * nout] = s->de_l * s->out_scale;
+			out[2 * nout + 1] = s->de_r * s->out_scale;
+			nout++;
+		}
+	}
+	memmove(s->sum_buf, sum + n - ST_TAPS, ST_TAPS * sizeof(float));
+	memmove(s->dif_buf, dif + n - ST_TAPS, ST_TAPS * sizeof(float));
+
+	s->gain_prev = s->gain;
+	if (s->acc_n >= 16384) blend_update(s);		/* about every 85 ms */
+	return nout;
+}

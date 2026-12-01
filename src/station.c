@@ -1,0 +1,288 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include "station.h"
+#include "log.h"
+
+extern void http_wake(void);	/* ask the HTTP thread to flush queues */
+
+static double thread_cpu_s(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+	return ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
+/* --- source thread: hand chunks to the DSP thread --- */
+
+static void on_chunk(const uint8_t *iq, size_t len, void *ctx)
+{
+	struct station *s = ctx;
+	if (len > SOURCE_CHUNK_BYTES) len = SOURCE_CHUNK_BYTES;
+	pthread_mutex_lock(&s->qm);
+	if (s->qcount == CHUNK_QUEUE)
+	{
+		/* the DSP thread is behind: drop the oldest chunk, latency matters more than continuity */
+		s->qr = (s->qr + 1) % CHUNK_QUEUE;
+		s->qcount--;
+		s->chunk_drops++;
+	}
+	memcpy(s->chunks + (size_t) s->qw * SOURCE_CHUNK_BYTES, iq, len);
+	s->chunk_len[s->qw] = len;
+	s->qw = (s->qw + 1) % CHUNK_QUEUE;
+	s->qcount++;
+	pthread_cond_signal(&s->qc);
+	pthread_mutex_unlock(&s->qm);
+}
+
+/* --- encoder output: header kept, frames fanned out --- */
+
+static void on_flac(const uint8_t *data, size_t len, int is_header, void *ctx)
+{
+	struct station *s = ctx;
+	struct sbuf *b;
+	struct client *c;
+	char title[400];
+	int frame_start = len >= 2 && data[0] == 0xFF && (data[1] & 0xFC) == 0xF8;
+
+	if (is_header)
+	{
+		pthread_mutex_lock(&s->hm);
+		if (!s->flac_header) s->flac_header = sbuf_new(data, len);
+		else
+		{
+			struct sbuf *n = sbuf_new(NULL, s->flac_header->len + len);
+			memcpy(n->data, s->flac_header->data, s->flac_header->len);
+			memcpy(n->data + s->flac_header->len, data, len);
+			sbuf_unref(s->flac_header);
+			s->flac_header = n;
+		}
+		pthread_mutex_unlock(&s->hm);
+		return;
+	}
+
+	s->flac_bytes += len;
+	if (frame_start) s->flac_frames++;
+	b = sbuf_new(data, len);
+	if (!b) return;
+	station_icy_title(s, title, sizeof(title));
+
+	pthread_mutex_lock(&s->cm);
+	for (c = s->clients; c; c = c->next)
+	{
+		if (!c->synced)
+		{
+			if (!frame_start) continue;		/* a new listener starts at a frame boundary */
+			c->synced = 1;
+		}
+		client_enqueue_stream(c, b, title);
+	}
+	pthread_mutex_unlock(&s->cm);
+	sbuf_unref(b);
+	if (s->nclients) http_wake();
+}
+
+/* --- DSP thread --- */
+
+static void *dsp_thread(void *arg)
+{
+	struct station *s = arg;
+	uint8_t *chunk = malloc(SOURCE_CHUNK_BYTES);
+	double t0 = thread_cpu_s(), w0 = now_s();
+
+	while (s->running)
+	{
+		size_t len;
+		int n_mpx, n_audio, i;
+
+		pthread_mutex_lock(&s->qm);
+		while (s->running && s->qcount == 0) pthread_cond_wait(&s->qc, &s->qm);
+		if (!s->running) { pthread_mutex_unlock(&s->qm); break; }
+		len = s->chunk_len[s->qr];
+		memcpy(chunk, s->chunks + (size_t) s->qr * SOURCE_CHUNK_BYTES, len);
+		s->qr = (s->qr + 1) % CHUNK_QUEUE;
+		s->qcount--;
+		pthread_mutex_unlock(&s->qm);
+
+		agc_process(&s->agc, chunk, len);
+		channel_process(&s->chan, chunk, len / 2);
+		n_mpx = demod_process(&s->dem, s->chan.out_re, s->chan.out_im, s->chan.out_len, s->mpx);
+		if (s->dump) fwrite(s->mpx, sizeof(float), (size_t) n_mpx, s->dump);
+		rds_process(s->rds, s->mpx, n_mpx);
+		n_audio = stereo_process(&s->st, s->mpx, n_mpx, s->audio);
+		for (i = 0; i < 2 * n_audio; i++)
+		{
+			float v = s->audio[i] * 32767.0f;
+			s->pcm[i] = v > 32767.0f ? 32767 : (v < -32768.0f ? -32768 : (int32_t) v);
+		}
+		if (n_audio > 0) flacenc_process(s->enc, s->pcm, n_audio);
+
+		if (++s->chunks_done % 94 == 0)		/* once a second */
+		{
+			double t1 = thread_cpu_s(), w1 = now_s();
+			s->cpu_percent = 100.0 * (t1 - t0) / (w1 - w0 + 1e-9);
+			t0 = t1; w0 = w1;
+		}
+	}
+	free(chunk);
+	return NULL;
+}
+
+/* --- lifecycle --- */
+
+int station_start(struct station *s, struct device *dev, uint32_t freq, const struct station_config *cfg)
+{
+	memset(s, 0, sizeof(*s));
+	s->freq = freq;
+	s->dev = dev;
+	s->cfg = *cfg;
+	s->chunks = malloc((size_t) CHUNK_QUEUE * SOURCE_CHUNK_BYTES);
+	pthread_mutex_init(&s->qm, NULL);
+	pthread_cond_init(&s->qc, NULL);
+	pthread_mutex_init(&s->hm, NULL);
+	pthread_mutex_init(&s->cm, NULL);
+
+	if (cfg->dump_mpx) s->dump = fopen(cfg->dump_mpx, "wb");
+	channel_init(&s->chan, cfg->if_bw_khz);
+	demod_init(&s->dem);
+	stereo_init(&s->st);
+	s->st.blend_enabled = cfg->blend;
+	s->rds = rds_create(MPX_RATE);
+	s->enc = flacenc_create(cfg->flac_level, cfg->flac_blocksize, on_flac, s);
+	if (!s->chunks || !s->rds || !s->enc) { LOGE("station %u: out of resources", freq); return -1; }
+
+	agc_init(&s->agc, &dev->src, cfg->agc, cfg->gain_tenth_db, cfg->max_gain_tenth_db);
+	dev->src.ops->set_freq(&dev->src, freq);
+	s->running = 1;
+	s->started_at = now_s();
+	s->idle_since = s->started_at;
+	if (pthread_create(&s->thread, NULL, dsp_thread, s)) { s->running = 0; return -1; }
+	if (dev->src.ops->start(&dev->src, on_chunk, s)) { LOGE("station %u: source failed to start", freq); station_stop(s); return -1; }
+	s->was_running = 1;
+	LOGI("station %.1f MHz started on %s (IF %d kHz, FLAC level %d)", freq / 1e6, dev->src.name, s->chan.if_bw_khz, cfg->flac_level);
+	return 0;
+}
+
+void station_stop(struct station *s)
+{
+	struct client *c;
+	if (s->was_running) s->dev->src.ops->stop(&s->dev->src);
+	pthread_mutex_lock(&s->qm);
+	s->running = 0;
+	pthread_cond_broadcast(&s->qc);
+	pthread_mutex_unlock(&s->qm);
+	if (s->thread) pthread_join(s->thread, NULL);
+	if (s->dump) fclose(s->dump);
+	for (c = s->clients; c; c = c->next) c->station = NULL;
+	flacenc_destroy(s->enc);
+	rds_destroy(s->rds);
+	if (s->flac_header) sbuf_unref(s->flac_header);
+	free(s->chunks);
+	pthread_mutex_destroy(&s->qm);
+	pthread_cond_destroy(&s->qc);
+	pthread_mutex_destroy(&s->hm);
+	pthread_mutex_destroy(&s->cm);
+	LOGI("station %.1f MHz stopped (%u chunks, %u dropped)", s->freq / 1e6, s->chunks_done, s->chunk_drops);
+	memset(s, 0, sizeof(*s));
+}
+
+void station_add_client(struct station *s, struct client *c)
+{
+	char title[400];
+	station_icy_title(s, title, sizeof(title));
+	/* the stream header counts towards the ICY metadata interval like any other body byte */
+	pthread_mutex_lock(&s->hm);
+	if (s->flac_header) client_enqueue_stream(c, s->flac_header, title);
+	pthread_mutex_unlock(&s->hm);
+	c->station = s;
+	c->synced = 0;
+	pthread_mutex_lock(&s->cm);
+	c->next = s->clients;
+	s->clients = c;
+	s->nclients++;
+	pthread_mutex_unlock(&s->cm);
+}
+
+void station_remove_client(struct station *s, struct client *c)
+{
+	struct client **pp;
+	pthread_mutex_lock(&s->cm);
+	for (pp = &s->clients; *pp; pp = &(*pp)->next)
+		if (*pp == c) { *pp = c->next; s->nclients--; break; }
+	if (s->nclients == 0) s->idle_since = now_s();
+	pthread_mutex_unlock(&s->cm);
+	c->station = NULL;
+}
+
+void station_icy_title(struct station *s, char *out, size_t size)
+{
+	struct rds_info info;
+	char *q;
+	rds_get(s->rds, &info);
+	if (info.ps[0] && info.rt[0]) snprintf(out, size, "%s - %s", info.ps, info.rt);
+	else if (info.rt[0]) snprintf(out, size, "%s", info.rt);
+	else if (info.ps[0]) snprintf(out, size, "%s", info.ps);
+	else snprintf(out, size, "FM %.1f MHz", s->freq / 1e6);
+	for (q = out; *q; q++) if (*q == '\'') *q = '`';
+}
+
+double station_latency_ms(struct station *s)
+{
+	double usb_ms = strncmp(s->dev->src.name, "rtlsdr", 6) == 0 ? 2 * 10.67 : 0;	/* transfers in flight */
+	return usb_ms + s->qcount * 10.67 + 1000.0 * s->cfg.flac_blocksize / 48000.0;
+}
+
+void station_json(struct station *s, struct jbuf *j)
+{
+	struct rds_info info;
+	char pi[8];
+	double up = now_s() - s->started_at;
+	struct client *c;
+
+	rds_get(s->rds, &info);
+	jb_obj_begin(j);
+	jb_key(j, "frequency"); jb_int(j, s->freq);
+	jb_key(j, "device"); jb_str(j, s->dev->src.name);
+	jb_key(j, "listeners"); jb_int(j, s->nclients);
+	jb_key(j, "uptime_s"); jb_num(j, up);
+	jb_key(j, "gain_db"); jb_num(j, agc_gain(&s->agc) / 10.0);
+	jb_key(j, "agc"); jb_bool(j, s->agc.enabled);
+	jb_key(j, "if_bandwidth_khz"); jb_int(j, s->chan.if_bw_khz);
+	jb_key(j, "pilot_db"); jb_num(j, s->st.p19_db - s->st.n62_db);
+	jb_key(j, "noise_db"); jb_num(j, s->st.n62_db);
+	jb_key(j, "stereo_percent"); jb_num(j, 100.0 * s->st.gain);
+	jb_key(j, "dsp_cpu_percent"); jb_num(j, s->cpu_percent);
+	jb_key(j, "chunk_queue"); jb_int(j, s->qcount);
+	jb_key(j, "chunk_drops"); jb_int(j, s->chunk_drops);
+	jb_key(j, "latency_ms_estimate"); jb_num(j, station_latency_ms(s));
+	jb_key(j, "flac_kbps"); jb_num(j, up > 0 ? 8.0 * s->flac_bytes / up / 1000.0 : 0);
+	jb_key(j, "rds"); jb_obj_begin(j);
+	jb_key(j, "synced"); jb_bool(j, info.synced);
+	snprintf(pi, sizeof(pi), "%04X", info.pi);
+	jb_key(j, "pi"); jb_str(j, info.pi ? pi : "");
+	jb_key(j, "ps"); jb_str(j, info.ps);
+	jb_key(j, "radiotext"); jb_str(j, info.rt);
+	jb_key(j, "pty"); jb_int(j, info.pty);
+	jb_key(j, "pty_name"); jb_str(j, rds_pty_name(info.pty));
+	jb_key(j, "tp"); jb_int(j, info.tp);
+	jb_key(j, "ta"); jb_int(j, info.ta);
+	jb_key(j, "blocks_ok"); jb_int(j, info.blocks_ok);
+	jb_key(j, "blocks_bad"); jb_int(j, info.blocks_bad);
+	jb_obj_end(j);
+	jb_key(j, "clients"); jb_arr_begin(j);
+	pthread_mutex_lock(&s->cm);
+	for (c = s->clients; c; c = c->next)
+	{
+		jb_obj_begin(j);
+		jb_key(j, "peer"); jb_str(j, c->peer);
+		jb_key(j, "icy"); jb_bool(j, c->wants_icy);
+		jb_key(j, "queued_bytes"); jb_int(j, (long) c->queued);
+		jb_key(j, "sent_bytes"); jb_int(j, (long) c->sent_bytes);
+		jb_key(j, "connected_s"); jb_num(j, now_s() - c->connected_at);
+		jb_obj_end(j);
+	}
+	pthread_mutex_unlock(&s->cm);
+	jb_arr_end(j);
+	jb_obj_end(j);
+}
