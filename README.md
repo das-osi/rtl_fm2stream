@@ -98,7 +98,10 @@ their listeners:
     "latency_ms_estimate": 64.0, "flac_kbps": 897.8,
     "rds": { "synced": true, "pi": "D123", "ps": "EXAMPLE",
              "radiotext": "Example RadioText", "pty": 10, "pty_name": "Pop music",
-             "tp": 1, "ta": 0, "blocks_ok": 287, "blocks_bad": 13 },
+             "tp": 1, "ta": 0, "blocks_ok": 287, "blocks_bad": 13,
+             "ecc": "E0", "country": "DE", "ptyn": "", "af_mhz": [100.4, 98.1, 103.3],
+             "clock": "2026-12-01T13:05+01:00", "clock_age_s": 12.4,
+             "groups": { "0A": 163, "1A": 11, "2A": 123, "4A": 1 } },
     "clients": [ { "peer": "192.168.0.10:45854", "icy": true, "queued_bytes": 0,
                    "sent_bytes": 786258, "connected_s": 7.0 } ]
   } ]
@@ -212,10 +215,15 @@ of an x86 core per station.
 
 ### RDS
 
-Groups 0A/0B (programme service name, TP/TA, PTY) and 2A/2B (RadioText) are
-decoded; the RDS character set is converted to UTF-8. The PI code is shown in
-the status and the RadioText is kept until the next complete one arrives, so
-titles do not flicker between RadioText rotations.
+Groups 0A/0B (programme service name, TP/TA, PTY, alternative frequencies),
+2A/2B (RadioText), 1A (extended country code, from which the country is
+derived), 4A (clock time, shown as the station's local time with its UTC
+offset and the age of the last reading) and 10A (programme type name) are
+decoded; the RDS character set is converted to UTF-8. The status also counts
+the group types received, which tells what a station transmits. A name is
+taken only from the four PS segments received in order, so a dynamic PS does
+not produce mixed names, and the RadioText is kept until the next complete
+one arrives, so titles do not flicker between RadioText rotations.
 
 ### Testing without a stick
 

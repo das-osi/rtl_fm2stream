@@ -17,6 +17,7 @@
 
 #define RDS_PS_LEN		8
 #define RDS_RT_LEN		64
+#define RDS_MAX_AF		25
 
 struct rds_info
 {
@@ -29,6 +30,16 @@ struct rds_info
 	unsigned groups;			/* groups with all four blocks valid */
 	unsigned blocks_ok, blocks_bad;
 	unsigned seq;				/* incremented whenever ps or rt change */
+	/* extras */
+	unsigned group_count[16][2];	/* [type][version A=0/B=1] */
+	int ecc;					/* extended country code, -1 = unknown */
+	char ptyn[RDS_PS_LEN * 3 + 1];	/* programme type name (group 10A), UTF-8 */
+	int af_count;				/* alternative frequencies (group 0A), kHz; 0 = none known */
+	int af_khz[RDS_MAX_AF];
+	int af_total;				/* number announced by the station, 0 = unknown */
+	int ct_valid;				/* clock time (group 4A) received */
+	int ct_year, ct_month, ct_day, ct_hour, ct_min, ct_offset_min;	/* as transmitted: local time and its UTC offset */
+	double ct_received_at;		/* CLOCK_MONOTONIC seconds when the last CT came in */
 };
 
 struct rds_state;
@@ -39,5 +50,7 @@ void rds_reset(struct rds_state *s);					/* e.g. after retuning */
 void rds_process(struct rds_state *s, const float *mpx, int n);
 void rds_get(struct rds_state *s, struct rds_info *out);
 const char *rds_pty_name(int pty);
+/* country from the PI code's first nibble and the ECC (IEC 62106 annex D, Europe), "" if unknown */
+const char *rds_country(uint16_t pi, int ecc);
 
 #endif

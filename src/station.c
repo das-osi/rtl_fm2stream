@@ -424,7 +424,8 @@ double station_latency_ms(struct station *s)
 void station_json(struct station *s, struct jbuf *j)
 {
 	struct rds_info info;
-	char pi[8];
+	char pi[16];
+	int i;
 	double up = now_s() - s->started_at;
 	struct client *c;
 
@@ -461,6 +462,29 @@ void station_json(struct station *s, struct jbuf *j)
 	jb_key(j, "ta"); jb_int(j, info.ta);
 	jb_key(j, "blocks_ok"); jb_int(j, info.blocks_ok);
 	jb_key(j, "blocks_bad"); jb_int(j, info.blocks_bad);
+	if (info.ecc >= 0) { snprintf(pi, sizeof(pi), "%02X", info.ecc); jb_key(j, "ecc"); jb_str(j, pi); }
+	jb_key(j, "country"); jb_str(j, info.pi ? rds_country(info.pi, info.ecc) : "");
+	jb_key(j, "ptyn"); jb_str(j, info.ptyn);
+	jb_key(j, "af_mhz"); jb_arr_begin(j);
+	for (i = 0; i < info.af_count; i++) jb_num(j, info.af_khz[i] / 1000.0);
+	jb_arr_end(j);
+	if (info.ct_valid)
+	{
+		char ct[48];
+		struct timespec now;
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		snprintf(ct, sizeof(ct), "%04d-%02d-%02dT%02d:%02d%+03d:%02d", info.ct_year, info.ct_month, info.ct_day, info.ct_hour, info.ct_min,
+				info.ct_offset_min / 60, abs(info.ct_offset_min) % 60);
+		jb_key(j, "clock"); jb_str(j, ct);
+		jb_key(j, "clock_age_s"); jb_num(j, now.tv_sec + now.tv_nsec * 1e-9 - info.ct_received_at);
+	}
+	jb_key(j, "groups"); jb_obj_begin(j);
+	for (i = 0; i < 16; i++)
+	{
+		if (info.group_count[i][0]) { snprintf(pi, sizeof(pi), "%dA", i); jb_key(j, pi); jb_int(j, (int) info.group_count[i][0]); }
+		if (info.group_count[i][1]) { snprintf(pi, sizeof(pi), "%dB", i); jb_key(j, pi); jb_int(j, (int) info.group_count[i][1]); }
+	}
+	jb_obj_end(j);
 	jb_obj_end(j);
 	jb_key(j, "clients"); jb_arr_begin(j);
 	pthread_mutex_lock(&s->cm);

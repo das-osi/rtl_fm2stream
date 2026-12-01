@@ -20,9 +20,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <pthread.h>
 
 #include "rds.h"
+#include "log.h"
 
 #define BAUD			1187.5
 #define PI2				6.283185307179586f
@@ -114,6 +116,9 @@ struct rds_state
 	int ps_next;					/* segment expected next; a name is taken only from four segments received in order */
 	char rt_raw[RDS_RT_LEN];
 	int rt_mask, rt_flag, rt_len;
+	char ptyn_raw[RDS_PS_LEN];
+	int ptyn_mask, ptyn_flag;
+	int af_expect;					/* AFs announced by the last method-A header, 0 = none */
 	/* exposed */
 	volatile int reset_req;
 	pthread_mutex_t m;
@@ -226,6 +231,29 @@ static void publish_text(struct rds_state *s, int with_rt)
 	pthread_mutex_unlock(&s->m);
 }
 
+/* alternative frequency codes (method A): 1..204 = 87.6 + (code-1)*0.1 MHz, 224..249 = "n AFs follow" */
+static void add_af(struct rds_state *s, int code)
+{
+	int khz, i;
+	if (code >= 224 && code <= 249) { s->af_expect = code - 224; s->info.af_total = s->af_expect; return; }
+	if (code < 1 || code > 204) return;
+	khz = 87600 + (code - 1) * 100;
+	for (i = 0; i < s->info.af_count; i++) if (s->info.af_khz[i] == khz) return;
+	if (s->info.af_count < RDS_MAX_AF) s->info.af_khz[s->info.af_count++] = khz;
+}
+
+/* modified Julian day -> calendar date (RDS clock time, group 4A) */
+static void mjd_to_date(int mjd, int *year, int *month, int *day)
+{
+	int y = (int) ((mjd - 15078.2) / 365.25);
+	int m = (int) ((mjd - 14956.1 - (int) (y * 365.25)) / 30.6001);
+	int d = mjd - 14956 - (int) (y * 365.25) - (int) (m * 30.6001);
+	int k = (m == 14 || m == 15) ? 1 : 0;
+	*year = 1900 + y + k;
+	*month = m - 1 - k * 12;
+	*day = d;
+}
+
 static void handle_group(struct rds_state *s)
 {
 	uint16_t a = s->block[0], b = s->block[1], c = s->block[2], d = s->block[3];
@@ -234,6 +262,7 @@ static void handle_group(struct rds_state *s)
 
 	pthread_mutex_lock(&s->m);
 	s->info.groups++;
+	s->info.group_count[gtype][version]++;
 	s->info.pi = a;
 	s->info.tp = (b >> 10) & 1;
 	s->info.pty = (b >> 5) & 0x1F;
@@ -245,6 +274,7 @@ static void handle_group(struct rds_state *s)
 		pthread_mutex_lock(&s->m);
 		s->info.ta = (b >> 4) & 1;
 		s->info.ms = (b >> 3) & 1;
+		if (version == 0) { add_af(s, c >> 8); add_af(s, c & 0xFF); }
 		pthread_mutex_unlock(&s->m);
 		/* stations with a dynamic PS change the text every few seconds; taking the segments as they
 		 * come would mix two texts, so a name is accepted only from segments 0,1,2,3 received in order */
@@ -260,6 +290,60 @@ static void handle_group(struct rds_state *s)
 				s->ps_next = 0;
 				publish_text(s, 0);
 			}
+		}
+	}
+	else if (gtype == 1 && version == 0)
+	{
+		/* 1A: block C variant 0 carries the extended country code in its low byte */
+		LOGD("RDS 1A: C=%04X variant %d", c, (c >> 12) & 7);
+		if (((c >> 12) & 7) == 0)
+		{
+			pthread_mutex_lock(&s->m);
+			s->info.ecc = c & 0xFF;
+			pthread_mutex_unlock(&s->m);
+		}
+	}
+	else if (gtype == 4 && version == 0)
+	{
+		/* 4A clock time: MJD = 2 bits of B + 15 bits of C, hour = 1 bit of C + 4 bits of D, minute 6 bits, offset sign + 5 half hours */
+		int mjd = ((b & 3) << 15) | (c >> 1);
+		int hour = ((c & 1) << 4) | (d >> 12);
+		int minute = (d >> 6) & 0x3F;
+		int offset = (d & 0x1F) * 30 * ((d >> 5) & 1 ? -1 : 1);
+		if (mjd > 15000 && hour < 24 && minute < 60)
+		{
+			int year, month, day;
+			struct timespec now;
+			/* the transmitted time is UTC; apply the offset to show the local time the station means */
+			long t = (long) hour * 60 + minute + offset;
+			int dayshift = t < 0 ? -1 : (t >= 1440 ? 1 : 0);
+			t -= dayshift * 1440;
+			mjd_to_date(mjd + dayshift, &year, &month, &day);
+			clock_gettime(CLOCK_MONOTONIC, &now);
+			pthread_mutex_lock(&s->m);
+			s->info.ct_valid = 1;
+			s->info.ct_year = year; s->info.ct_month = month; s->info.ct_day = day;
+			s->info.ct_hour = (int) (t / 60); s->info.ct_min = (int) (t % 60);
+			s->info.ct_offset_min = offset;
+			s->info.ct_received_at = now.tv_sec + now.tv_nsec * 1e-9;
+			pthread_mutex_unlock(&s->m);
+		}
+	}
+	else if (gtype == 10 && version == 0)
+	{
+		/* 10A programme type name: two segments of four characters, A/B flag like RadioText */
+		int flag = (b >> 4) & 1, seg = b & 1;
+		if (flag != s->ptyn_flag) { s->ptyn_flag = flag; s->ptyn_mask = 0; memset(s->ptyn_raw, ' ', sizeof(s->ptyn_raw)); }
+		s->ptyn_raw[seg * 4] = (char) (c >> 8); s->ptyn_raw[seg * 4 + 1] = (char) (c & 0xFF);
+		s->ptyn_raw[seg * 4 + 2] = (char) (d >> 8); s->ptyn_raw[seg * 4 + 3] = (char) (d & 0xFF);
+		s->ptyn_mask |= 1 << seg;
+		if (s->ptyn_mask == 3)
+		{
+			char ptyn[RDS_PS_LEN * 3 + 1];
+			rds_to_utf8(s->ptyn_raw, RDS_PS_LEN, ptyn);
+			pthread_mutex_lock(&s->m);
+			strcpy(s->info.ptyn, ptyn);
+			pthread_mutex_unlock(&s->m);
 		}
 	}
 	else if (gtype == 2)
@@ -474,6 +558,7 @@ struct rds_state *rds_create(int mpx_rate)
 	if (s->acq_bins > 64) s->acq_bins = 64;
 	pthread_mutex_init(&s->m, NULL);
 	s->info.pty = s->info.tp = s->info.ta = s->info.ms = -1;
+	s->info.ecc = -1;
 	rds_reset_internal(s);
 	return s;
 }
@@ -495,6 +580,7 @@ void rds_reset(struct rds_state *s)
 		unsigned seq = s->info.seq;
 		memset(&s->info, 0, sizeof(s->info));
 		s->info.pty = s->info.tp = s->info.ta = s->info.ms = -1;
+		s->info.ecc = -1;
 		s->info.seq = seq + 1;
 	}
 	pthread_mutex_unlock(&s->m);
@@ -533,7 +619,27 @@ static void rds_reset_internal(struct rds_state *s)
 	s->rt_mask = 0;
 	s->rt_flag = -1;
 	s->rt_len = 0;
+	memset(s->ptyn_raw, ' ', sizeof(s->ptyn_raw));
+	s->ptyn_mask = 0;
+	s->ptyn_flag = -1;
+	s->af_expect = 0;
 	s->reset_req = 0;
+}
+
+/* PI country nibble x ECC -> country (IEC 62106 annex D; the European entries) */
+const char *rds_country(uint16_t pi, int ecc)
+{
+	static const struct { int ecc; const char *names[16]; } table[] = {
+		{ 0xE0, { "", "DE", "DZ", "AD", "IL", "IT", "BE", "RU", "PS", "AL", "AT", "HU", "MT", "DE", "", "EG" } },
+		{ 0xE1, { "", "GR", "CY", "SM", "CH", "JO", "FI", "LU", "BG", "DK", "GI", "IQ", "GB", "LY", "RO", "FR" } },
+		{ 0xE2, { "", "MA", "CZ", "PL", "VA", "SK", "SY", "TN", "", "LI", "IS", "MC", "LT", "RS", "ES", "NO" } },
+		{ 0xE3, { "", "ME", "IE", "TR", "MK", "", "", "", "NL", "LV", "LB", "AZ", "HR", "KZ", "SE", "BY" } },
+		{ 0xE4, { "", "MD", "EE", "KG", "", "", "UA", "KS", "PT", "SI", "AM", "", "GE", "", "", "BA" } },
+	};
+	size_t i;
+	for (i = 0; i < sizeof(table) / sizeof(table[0]); i++)
+		if (table[i].ecc == ecc) return table[i].names[pi >> 12];
+	return "";
 }
 
 void rds_process(struct rds_state *s, const float *mpx, int n)
