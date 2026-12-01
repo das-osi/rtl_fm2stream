@@ -238,7 +238,7 @@ int station_start(struct station *s, struct device *dev, uint32_t freq, const st
 	if (cfg->dump_mpx) s->dump = fopen(cfg->dump_mpx, "wb");
 	channel_init(&s->chan, cfg->if_bw_khz);
 	demod_init(&s->dem);
-	stereo_init(&s->st);
+	stereo_init(&s->st, cfg->deemphasis_us);
 	s->st.blend_enabled = cfg->blend;
 	s->rds = rds_create(MPX_RATE);
 	s->enc = flacenc_create(cfg->flac_level, cfg->flac_blocksize, on_flac, s);
@@ -252,7 +252,7 @@ int station_start(struct station *s, struct device *dev, uint32_t freq, const st
 	if (pthread_create(&s->thread, NULL, dsp_thread, s)) { s->running = 0; return -1; }
 	if (dev->src.ops->start(&dev->src, on_chunk, s)) { LOGE("station %u: source failed to start", freq); station_stop(s); return -1; }
 	s->was_running = 1;
-	LOGI("station %.1f MHz started on %s (IF %d kHz, FLAC level %d)", freq / 1e6, dev->src.name, s->chan.if_bw_khz, cfg->flac_level);
+	LOGI("station %.1f MHz started on %s (IF %d kHz, %d us de-emphasis, FLAC level %d)", freq / 1e6, dev->src.name, s->chan.if_bw_khz, cfg->deemphasis_us, cfg->flac_level);
 	return 0;
 }
 

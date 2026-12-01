@@ -70,7 +70,7 @@ contrib/            systemd unit
   38 kHz carrier is cos(2 phi) from the pilot phasor, normalised per sample.
   sum = MPX, dif = 2 * MPX * cos(2 phi); both through the same 128-tap 16 kHz
   FIR (-55 dB at 19 kHz), evaluated every 4th sample (48 kHz), then L/R,
-  50 us de-emphasis, output scale 0.98 / 2.454 (100 % mono modulation =
+  de-emphasis (50 us default, 75 us option), output scale 0.98 / 2.454 (100 % mono modulation =
   -1.1 dBFS before de-emphasis).
 - Blend: pilot gate 6 dB above the 62 kHz noise with 2 dB hysteresis; L-R
   gain linear in dB between noise -44 dB (full stereo) and -32 dB (mono);

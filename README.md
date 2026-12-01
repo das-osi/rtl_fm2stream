@@ -63,6 +63,7 @@ A receiver is released a few seconds after its last listener leaves
       --flac-level N    FLAC compression level 0..8 (default 2)
       --flac-block N    FLAC block size in samples (default 2048 = 43 ms)
       --no-blend        full stereo regardless of signal quality
+      --deemphasis US   de-emphasis time constant: 50 (Europe, default) or 75 (Americas, Korea)
       --idle S          release a receiver after S seconds without listeners (default 5)
   -d, --device LIST     RTL-SDR sticks to use, by index or serial, comma separated (default: all)
       --max-sticks N    use at most N RTL-SDR sticks
@@ -148,7 +149,7 @@ u8 IQ 1.536 MS/s
   -> inverse-sinc equaliser + 48-tap FIR, decimate by 2 -> MPX 192 kHz
   -> RDS decoder (57 kHz, from the pilot phasor cubed)
   -> stereo decoder: pilot and 62 kHz noise resonators, blend, 16 kHz FIR,
-     decimate by 4, 50 us de-emphasis -> 48 kHz stereo
+     decimate by 4, de-emphasis (50 us, or 75 us with --deemphasis 75) -> 48 kHz stereo
   -> FLAC encoder -> listeners (one HTTP thread, epoll, per-client queues)
 ```
 

@@ -37,7 +37,7 @@ struct stereo
 	float stereo_db, mono_db;		/* blend thresholds on the noise reading */
 };
 
-void stereo_init(struct stereo *s);
+void stereo_init(struct stereo *s, int deemphasis_us);		/* 50 (Europe) or 75 (Americas, South Korea) */
 /* returns the number of stereo frames written to out (interleaved L,R floats) */
 int stereo_process(struct stereo *s, const float *mpx, int n, float *out);
 #endif

@@ -60,7 +60,7 @@ int main(int argc, char **argv)
 	agc_init(&agc, &src, 1, 280, 402);
 	channel_init(&chan, 250);
 	demod_init(&dem);
-	stereo_init(&st);
+	stereo_init(&st, 50);
 	rds = rds_create(MPX_RATE);
 	enc = flacenc_create(2, 2048, flac_out, NULL);
 	max_chunks = (long) (secs * SOURCE_RATE * 2 / SOURCE_CHUNK_BYTES);

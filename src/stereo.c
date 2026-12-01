@@ -5,7 +5,6 @@
 
 #define PI2				6.283185307179586f
 #define BLEND_PILOT_MIN_DB	6.0f
-#define DEEMPHASIS_S	50e-6f
 #define FULL_DEVIATION	75000.0f
 
 static inline void resonate(float x, const struct cplx2 *w, struct cplx2 *z, float b, struct cplx2 y[3])
@@ -25,7 +24,7 @@ static inline void resonate(float x, const struct cplx2 *w, struct cplx2 *z, flo
 	}
 }
 
-void stereo_init(struct stereo *s)
+void stereo_init(struct stereo *s, int deemphasis_us)
 {
 	float w;
 	memset(s, 0, sizeof(*s));
@@ -36,7 +35,7 @@ void stereo_init(struct stereo *s)
 	s->a19 = 1.0f - expf(-PI2 * 300.0f / ST_IN_RATE);
 	s->a62 = 1.0f - expf(-PI2 * 1000.0f / ST_IN_RATE);
 	s->p19_db = -20; s->n62_db = -60;
-	s->de_a = 1.0f - expf(-1.0f / (ST_OUT_RATE * DEEMPHASIS_S));
+	s->de_a = 1.0f - expf(-1.0f / (ST_OUT_RATE * deemphasis_us * 1e-6f));	/* 50 us Europe, 75 us Americas */
 	/* 75 kHz deviation (2.45 rad/sample) maps to -0.2 dBFS, i.e. full mono modulation (90 %) to -1.1 dBFS */
 	s->out_scale = 0.98f / (PI2 * FULL_DEVIATION / ST_IN_RATE);
 	s->blend_enabled = 1;
