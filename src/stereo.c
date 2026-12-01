@@ -67,21 +67,21 @@ static void blend_update(struct stereo *s)
 	 * the two is the estimate. A neighbour 100 kHz away sweeps its
 	 * splatter into the 62 kHz band with every loud passage but almost never
 	 * down to 21 kHz, while multipath products hit 21 kHz and leave 62 kHz
-	 * alone, so whichever probe is clean wins and the blend no longer pumps
-	 * with somebody's programme. The minimum over the last second then
-	 * removes what short bursts remain.
+	 * alone, so whichever probe is clean wins. Two neighbours together make
+	 * products that sweep the whole MPX, so the minimum over the last 1.5 s
+	 * then removes what bursts remain, and the gain itself moves slowly.
 	 */
 	s->n62_raw_db = n62;
 	s->n21_raw_db = n21;
 	n21 += 14.5f;
 	if (n21 < n62) n62 = n21;
-	if (s->warm < 3) { int k; for (k = 0; k < 12; k++) s->n62_hist[k] = n62; }
+	if (s->warm < 3) { int k; for (k = 0; k < 18; k++) s->n62_hist[k] = n62; }
 	s->n62_hist[s->n62_pos] = n62;
-	s->n62_pos = (s->n62_pos + 1) % 12;
+	s->n62_pos = (s->n62_pos + 1) % 18;
 	{
 		int k;
 		float lo = s->n62_hist[0];
-		for (k = 1; k < 12; k++) if (s->n62_hist[k] < lo) lo = s->n62_hist[k];
+		for (k = 1; k < 18; k++) if (s->n62_hist[k] < lo) lo = s->n62_hist[k];
 		n62 = lo;
 	}
 	if (s->warm < 3) { s->p19_db = p19; s->n62_db = n62; s->warm++; }
@@ -99,8 +99,8 @@ static void blend_update(struct stereo *s)
 		if (target < 0) target = 0;
 	}
 	if (s->warm <= 3) s->gain = target;
-	else if (target < s->gain) s->gain += 0.5f * (target - s->gain);	/* towards mono fast */
-	else s->gain += 0.08f * (target - s->gain);							/* back to stereo slowly */
+	else if (target < s->gain) s->gain += 0.3f * (target - s->gain);	/* towards mono in ~0.3 s */
+	else s->gain += 0.05f * (target - s->gain);							/* back to stereo in ~2 s */
 }
 
 int stereo_process(struct stereo *s, const float *mpx, int n, float *out)

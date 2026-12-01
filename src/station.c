@@ -10,7 +10,7 @@ extern void http_wake(void);	/* ask the HTTP thread to flush queues */
 static void log_state(struct station *s, double now);
 
 #define AUTO_IF_MARGIN_DB		12.0f	/* adjacent energy must stay this far below the wanted signal */
-#define AUTO_IF_WIDEN_EXTRA_DB	3.0f	/* and this much further, for three evaluations, before widening again */
+#define AUTO_IF_WIDEN_EXTRA_DB	6.0f	/* and this much further, for five evaluations, before widening again */
 
 /*
  * A neighbour that is about as strong as the wanted station or stronger sweeps
@@ -38,7 +38,7 @@ static void auto_if_update(struct station *s)
 	wide = channel_auto_if(power, AUTO_IF_MARGIN_DB + AUTO_IF_WIDEN_EXTRA_DB, NULL, NULL);
 	cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, -6.0f, 0);
 	if (cap < narrow) narrow = cap;
-	cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, -9.0f, 10);	/* 3 dB and 10 kHz of hysteresis before widening */
+	cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, -12.0f, 10);	/* 6 dB and 10 kHz of hysteresis before widening */
 	if (cap < wide) wide = cap;
 	/* 60 and 80 kHz cut the 38 kHz subcarrier's sidebands (RF +-23..53 kHz): what is left of L-R is garbage, stay mono */
 	if (narrow < current)
@@ -50,7 +50,7 @@ static void auto_if_update(struct station *s)
 	}
 	else if (wide > current)
 	{
-		if (++s->if_wider_count >= 3)
+		if (++s->if_wider_count >= 5)
 		{
 			LOGI("%.1f MHz: IF %d -> %d kHz (strongest neighbour at %+d kHz, %+.0f dB)%s", s->freq / 1e6, current, wide, s->nb_khz, s->nb_db, wide <= 80 ? ", mono" : "");
 			channel_set_if_bandwidth(&s->chan, wide);
