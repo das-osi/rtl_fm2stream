@@ -15,6 +15,7 @@
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include "http.h"
+#include "scan.h"
 #include "log.h"
 
 #define MAX_EVENTS 64
@@ -262,12 +263,44 @@ static void handle_request(struct client *c)
 		jb_free(&j);
 		return;
 	}
+	if (!strncmp(path, "/api/scan", 9) && (path[9] == 0 || path[9] == '?' || path[9] == '/'))
+	{
+		struct scan_params sp;
+		const char *q = strchr(path, '?');
+		int r;
+		memset(&sp, 0, sizeof(sp));
+		sp.from_hz = 87500000; sp.to_hz = 108000000;
+		sp.gain_tenth_db = H.cfg.agc ? 280 : H.cfg.gain_tenth_db;
+		sp.cfg = H.cfg;
+		while (q)
+		{
+			const char *key = q + 1, *eq = strchr(key, '='), *amp = strchr(key, '&');
+			if (eq && (!amp || eq < amp))
+			{
+				double v = atof(eq + 1);
+				size_t klen = (size_t) (eq - key);
+				if (klen == 4 && !strncmp(key, "from", 4) && v >= 64 && v <= 108) sp.from_hz = (uint32_t) (v * 1e6 + 0.5);
+				else if (klen == 2 && !strncmp(key, "to", 2) && v >= 64 && v <= 108) sp.to_hz = (uint32_t) (v * 1e6 + 0.5);
+				else if (klen == 3 && !strncmp(key, "rds", 3)) sp.identify = v != 0;
+				else if (klen == 4 && !strncmp(key, "gain", 4) && v >= 0 && v <= 50) sp.gain_tenth_db = (int) (v * 10 + 0.5);
+			}
+			q = amp;
+		}
+		sp.from_hz = sp.from_hz / 100000 * 100000;
+		if (sp.to_hz <= sp.from_hz) { send_simple(c, 400, "Bad Request", "text/plain", "to must be above from\n"); return; }
+		r = scan_running() ? 0 : scan_start(&sp);
+		if (r == -2) { send_simple(c, 503, "Service Unavailable", "text/plain", "no free receiver for a scan\n"); return; }
+		c->state = CL_WAIT;				/* answered when the scan finishes */
+		c->waiting_scan = 1;
+		return;
+	}
 	if (!strcmp(path, "/") || !strcmp(path, "/index.html"))
 	{
 		send_simple(c, 200, "OK", "text/plain",
 				"rtl_fm2stream\n\n"
 				"  /stream/<MHz>.flac   FLAC audio of that station (e.g. /stream/100.4.flac)\n"
-				"  /api/status          JSON: receivers, stations, listeners, RDS\n\n"
+				"  /api/status          JSON: receivers, stations, listeners, RDS\n"
+				"  /api/scan            JSON: band scan on a free receiver (?from=87.5&to=108&rds=1 to identify)\n\n"
 				"Options when a station is started, e.g. /stream/100.4.flac?if=150&blend=0&gain=28:\n"
 				"  if=auto|60|80|110|150|200|250  IF bandwidth   blend=0|1  stereo blend\n"
 				"  gain=DB  fixed tuner gain (disables the AGC)   agc=0|1\n\n"
@@ -376,7 +409,14 @@ static void *http_thread(void *arg)
 					if (read(H.wake_fd, &v, sizeof(v)) > 0)
 					{
 						struct client *c, *next;
-						for (c = H.clients; c; c = next) { next = c->gnext; if (c->state == CL_STREAM) service_client(c); }
+						char *result = scan_take_result();
+						for (c = H.clients; c; c = next)
+						{
+							next = c->gnext;
+							if (c->state == CL_STREAM) service_client(c);
+							else if (c->state == CL_WAIT && result) { c->waiting_scan = 0; send_simple(c, 200, "OK", "application/json", result); service_client(c); }
+						}
+						free(result);
 					}
 				}
 				continue;

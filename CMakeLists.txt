@@ -16,7 +16,7 @@ find_package(Threads REQUIRED)
 
 set(SOURCES
   src/main.c src/log.c src/fir.c src/devices.c src/source_file.c
-  src/channel.c src/demod.c src/stereo.c src/agc.c src/rds.c src/spectrum.c
+  src/channel.c src/demod.c src/stereo.c src/agc.c src/rds.c src/spectrum.c src/scan.c
   src/flacenc.c src/broadcast.c src/http.c src/json.c src/station.c)
 
 if(WITH_RTLSDR)

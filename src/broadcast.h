@@ -49,6 +49,7 @@ struct client
 	size_t queued;
 	int overflow;
 	int close_after_flush;
+	int waiting_scan;				/* a /api/scan request waiting for the result */
 	int want_out;					/* EPOLLOUT armed */
 	char peer[64];
 	double connected_at;
@@ -57,7 +58,7 @@ struct client
 	struct client *gnext;			/* global list */
 };
 
-enum { CL_REQUEST, CL_STREAM, CL_RESPONSE };
+enum { CL_REQUEST, CL_STREAM, CL_RESPONSE, CL_WAIT };
 
 struct client *client_new(int fd, const char *peer);
 void client_free(struct client *c);
