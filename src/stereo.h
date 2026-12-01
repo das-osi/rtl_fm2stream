@@ -40,7 +40,7 @@ struct stereo
 	int blend_enabled;
 	int force_mono;					/* set while the IF filter cuts the stereo subcarrier (narrow IF) */
 	int use_62k;					/* the 62 kHz probe is inside the IF passband (IF >= 150 kHz) */
-	float multipath;				/* envelope ripple of the IF signal in %, set by the station: above ~10 % the L-R channel is distorted */
+	float multipath;				/* modulation-correlated envelope ripple in %, set by the station (multipath_feed) */
 	float stereo_db, mono_db;		/* blend thresholds on the noise reading */
 };
 

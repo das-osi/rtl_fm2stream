@@ -138,13 +138,15 @@ band between the pilot and the stereo sidebands at 21.2 kHz (`noise_21k_db`,
 Splatter from a neighbour 100 kHz away reaches 62 kHz with every loud
 passage but not 21 kHz, multipath products the other way round, so the
 clean probe wins and the blend does not pump with somebody's programme.
-`stereo_percent` is the current L-R gain. `multipath_percent` is the ripple on
-the IF signal's envelope (an FM signal has none; echoes and noise put it
-there): with synthetic echoes 5 % still leaves 30 dB of separation, 20 %
-only 17 dB with -35 dB THD+N, so the blend goes towards mono between 10 and
-25 % as a second opinion that neighbours cannot fake. It is only measured
-with a 150 kHz or wider IF (-1 otherwise): a narrower filter puts ripple on
-the station's own envelope. `if_level_db` is the
+`stereo_percent` is the current L-R gain. `multipath_percent` is the part of the IF envelope's ripple that moves in step
+with the station's own modulation: an echo makes the envelope a function of
+the instantaneous frequency, noise and neighbours do not (they show up in
+`envelope_ripple_percent`, the total, instead). With synthetic echoes 5 %
+still leaves 30 dB of separation, 20 % only 17 dB with -35 dB THD+N; noise
+up to a 13 dB pilot-to-noise ratio and neighbours up to -4 dB at 100 kHz
+read below 2 %. The blend goes towards mono between 12 and 30 %. It needs
+modulation to see anything and a 150 kHz or wider IF (-1 otherwise: a
+narrower filter's skirts do the same thing to the envelope). `if_level_db` is the
 signal level after the IF filter relative to full scale. `neighbour_khz`/`neighbour_db`
 is the strongest signal beyond +-75 kHz and its level relative to the wanted
 station (below -10 dB it is just the station's own sidebands).

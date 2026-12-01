@@ -96,9 +96,9 @@ static void blend_update(struct stereo *s)
 	else if (!s->blend_enabled) target = 1;
 	else
 	{
-		/* multipath wrecks the subcarrier first: measured with synthetic echoes, 5 % ripple still gives
-		 * 30 dB of separation, 20 % only 17 dB with -35 dB THD+N, so blend towards mono from 10 to 25 % */
-		float mp_target = (25.0f - s->multipath) / 15.0f;
+		/* multipath wrecks the subcarrier first: measured with synthetic echoes, a reading of 5 % still
+		 * gives 30 dB of separation, 20 % only 17 dB with -35 dB THD+N, so blend towards mono from 12 to 30 % */
+		float mp_target = (30.0f - s->multipath) / 18.0f;
 		target = (s->mono_db - s->n62_db) / (s->mono_db - s->stereo_db);
 		if (target > 1) target = 1;
 		if (target < 0) target = 0;

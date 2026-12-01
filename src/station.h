@@ -21,6 +21,8 @@
 #define CHUNK_QUEUE		16			/* source chunks buffered towards the DSP thread (170 ms) */
 #define MAX_STATIONS	MAX_DEVICES
 
+#define MP_BINS 16
+
 struct station_config
 {
 	int agc;						/* 1 = software AGC, 0 = fixed gain */
@@ -58,7 +60,10 @@ struct station
 	int if_wider_count;				/* consecutive evaluations that allowed a wider IF */
 	int nb_khz;						/* strongest adjacent station: offset and level relative to the wanted signal */
 	float nb_db;
-	float if_level_db, multipath_percent;	/* smoothed over ~1 s from the channel's per-block readings */
+	float if_level_db, ripple_percent;	/* smoothed over ~1 s from the channel's per-block readings */
+	/* multipath detector: mean envelope power per bin of instantaneous frequency, see multipath_feed() */
+	struct { float env, freq; double sum[MP_BINS]; unsigned cnt[MP_BINS]; int chunks; } mp;
+	float multipath_percent;
 	int weak_count;					/* consecutive seconds the 62 kHz probe called the signal weak */
 	float weak_ref_db;				/* 21 kHz probe reading when the IF was narrowed for weakness, 0 = not narrowed */
 	struct demod dem;

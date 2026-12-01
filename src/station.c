@@ -9,6 +9,54 @@
 extern void http_wake(void);	/* ask the HTTP thread to flush queues */
 static void log_state(struct station *s, double now);
 
+/*
+ * Multipath detector. An echo makes the envelope a function of the station's
+ * own instantaneous frequency (the echo cancels more or less depending on
+ * where the carrier is at the moment); noise and neighbours also put ripple
+ * on the envelope, but not in step with the modulation. So: envelope power
+ * and discriminator output (both low-passed to 20 kHz), mean envelope per
+ * frequency bin over a second, and the spread of those bin means relative to
+ * the overall mean is the multipath figure. Without modulation there is
+ * nothing to see and it reads 0. Only meaningful with a 150 kHz or wider IF:
+ * a narrower filter's own skirts do the same thing.
+ */
+static void multipath_feed(struct station *s, const float *re, const float *im, const float *f, int n)
+{
+	const float a = 0.279f;						/* one pole, 20 kHz at 384 kHz */
+	const float scale = MP_BINS / 2.6f;			/* bins cover +-1.3 rad/sample = +-79 kHz */
+	float env = s->mp.env, freq = s->mp.freq;
+	int i;
+	for (i = 0; i < n; i++)
+	{
+		env += a * (re[i] * re[i] + im[i] * im[i] - env);
+		freq += a * (f[i] - freq);
+		if ((i & 3) == 0)
+		{
+			int b = (int) ((freq + 1.3f) * scale);
+			if (b >= 0 && b < MP_BINS) { s->mp.sum[b] += env; s->mp.cnt[b]++; }
+		}
+	}
+	s->mp.env = env; s->mp.freq = freq;
+	if (++s->mp.chunks >= 94)
+	{
+		double total = 0, mean, var = 0;
+		unsigned ntot = 0, used = 0;
+		int b;
+		for (b = 0; b < MP_BINS; b++) ntot += s->mp.cnt[b];
+		for (b = 0; b < MP_BINS; b++) if (s->mp.cnt[b] * 100 >= ntot) { total += s->mp.sum[b]; used += s->mp.cnt[b]; }	/* bins with >= 1 % of the samples */
+		mean = used ? total / used : 0;
+		for (b = 0; b < MP_BINS; b++)
+			if (s->mp.cnt[b] * 100 >= ntot) { double d = s->mp.sum[b] / s->mp.cnt[b] - mean; var += d * d * s->mp.cnt[b]; }
+		{
+			float v = mean > 0 && used ? (float) (100 * sqrt(var / used) / mean) : 0;
+			s->multipath_percent += 0.4f * (v - s->multipath_percent);
+		}
+		memset(s->mp.sum, 0, sizeof(s->mp.sum)); memset(s->mp.cnt, 0, sizeof(s->mp.cnt));
+		s->mp.chunks = 0;
+		s->st.multipath = s->chan.if_bw_khz >= 150 ? s->multipath_percent : 0;
+	}
+}
+
 #define AUTO_IF_MARGIN_DB		12.0f	/* adjacent energy must stay this far below the wanted signal */
 #define AUTO_IF_WIDEN_EXTRA_DB	6.0f	/* and this much further, for five evaluations, before widening again */
 
@@ -206,10 +254,7 @@ static void *dsp_thread(void *arg)
 		agc_process(&s->agc, chunk, len);
 		channel_process(&s->chan, chunk, len / 2);
 		s->if_level_db += 0.02f * (s->chan.level_db - s->if_level_db);
-		s->multipath_percent += 0.02f * (s->chan.am_percent - s->multipath_percent);
-		/* a narrow filter puts ripple on the envelope of the wanted station itself (7..22 % at 110/80 kHz
-		 * with full modulation), so the reading only means multipath at 150 kHz and wider */
-		s->st.multipath = s->chan.if_bw_khz >= 150 ? s->multipath_percent : 0;
+		s->ripple_percent += 0.02f * (s->chan.am_percent - s->ripple_percent);
 		if (s->if_auto)
 		{
 			const float *re, *im;
@@ -219,6 +264,7 @@ static void *dsp_thread(void *arg)
 			if (s->chunks_done == 14 || (s->chunks_done > 14 && (s->chunks_done - 14) % 94 == 0)) auto_if_update(s);	/* after 0.15 s, then once a second */
 		}
 		n_mpx = demod_process(&s->dem, s->chan.out_re, s->chan.out_im, s->chan.out_len, s->mpx);
+		multipath_feed(s, s->chan.out_re, s->chan.out_im, s->dem.buf + MPX_DECIM_TAPS, s->chan.out_len);
 		if (s->dump) fwrite(s->mpx, sizeof(float), (size_t) n_mpx, s->dump);
 		rds_process(s->rds, s->mpx, n_mpx);
 		n_audio = stereo_process(&s->st, s->mpx, n_mpx, s->audio);
@@ -461,6 +507,7 @@ void station_json(struct station *s, struct jbuf *j)
 	jb_key(j, "if_auto"); jb_bool(j, s->if_auto);
 	jb_key(j, "mono"); jb_bool(j, s->st.force_mono);
 	jb_key(j, "if_level_db"); jb_num(j, s->if_level_db);
+	jb_key(j, "envelope_ripple_percent"); jb_num(j, s->ripple_percent);
 	jb_key(j, "multipath_percent"); jb_num(j, s->chan.if_bw_khz >= 150 ? s->multipath_percent : -1);
 	if (s->if_auto) { jb_key(j, "neighbour_khz"); jb_int(j, s->nb_khz); jb_key(j, "neighbour_db"); jb_num(j, s->nb_db); }
 	jb_key(j, "pilot_db"); jb_num(j, s->st.p19_db - s->st.n62_db);
