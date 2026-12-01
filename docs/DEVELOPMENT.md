@@ -126,12 +126,42 @@ station.
 - Validate a captured stream with the reference decoder: strip the ICY
   metadata (16384-byte blocks + length byte * 16) and run `flac -d`.
 
+## Measured on the Pi 3 (2026-12-01, live sticks)
+
+`tools/dspbench.c` on a live recording, one station, per second of signal:
+channel (decimate + IF) 183 ms, demod 49 ms, stereo 50 ms, RDS 24 ms,
+FLAC 11 ms: **32 % of one core**; the service shows ~37 % with thread
+overhead. The FIR loops are vectorised (gcc 14, `-fopt-info-vec`) but run
+at about 2 cycles per MAC on the in-order Cortex-A53; NEON intrinsics with
+several independent accumulators, or a half-band pair for the decimator,
+could roughly halve the channel stage. Not needed: two stations plus
+a DAB decoder on the other stick (1.2 cores) fit comfortably in four cores at 58 C.
+
+The station used as "strong local" in the tests is in fact 14 dB weaker than a
+station 550 kHz above it and 10 dB weaker than one 400 kHz below: the 8-bit
+ADC's dynamic range is spent on the neighbours, so the 62 kHz noise probe
+reads -42..-45 dB at the optimum gain (28 dB) no matter what the receiver
+does (a gain sweep: 8.7 dB -36, 15.7 -39, 19.7 -41.5, 22.9 -42, 28 -44, 33
+-32 overloaded, 38.6 -17). A DX station: -47..-49 from 29.7 to 38.6
+dB, overloaded at 43.9. The AGC landed on the optimum on both stations
+without any clipping being reported (0.014 % rails at 28 dB on it), so
+its two rules (step down on rails, step up only below -6 dBFS peak) are
+confirmed as is. Tuning 384 kHz below instead of above the station gave
+only 2 dB more ADC headroom here, so an automatic choice of the offset side
+was not implemented.
+
+Narrow IF settings read a lower 62 kHz noise partly because the IF filter
+itself attenuates the RF noise at +-62 kHz (110 kHz: -15 dB at 65 kHz), not
+only because interference is excluded; the blend thresholds are calibrated
+for the 150..250 kHz settings.
+
+All three live stations decoded RDS (PS and RadioText) within 10 s and the
+captured streams pass `flac -t`. No chunk drops in 15 minutes.
+
 ## Open items
 
-1. **Run on the Pi 3.** Build with librtlsdr, measure `dsp_cpu_percent` with
-   two stations plus a DAB decoder; the FIR loops are written to auto-vectorise
-   (-O3 -ffast-math on the DSP files). If the CPU is too high, stage 1 can
-   drop to 48 taps (-34 dB at 250 kHz) or a two-stage half-band decimator.
+1. CPU on the Pi: see above; NEON intrinsics for `dot()` in channel.c and
+   the stereo FIR are the next step if a third station is ever wanted.
 2. **Blend calibration** on live signals with the new chain (see above);
    consider making the two thresholds options.
 3. **Auto IF bandwidth**: measure the energy at +-200 kHz (the stage-1 output
