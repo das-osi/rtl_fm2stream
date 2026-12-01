@@ -34,7 +34,7 @@ static void usage(const char *prog)
 		"  -b, --bind ADDR       bind address (default 0.0.0.0)\n"
 		"  -g, --gain DB         fixed tuner gain in dB instead of the software AGC\n"
 		"      --max-gain DB     highest gain the AGC may use (default 40.2)\n"
-		"      --if-bw KHZ       IF bandwidth: 80, 110, 150, 200 or 250 (default 250)\n"
+		"      --if-bw KHZ       IF bandwidth: auto (default), 60, 80, 110, 150, 200 or 250\n"
 		"      --flac-level N    FLAC compression level 0..8 (default 2)\n"
 		"      --flac-block N    FLAC block size in samples (default 2048 = 43 ms)\n"
 		"      --no-blend        full stereo regardless of signal quality\n"
@@ -57,7 +57,7 @@ int main(int argc, char **argv)
 		{ "if-bw", 1, 0, 'I' }, { "flac-level", 1, 0, 'L' }, { "flac-block", 1, 0, 'B' }, { "no-blend", 0, 0, 'N' }, { "deemphasis", 1, 0, 'E' },
 		{ "idle", 1, 0, 'T' }, { "max-sticks", 1, 0, 'M' }, { "device", 1, 0, 'd' }, { "file", 1, 0, 'F' }, { "dump-mpx", 1, 0, 'D' }, { "verbose", 0, 0, 'v' },
 		{ "help", 0, 0, 'h' }, { 0, 0, 0, 0 } };
-	struct station_config cfg = { 1, 280, 402, 250, 2, 2048, 1, 5.0, 50, NULL };
+	struct station_config cfg = { 1, 280, 402, 0, 2, 2048, 1, 5.0, 50, NULL };
 	const char *bind_addr = "0.0.0.0";
 	const char *files[MAX_DEVICES];
 	int n_files = 0, port = 2346, max_sticks = 0, c;
@@ -73,7 +73,7 @@ int main(int argc, char **argv)
 		case 'b': bind_addr = optarg; break;
 		case 'g': cfg.agc = 0; cfg.gain_tenth_db = (int) (atof(optarg) * 10); break;
 		case 'G': cfg.max_gain_tenth_db = (int) (atof(optarg) * 10); break;
-		case 'I': cfg.if_bw_khz = atoi(optarg); break;
+		case 'I': cfg.if_bw_khz = strcmp(optarg, "auto") ? atoi(optarg) : 0; break;
 		case 'L': cfg.flac_level = atoi(optarg); break;
 		case 'B': cfg.flac_blocksize = atoi(optarg); break;
 		case 'N': cfg.blend = 0; break;
@@ -88,9 +88,9 @@ int main(int argc, char **argv)
 		}
 	}
 	if (cfg.deemphasis_us != 50 && cfg.deemphasis_us != 75) { LOGE("--deemphasis must be 50 or 75"); return 1; }
-	if (!channel_valid_if_bandwidth(cfg.if_bw_khz))
+	if (cfg.if_bw_khz != 0 && !channel_valid_if_bandwidth(cfg.if_bw_khz))
 	{
-		LOGE("--if-bw must be 80, 110, 150, 200 or 250");
+		LOGE("--if-bw must be auto, 60, 80, 110, 150, 200 or 250");
 		return 1;
 	}
 

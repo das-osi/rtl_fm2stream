@@ -59,7 +59,7 @@ A receiver is released a few seconds after its last listener leaves
   -b, --bind ADDR       bind address (default 0.0.0.0)
   -g, --gain DB         fixed tuner gain in dB instead of the software AGC
       --max-gain DB     highest gain the AGC may use (default 40.2)
-      --if-bw KHZ       IF bandwidth: 80, 110, 150, 200 or 250 (default 250)
+      --if-bw KHZ       IF bandwidth: auto (default), 60, 80, 110, 150, 200 or 250
       --flac-level N    FLAC compression level 0..8 (default 2)
       --flac-block N    FLAC block size in samples (default 2048 = 43 ms)
       --no-blend        full stereo regardless of signal quality
@@ -75,7 +75,7 @@ A receiver is released a few seconds after its last listener leaves
 
 Per-station overrides can be given in the stream URL when the station is
 started (the first listener decides; later listeners share the receiver as it
-is): `/stream/100.4.flac?if=150&blend=0&gain=28` with `if=80|110|150|200|250`,
+is): `/stream/100.4.flac?if=150&blend=0&gain=28` with `if=auto|60|80|110|150|200|250`,
 `blend=0|1`, `gain=DB` (fixed gain, disables the AGC) and `agc=0|1`.
 
 ### Status
@@ -89,7 +89,7 @@ their listeners:
   "devices": [ { "name": "rtlsdr:1:00000001", "in_use": true } ],
   "stations": [ {
     "frequency": 105600000, "device": "rtlsdr:1:00000001", "listeners": 1, "uptime_s": 7.0,
-    "gain_db": 28.0, "agc": true, "if_bandwidth_khz": 250,
+    "gain_db": 28.0, "agc": true, "if_bandwidth_khz": 250, "if_auto": true, "neighbour_khz": 200, "neighbour_db": -18.3,
     "pilot_db": 37.4, "noise_db": -56.3, "stereo_percent": 100.0,
     "dsp_cpu_percent": 3.2, "chunk_queue": 0, "chunk_drops": 0,
     "latency_ms_estimate": 64.0, "flac_kbps": 897.8,
@@ -104,7 +104,9 @@ their listeners:
 
 `pilot_db` is the 19 kHz pilot above the noise, `noise_db` the receiver noise
 measured in the empty band at 62 kHz (full stereo below -44 dB, mono above
--32 dB), `stereo_percent` the current L-R gain.
+-32 dB), `stereo_percent` the current L-R gain. `neighbour_khz`/`neighbour_db`
+is the strongest signal beyond +-75 kHz and its level relative to the wanted
+station (below -10 dB it is just the station's own sidebands).
 
 ### Log
 
@@ -144,7 +146,7 @@ RTL2832's DC spike stays out of the channel. Per station one DSP thread:
 u8 IQ 1.536 MS/s
   -> AGC (ADC histogram: clipping / headroom -> tuner gain steps)
   -> x j^n (shift the station to DC), 64-tap FIR, decimate by 4 -> 384 kHz complex
-  -> IF filter, 64 taps: 80 / 110 / 150 / 200 / 250 kHz wide
+  -> IF filter, 64 taps: 60 / 80 / 110 / 150 / 200 / 250 kHz wide, chosen automatically
   -> phase-difference discriminator
   -> inverse-sinc equaliser + 48-tap FIR, decimate by 2 -> MPX 192 kHz
   -> RDS decoder (57 kHz, from the pilot phasor cubed)
@@ -173,6 +175,24 @@ Measured with a synthetic 1 kHz left-only signal at 80 % modulation
 Mono at 100 % modulation: -1.5 dBFS, H3 -92 dB (250 kHz) / -70 dB (150 kHz).
 The narrow settings are for DX with neighbours at +-100/200 kHz; like a real
 tuner they trade separation and distortion for selectivity.
+
+### Automatic IF bandwidth
+
+By default (`--if-bw auto`) each station starts at 250 kHz and a 256-point
+spectrum of the IF input (1.5 kHz bins, averaged every second, first look
+after 0.15 s) decides: the widest filter that keeps the adjacent-channel
+energy 12 dB below the wanted station is used, and a neighbour about as
+strong as the station or stronger forces 60 kHz up to 125 kHz spacing and
+80 kHz up to 175 kHz. Narrowing happens at once, widening after three clean
+seconds with 3 dB of hysteresis; the filters are cross-faded so the switch is
+silent. The choice and the neighbour are logged and shown in the status.
+
+With a speech-like neighbour 20 dB stronger (`tools/synth_mpx.py --neighbour
+100 20`): 250 kHz locks onto the neighbour, 60 kHz gives the wanted station
+with THD+N -11 dB; at 150 kHz spacing -37 dB (60 kHz) against -9 dB
+(150 kHz); at 200 kHz spacing the 150 kHz filter keeps 30 dB of separation.
+Anything within 125 kHz that is 20 dB stronger remains rough: its modulation
+peaks sweep through the channel, and no IF filter can remove that.
 
 Latency: 10.7 ms USB transfers, 10.7 ms DSP chunks, 43 ms FLAC blocks,
 about 70 ms in total before the player's own buffer. The DSP takes about 3 %

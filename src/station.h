@@ -9,6 +9,7 @@
 #include "devices.h"
 #include <stdio.h>
 #include "channel.h"
+#include "spectrum.h"
 #include "demod.h"
 #include "stereo.h"
 #include "agc.h"
@@ -25,7 +26,7 @@ struct station_config
 	int agc;						/* 1 = software AGC, 0 = fixed gain */
 	int gain_tenth_db;				/* fixed gain, or AGC start */
 	int max_gain_tenth_db;
-	int if_bw_khz;
+	int if_bw_khz;					/* 0 = automatic */
 	int flac_level;
 	int flac_blocksize;
 	int blend;
@@ -51,6 +52,11 @@ struct station
 	unsigned chunk_drops;
 	/* pipeline */
 	struct channel chan;
+	struct spectrum spec;
+	int if_auto;
+	int if_wider_count;				/* consecutive evaluations that allowed a wider IF */
+	int nb_khz;						/* strongest adjacent station: offset and level relative to the wanted signal */
+	float nb_db;
 	struct demod dem;
 	struct stereo st;
 	struct agc agc;

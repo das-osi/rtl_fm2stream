@@ -21,11 +21,15 @@
 #define CHAN_DECIM_TAPS	64
 #define CHAN_IF_TAPS	64
 
+#define CHAN_IF_CHOICES	6
+extern const int chan_if_bandwidths[CHAN_IF_CHOICES];		/* 250, 200, 150, 110, 80, 60 */
+
 struct channel
 {
 	float decim_h[CHAN_DECIM_TAPS];
-	float if_h[CHAN_IF_TAPS];
+	float if_h[CHAN_IF_TAPS], if_h_old[CHAN_IF_TAPS];
 	int if_bw_khz;
+	int xfade;									/* > 0: samples left of the cross-fade from if_h_old to if_h */
 	/* planar delay lines: history of the previous call in front of the new samples */
 	float in_re[CHAN_MAX_IN + CHAN_DECIM_TAPS], in_im[CHAN_MAX_IN + CHAN_DECIM_TAPS];
 	float mid_re[CHAN_MAX_OUT + CHAN_IF_TAPS], mid_im[CHAN_MAX_OUT + CHAN_IF_TAPS];
@@ -35,6 +39,17 @@ struct channel
 
 void channel_init(struct channel *c, int if_bw_khz);
 int channel_valid_if_bandwidth(int if_bw_khz);					/* 80, 110, 150, 200 or 250 */
-int channel_set_if_bandwidth(struct channel *c, int if_bw_khz);
+int channel_set_if_bandwidth(struct channel *c, int if_bw_khz);	/* switches with a cross-fade over the next block */
 void channel_process(struct channel *c, const uint8_t *iq, size_t pairs);
+/* the stage-1 output of the last call (input of the IF filter), for the spectrum probe */
+void channel_if_input(const struct channel *c, const float **re, const float **im, int *n);
+/*
+ * Automatic IF bandwidth: given the centred 256-bin power spectrum of the
+ * IF input (see spectrum.h), the widest bandwidth whose filter keeps the
+ * adjacent-channel energy (everything beyond +-60 kHz above the noise floor)
+ * at least margin_db below the wanted signal (+-50 kHz). Fills in the
+ * strongest neighbour (kHz offset, dB relative to the wanted signal) when the
+ * pointers are given.
+ */
+int channel_auto_if(const float *power, float margin_db, int *nb_khz, float *nb_db);
 #endif

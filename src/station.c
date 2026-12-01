@@ -9,6 +9,55 @@
 extern void http_wake(void);	/* ask the HTTP thread to flush queues */
 static void log_state(struct station *s, double now);
 
+#define AUTO_IF_MARGIN_DB		12.0f	/* adjacent energy must stay this far below the wanted signal */
+#define AUTO_IF_WIDEN_EXTRA_DB	3.0f	/* and this much further, for three evaluations, before widening again */
+
+/*
+ * A neighbour that is about as strong as the wanted station or stronger sweeps
+ * into the channel with its modulation peaks, which the static spectrum
+ * criterion underestimates (measured with tools/synth_mpx.py: 60 kHz is best
+ * up to 125 kHz spacing at any level, 80 kHz at 150 kHz spacing unless the
+ * neighbour is much stronger, 150 kHz fine at 200 kHz spacing). Returns the
+ * widest IF allowed for such a neighbour, 250 when there is none.
+ */
+static int if_cap_for_neighbour(int nb_khz, float nb_db, float thresh_db)
+{
+	int a = abs(nb_khz);
+	if (nb_db < thresh_db || a > 175) return 250;
+	if (a <= 125) return 60;
+	return nb_db >= thresh_db + 16 ? 60 : 80;
+}
+
+/* automatic IF bandwidth: narrow at once when the current filter lets a neighbour in, widen slowly */
+static void auto_if_update(struct station *s)
+{
+	float power[SPEC_N];
+	int current = s->chan.if_bw_khz, narrow, wide, cap;
+	if (spectrum_read(&s->spec, power) == 0) return;
+	narrow = channel_auto_if(power, AUTO_IF_MARGIN_DB, &s->nb_khz, &s->nb_db);
+	wide = channel_auto_if(power, AUTO_IF_MARGIN_DB + AUTO_IF_WIDEN_EXTRA_DB, NULL, NULL);
+	cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, -6.0f);
+	if (cap < narrow) narrow = cap;
+	cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, -9.0f);		/* 3 dB of hysteresis before widening */
+	if (cap < wide) wide = cap;
+	if (narrow < current)
+	{
+		LOGI("%.1f MHz: IF %d -> %d kHz (neighbour at %+d kHz, %+.0f dB)", s->freq / 1e6, current, narrow, s->nb_khz, s->nb_db);
+		channel_set_if_bandwidth(&s->chan, narrow);
+		s->if_wider_count = 0;
+	}
+	else if (wide > current)
+	{
+		if (++s->if_wider_count >= 3)
+		{
+			LOGI("%.1f MHz: IF %d -> %d kHz (strongest neighbour at %+d kHz, %+.0f dB)", s->freq / 1e6, current, wide, s->nb_khz, s->nb_db);
+			channel_set_if_bandwidth(&s->chan, wide);
+			s->if_wider_count = 0;
+		}
+	}
+	else s->if_wider_count = 0;
+}
+
 static double thread_cpu_s(void)
 {
 	struct timespec ts;
@@ -109,6 +158,14 @@ static void *dsp_thread(void *arg)
 
 		agc_process(&s->agc, chunk, len);
 		channel_process(&s->chan, chunk, len / 2);
+		if (s->if_auto)
+		{
+			const float *re, *im;
+			int n;
+			channel_if_input(&s->chan, &re, &im, &n);
+			spectrum_feed(&s->spec, re, im, n);
+			if (s->chunks_done == 14 || (s->chunks_done > 14 && (s->chunks_done - 14) % 94 == 0)) auto_if_update(s);	/* after 0.15 s, then once a second */
+		}
 		n_mpx = demod_process(&s->dem, s->chan.out_re, s->chan.out_im, s->chan.out_len, s->mpx);
 		if (s->dump) fwrite(s->mpx, sizeof(float), (size_t) n_mpx, s->dump);
 		rds_process(s->rds, s->mpx, n_mpx);
@@ -211,8 +268,8 @@ static void log_state(struct station *s, double now)
 	if (now - s->logged.summary_at >= (log_get_level() >= LOG_DEBUG ? SUMMARY_DEBUG_S : SUMMARY_S))
 	{
 		double dt = now - s->logged.summary_at;
-		LOGI("%.1f MHz: gain %.1f dB, IF %d kHz, pilot %+.1f dB, noise %.1f dB, stereo %.0f %%, RDS %s%s%s, %d listener%s, dsp %.0f %%, queue %d, drops %u, %.0f kbit/s",
-				mhz, agc_gain(&s->agc) / 10.0, s->chan.if_bw_khz, st->p19_db - st->n62_db, st->n62_db, 100 * st->gain,
+		LOGI("%.1f MHz: gain %.1f dB, IF %d kHz%s, pilot %+.1f dB, noise %.1f dB, stereo %.0f %%, RDS %s%s%s, %d listener%s, dsp %.0f %%, queue %d, drops %u, %.0f kbit/s",
+				mhz, agc_gain(&s->agc) / 10.0, s->chan.if_bw_khz, s->if_auto ? " (auto)" : "", st->p19_db - st->n62_db, st->n62_db, 100 * st->gain,
 				info.ps[0] ? "'" : (info.synced ? "ok" : "-"), info.ps, info.ps[0] ? "'" : "",
 				s->nclients, s->nclients == 1 ? "" : "s", s->cpu_percent, s->qcount, s->chunk_drops,
 				dt > 0 ? 8.0 * (s->flac_bytes - s->logged.flac_bytes) / dt / 1000.0 : 0);
@@ -236,7 +293,9 @@ int station_start(struct station *s, struct device *dev, uint32_t freq, const st
 	pthread_mutex_init(&s->cm, NULL);
 
 	if (cfg->dump_mpx) s->dump = fopen(cfg->dump_mpx, "wb");
-	channel_init(&s->chan, cfg->if_bw_khz);
+	s->if_auto = cfg->if_bw_khz == 0;
+	channel_init(&s->chan, s->if_auto ? chan_if_bandwidths[0] : cfg->if_bw_khz);
+	spectrum_init(&s->spec);
 	demod_init(&s->dem);
 	stereo_init(&s->st, cfg->deemphasis_us);
 	s->st.blend_enabled = cfg->blend;
@@ -252,7 +311,7 @@ int station_start(struct station *s, struct device *dev, uint32_t freq, const st
 	if (pthread_create(&s->thread, NULL, dsp_thread, s)) { s->running = 0; return -1; }
 	if (dev->src.ops->start(&dev->src, on_chunk, s)) { LOGE("station %u: source failed to start", freq); station_stop(s); return -1; }
 	s->was_running = 1;
-	LOGI("station %.1f MHz started on %s (IF %d kHz, %d us de-emphasis, FLAC level %d)", freq / 1e6, dev->src.name, s->chan.if_bw_khz, cfg->deemphasis_us, cfg->flac_level);
+	LOGI("station %.1f MHz started on %s (IF %d kHz%s, %d us de-emphasis, FLAC level %d)", freq / 1e6, dev->src.name, s->chan.if_bw_khz, s->if_auto ? " auto" : "", cfg->deemphasis_us, cfg->flac_level);
 	return 0;
 }
 
@@ -341,6 +400,8 @@ void station_json(struct station *s, struct jbuf *j)
 	jb_key(j, "gain_db"); jb_num(j, agc_gain(&s->agc) / 10.0);
 	jb_key(j, "agc"); jb_bool(j, s->agc.enabled);
 	jb_key(j, "if_bandwidth_khz"); jb_int(j, s->chan.if_bw_khz);
+	jb_key(j, "if_auto"); jb_bool(j, s->if_auto);
+	if (s->if_auto) { jb_key(j, "neighbour_khz"); jb_int(j, s->nb_khz); jb_key(j, "neighbour_db"); jb_num(j, s->nb_db); }
 	jb_key(j, "pilot_db"); jb_num(j, s->st.p19_db - s->st.n62_db);
 	jb_key(j, "noise_db"); jb_num(j, s->st.n62_db);
 	jb_key(j, "stereo_percent"); jb_num(j, 100.0 * s->st.gain);

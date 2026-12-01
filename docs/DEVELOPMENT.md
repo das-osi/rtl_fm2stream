@@ -54,6 +54,9 @@ contrib/            systemd unit
   by 4 -> 384 kHz. Flat to 130 kHz, -58 dB at 250 kHz, -77 dB at 260 kHz.
 - IF filter: 64-tap Hamming at 384 kHz, cutoff = bw/2 + 10 kHz, so the
   response is -0.1 dB at the nominal band edge and -50 dB 20 kHz beyond.
+  60/80/110/150/200/250 kHz; auto mode (default) picks one from a 256-point
+  spectrum of the IF input, see README. A change cross-fades old and new
+  taps over one block.
 - Discriminator: atan2 of x[n] * conj(x[n-1]) at 384 kHz. A phase difference
   over one sample is a sinc(f T) average: -0.14 dB at 38 kHz, which alone
   caps separation at 42 dB. `demod.c` convolves the decimation low-pass
@@ -166,10 +169,10 @@ captured streams pass `flac -t`. No chunk drops in 15 minutes.
    the stereo FIR are the next step if a third station is ever wanted.
 2. **Blend calibration** on live signals with the new chain (see above);
    consider making the two thresholds options.
-3. **Auto IF bandwidth**: measure the energy at +-200 kHz (the stage-1 output
-   before the IF filter) and narrow the IF when a neighbour is present, widen
-   when clean; switching the taps live needs a small cross-fade or a block
-   boundary swap.
+3. Auto IF bandwidth: done (spectrum.c, channel_auto_if, auto_if_update in
+   station.c); the thresholds come from the synthetic two-station tests in
+   the README. Untested so far with real adjacent stations other than the
+   real adjacent-channel case.
 4. Latency: defaults are 8 USB transfers in flight (only ~2 are latency),
    10.7 ms chunks, FLAC block 2048. `latency_ms_estimate` in the status
    reports queue depth * 10.67 + block + USB. Clients buffer far more.
