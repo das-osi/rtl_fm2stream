@@ -98,9 +98,12 @@ static void blend_update(struct stereo *s)
 		if (target > 1) target = 1;
 		if (target < 0) target = 0;
 	}
+	/* a dead band of +-0.7 dB (0.06 of the 12 dB range) so the gain does not creep with every wobble of the estimate */
+	if (s->warm > 3 && fabsf(target - s->target) < 0.06f && target > 0.001f && target < 0.999f) target = s->target;
+	s->target = target;
 	if (s->warm <= 3) s->gain = target;
-	else if (target < s->gain) s->gain += 0.3f * (target - s->gain);	/* towards mono in ~0.3 s */
-	else s->gain += 0.05f * (target - s->gain);							/* back to stereo in ~2 s */
+	else if (target < s->gain) s->gain += 0.1f * (target - s->gain);	/* towards mono in ~1 s: the 1.5 s floor lags anyway */
+	else s->gain += 0.04f * (target - s->gain);							/* back to stereo in ~2.5 s */
 }
 
 int stereo_process(struct stereo *s, const float *mpx, int n, float *out)

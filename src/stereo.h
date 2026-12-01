@@ -27,7 +27,7 @@ struct stereo
 	float n62_hist[18];				/* last 18 block readings (1.5 s): the floor is their minimum */
 	int n62_pos;
 	int warm, pilot;
-	float gain, gain_prev;
+	float gain, gain_prev, target;
 	/* delay lines for the sum and difference low-pass filters */
 	float sum_buf[ST_MAX_IN + ST_TAPS];
 	float dif_buf[ST_MAX_IN + ST_TAPS];
