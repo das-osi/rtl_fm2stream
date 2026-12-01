@@ -42,7 +42,9 @@ contrib/            systemd unit
   FLAC header (STREAMINFO, total samples 0) and then join at the next frame
   boundary.
 - Stations stop `idle_timeout_s` after the last listener leaves (checked in
-  the HTTP thread's timer).
+  the HTTP thread's timer), or at once when a request for another station
+  finds no free receiver (`station_create` takes over the station that has
+  been idle longest). A station with listeners is never taken: HTTP 503.
 
 ## Signal chain and conventions
 

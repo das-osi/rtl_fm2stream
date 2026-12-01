@@ -7,8 +7,11 @@ RadioText delivered as ICY stream titles, and low latency.
 
 Several sticks are supported. The first listener of a station starts a
 receiver on a free stick; further listeners of the same station share it, and
-a different station takes the next free stick. When every stick is busy, the
-request is refused with HTTP 503.
+a different station takes the next free stick. A receiver whose station has
+no listeners left is kept warm for a few seconds but handed over at once to
+a request for another station, so changing stations in a player works on a
+single stick. When every stick is busy with listeners, the request is
+refused with HTTP 503.
 
 Works with MPD, VLC, Poweramp and anything else that plays FLAC over HTTP.
 
@@ -47,7 +50,7 @@ get the RDS programme service name and RadioText as the stream title,
 `"PS - RadioText"`, updated whenever it changes.
 
 A receiver is released a few seconds after its last listener leaves
-(`--idle`).
+(`--idle`), or immediately when another station is requested.
 
 ### Options
 

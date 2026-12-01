@@ -94,19 +94,6 @@ static struct station *station_find(uint32_t freq)
 	return NULL;
 }
 
-static struct station *station_create(uint32_t freq, const struct station_config *cfg)
-{
-	int i;
-	struct device *d;
-	for (i = 0; i < MAX_STATIONS; i++) if (!H.active[i]) break;
-	if (i == MAX_STATIONS) return NULL;
-	d = device_acquire();
-	if (!d) return NULL;
-	if (station_start(&H.stations[i], d, freq, cfg)) { device_release(d); return NULL; }
-	H.active[i] = 1;
-	return &H.stations[i];
-}
-
 static void station_destroy(struct station *s)
 {
 	struct device *d = s->dev;
@@ -114,6 +101,39 @@ static void station_destroy(struct station *s)
 	station_stop(s);
 	device_release(d);
 	H.active[i] = 0;
+}
+
+/* the station without listeners that has been idle longest, or NULL */
+static struct station *station_find_idle(void)
+{
+	struct station *idle = NULL;
+	int i;
+	for (i = 0; i < MAX_STATIONS; i++)
+		if (H.active[i] && H.stations[i].nclients == 0 && (!idle || H.stations[i].idle_since < idle->idle_since))
+			idle = &H.stations[i];
+	return idle;
+}
+
+static struct station *station_create(uint32_t freq, const struct station_config *cfg)
+{
+	int i;
+	struct device *d = device_acquire();
+	if (!d)
+	{
+		/* every receiver is taken, but one whose station has no listeners left is only kept warm
+		 * for a reconnect: a request for another station wins (quick station change on one stick) */
+		struct station *idle = station_find_idle();
+		if (!idle) return NULL;
+		LOGI("station %.1f MHz has no listeners, giving %s to %.1f MHz", idle->freq / 1e6, idle->dev->src.name, freq / 1e6);
+		station_destroy(idle);
+		d = device_acquire();
+		if (!d) return NULL;
+	}
+	for (i = 0; i < MAX_STATIONS; i++) if (!H.active[i]) break;
+	if (i == MAX_STATIONS) { device_release(d); return NULL; }
+	if (station_start(&H.stations[i], d, freq, cfg)) { device_release(d); return NULL; }
+	H.active[i] = 1;
+	return &H.stations[i];
 }
 
 static void reap_idle_stations(void)
