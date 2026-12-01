@@ -23,10 +23,9 @@
 
 struct channel
 {
-	float decim_h[CHAN_DECIM_TAPS];				/* taps stored reversed (oldest sample first) */
+	float decim_h[CHAN_DECIM_TAPS];
 	float if_h[CHAN_IF_TAPS];
 	int if_bw_khz;
-	unsigned phase;								/* fs/4 rotation phase */
 	/* planar delay lines: history of the previous call in front of the new samples */
 	float in_re[CHAN_MAX_IN + CHAN_DECIM_TAPS], in_im[CHAN_MAX_IN + CHAN_DECIM_TAPS];
 	float mid_re[CHAN_MAX_OUT + CHAN_IF_TAPS], mid_im[CHAN_MAX_OUT + CHAN_IF_TAPS];

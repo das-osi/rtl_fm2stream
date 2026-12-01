@@ -52,18 +52,15 @@ void channel_process(struct channel *c, const uint8_t *iq, size_t pairs)
 	if (pairs > CHAN_MAX_IN) pairs = CHAN_MAX_IN;
 	pairs -= pairs % CHAN_DECIM;
 
-	/* u8 -> float, and rotate by +fs/4 (multiply by j^n) to bring the station from -fs/4 to DC */
-	for (i = 0; i < pairs; i++)
+	/* u8 -> float, and rotate by +fs/4 (multiply by j^n) to bring the station from -fs/4 to DC;
+	 * four samples per step so the j^n pattern (1, j, -1, -j) is fixed and the loop is branch free */
+	for (i = 0; i < pairs; i += 4)
 	{
-		float re = u8_table[iq[2 * i]], im = u8_table[iq[2 * i + 1]];
-		switch (c->phase & 3)
-		{
-		case 0: in_re[i] = re;  in_im[i] = im;  break;
-		case 1: in_re[i] = -im; in_im[i] = re;  break;
-		case 2: in_re[i] = -re; in_im[i] = -im; break;
-		default: in_re[i] = im; in_im[i] = -re; break;
-		}
-		c->phase++;
+		const uint8_t *p = iq + 2 * i;
+		in_re[i] = u8_table[p[0]];      in_im[i] = u8_table[p[1]];
+		in_re[i + 1] = -u8_table[p[3]]; in_im[i + 1] = u8_table[p[2]];
+		in_re[i + 2] = -u8_table[p[4]]; in_im[i + 2] = -u8_table[p[5]];
+		in_re[i + 3] = u8_table[p[7]];  in_im[i + 3] = -u8_table[p[6]];
 	}
 
 	/* decimating FIR: one output per CHAN_DECIM inputs; the window ends at the newest sample of each group */
