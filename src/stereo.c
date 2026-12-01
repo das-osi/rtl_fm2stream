@@ -60,7 +60,7 @@ static void blend_update(struct stereo *s)
 	if (s->pilot && s->p19_db - s->n62_db < BLEND_PILOT_MIN_DB - 2) s->pilot = 0;
 	if (!s->pilot && s->p19_db - s->n62_db > BLEND_PILOT_MIN_DB + 2) s->pilot = 1;
 
-	if (!s->pilot) target = 0;
+	if (!s->pilot || s->force_mono) target = 0;
 	else if (!s->blend_enabled) target = 1;
 	else
 	{

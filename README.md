@@ -185,7 +185,9 @@ energy 12 dB below the wanted station is used, and a neighbour about as
 strong as the station or stronger forces 60 kHz up to 125 kHz spacing and
 80 kHz up to 175 kHz. Narrowing happens at once, widening after three clean
 seconds with 3 dB of hysteresis; the filters are cross-faded so the switch is
-silent. The choice and the neighbour are logged and shown in the status.
+silent. At 60 and 80 kHz the stereo subcarrier's sidebands are cut, so those
+settings play mono (like a real tuner's narrow mode); RDS at 57 kHz is lost
+too. The choice and the neighbour are logged and shown in the status.
 
 With a speech-like neighbour 20 dB stronger (`tools/synth_mpx.py --neighbour
 100 20`): 250 kHz locks onto the neighbour, 60 kHz gives the wanted station

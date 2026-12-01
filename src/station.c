@@ -40,18 +40,21 @@ static void auto_if_update(struct station *s)
 	if (cap < narrow) narrow = cap;
 	cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, -9.0f);		/* 3 dB of hysteresis before widening */
 	if (cap < wide) wide = cap;
+	/* 60 and 80 kHz cut the 38 kHz subcarrier's sidebands (RF +-23..53 kHz): what is left of L-R is garbage, stay mono */
 	if (narrow < current)
 	{
-		LOGI("%.1f MHz: IF %d -> %d kHz (neighbour at %+d kHz, %+.0f dB)", s->freq / 1e6, current, narrow, s->nb_khz, s->nb_db);
+		LOGI("%.1f MHz: IF %d -> %d kHz (neighbour at %+d kHz, %+.0f dB)%s", s->freq / 1e6, current, narrow, s->nb_khz, s->nb_db, narrow <= 80 ? ", mono" : "");
 		channel_set_if_bandwidth(&s->chan, narrow);
+		s->st.force_mono = narrow <= 80;
 		s->if_wider_count = 0;
 	}
 	else if (wide > current)
 	{
 		if (++s->if_wider_count >= 3)
 		{
-			LOGI("%.1f MHz: IF %d -> %d kHz (strongest neighbour at %+d kHz, %+.0f dB)", s->freq / 1e6, current, wide, s->nb_khz, s->nb_db);
+			LOGI("%.1f MHz: IF %d -> %d kHz (strongest neighbour at %+d kHz, %+.0f dB)%s", s->freq / 1e6, current, wide, s->nb_khz, s->nb_db, wide <= 80 ? ", mono" : "");
 			channel_set_if_bandwidth(&s->chan, wide);
+			s->st.force_mono = wide <= 80;
 			s->if_wider_count = 0;
 		}
 	}
@@ -298,6 +301,7 @@ int station_start(struct station *s, struct device *dev, uint32_t freq, const st
 	spectrum_init(&s->spec);
 	demod_init(&s->dem);
 	stereo_init(&s->st, cfg->deemphasis_us);
+	s->st.force_mono = s->chan.if_bw_khz <= 80;
 	s->st.blend_enabled = cfg->blend;
 	s->rds = rds_create(MPX_RATE);
 	s->enc = flacenc_create(cfg->flac_level, cfg->flac_blocksize, on_flac, s);

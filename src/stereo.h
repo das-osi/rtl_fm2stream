@@ -34,6 +34,7 @@ struct stereo
 	float out_scale;
 	/* settings and readings */
 	int blend_enabled;
+	int force_mono;					/* set while the IF filter cuts the stereo subcarrier (narrow IF) */
 	float stereo_db, mono_db;		/* blend thresholds on the noise reading */
 };
 
