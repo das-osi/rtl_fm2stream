@@ -105,6 +105,20 @@ their listeners:
 measured in the empty band at 62 kHz (full stereo below -44 dB, mono above
 -32 dB), `stereo_percent` the current L-R gain.
 
+### Log
+
+The service log (journal) reports, per station: start with IF bandwidth
+and gain mode, AGC gain steps with the reason, stereo/mono and blend changes
+(`stereo 100 %`, `stereo 72 %`, `blended to mono`, `pilot lost, mono`) with
+the pilot and noise readings, RDS PI and name, every RadioText, listeners
+joining and leaving, and every 30 s a summary line:
+
+```
+100.4 MHz: gain 29.7 dB, IF 250 kHz, pilot +29.3 dB, noise -48.0 dB, stereo 100 %, RDS 'station B', 2 listeners, dsp 36 %, queue 0, drops 0, 974 kbit/s
+```
+
+`-v` adds the summary every 5 s, dynamic PS changes and request details.
+
 ### systemd
 
 `contrib/rtl_fm2stream.service` runs it as a service:

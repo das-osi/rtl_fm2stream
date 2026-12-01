@@ -8,6 +8,7 @@ static int log_level = LOG_INFO;
 static pthread_mutex_t log_m = PTHREAD_MUTEX_INITIALIZER;
 
 void log_set_level(int level) { log_level = level; }
+int log_get_level(void) { return log_level; }
 
 double now_s(void)
 {

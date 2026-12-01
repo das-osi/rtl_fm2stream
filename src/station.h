@@ -63,6 +63,9 @@ struct station
 	pthread_mutex_t hm;
 	uint64_t flac_bytes, flac_frames;
 	double started_at;
+	/* what the log has reported so far (DSP thread only) */
+	struct { int pilot; float gain; int blend_class; unsigned rds_seq; double blend_at, summary_at; uint64_t flac_bytes; int warm;
+			 uint16_t pi; char ps[RDS_PS_LEN * 3 + 1], rt[RDS_RT_LEN * 3 + 1]; } logged;
 	/* clients */
 	struct client *clients;
 	int nclients;

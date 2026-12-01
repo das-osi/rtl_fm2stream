@@ -276,6 +276,14 @@ static void handle_request(struct client *c)
 			parse_stream_options(path, &cfg);
 			s = station_create(freq, &cfg);
 		}
+		else if (strchr(path, '?'))
+		{
+			struct station_config cfg = H.cfg;
+			parse_stream_options(path, &cfg);
+			if (cfg.if_bw_khz != s->chan.if_bw_khz || cfg.blend != s->cfg.blend || cfg.agc != s->cfg.agc || cfg.gain_tenth_db != s->cfg.gain_tenth_db)
+				LOGI("%s: options in %s ignored, %.1f MHz is already running (IF %d kHz, %s, blend %s)", c->peer, path, freq / 1e6,
+						s->chan.if_bw_khz, s->cfg.agc ? "AGC" : "fixed gain", s->cfg.blend ? "on" : "off");
+		}
 		if (!s)
 		{
 			send_simple(c, 503, "Service Unavailable", "text/plain", "all receivers are in use\n");

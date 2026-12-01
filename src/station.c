@@ -2,10 +2,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <math.h>
 #include "station.h"
 #include "log.h"
 
 extern void http_wake(void);	/* ask the HTTP thread to flush queues */
+static void log_state(struct station *s, double now);
 
 static double thread_cpu_s(void)
 {
@@ -123,10 +125,100 @@ static void *dsp_thread(void *arg)
 			double t1 = thread_cpu_s(), w1 = now_s();
 			s->cpu_percent = 100.0 * (t1 - t0) / (w1 - w0 + 1e-9);
 			t0 = t1; w0 = w1;
+			log_state(s, w1);
 		}
 	}
 	free(chunk);
 	return NULL;
+}
+
+/* --- log --- */
+
+#define SUMMARY_S		30.0		/* periodic status line */
+#define SUMMARY_DEBUG_S	5.0			/* with -v */
+
+/* 2 = full stereo, 1 = blended, 0 = mono; with hysteresis against the class reported last */
+static int blend_class(float gain, int prev)
+{
+	if (prev == 2) return gain < 0.85f ? 1 : 2;
+	if (prev == 0) return gain >= 0.15f ? 1 : 0;
+	return gain >= 0.97f ? 2 : (gain < 0.03f ? 0 : 1);
+}
+
+/* called once a second from the DSP thread: reports stereo/mono and blend changes, RDS, and a periodic summary */
+static void log_state(struct station *s, double now)
+{
+	struct stereo *st = &s->st;
+	struct rds_info info;
+	double mhz = s->freq / 1e6;
+
+	if (st->warm < 3) return;					/* blend readings not settled yet (three blocks) */
+	if (!s->logged.warm)
+	{
+		s->logged.warm = 1;
+		s->logged.pilot = st->pilot;
+		s->logged.gain = st->gain;
+		s->logged.blend_class = blend_class(st->gain, 1);
+		s->logged.blend_at = now;
+		s->logged.summary_at = now;
+		if (st->pilot) LOGI("%.1f MHz: stereo %.0f %% (pilot %+.1f dB, noise %.1f dB)", mhz, 100 * st->gain, st->p19_db - st->n62_db, st->n62_db);
+		else LOGI("%.1f MHz: mono, no pilot (pilot %+.1f dB, noise %.1f dB)", mhz, st->p19_db - st->n62_db, st->n62_db);
+	}
+	else if (st->pilot != s->logged.pilot)
+	{
+		if (st->pilot) LOGI("%.1f MHz: pilot found, stereo (pilot %+.1f dB, noise %.1f dB)", mhz, st->p19_db - st->n62_db, st->n62_db);
+		else LOGI("%.1f MHz: pilot lost, mono (pilot %+.1f dB, noise %.1f dB)", mhz, st->p19_db - st->n62_db, st->n62_db);
+		s->logged.pilot = st->pilot;
+		s->logged.gain = st->gain;
+		s->logged.blend_class = blend_class(st->gain, 1);
+		s->logged.blend_at = now;
+	}
+	else if (st->pilot && now - s->logged.blend_at >= 5.0)
+	{
+		/* full stereo / blended / mono, with 25 points of change needed inside the blended range */
+		int was = s->logged.blend_class, is = blend_class(st->gain, was);
+		if (was != is || (is == 1 && fabsf(st->gain - s->logged.gain) >= 0.25f))
+		{
+			if (is == 2) LOGI("%.1f MHz: full stereo (noise %.1f dB)", mhz, st->n62_db);
+			else if (is == 0) LOGI("%.1f MHz: blended to mono (noise %.1f dB)", mhz, st->n62_db);
+			else LOGI("%.1f MHz: stereo %.0f %% (noise %.1f dB)", mhz, 100 * st->gain, st->n62_db);
+			s->logged.gain = st->gain;
+			s->logged.blend_class = is;
+			s->logged.blend_at = now;
+		}
+	}
+
+	rds_get(s->rds, &info);
+	if (info.seq != s->logged.rds_seq)
+	{
+		if (info.ps[0] && strcmp(info.ps, s->logged.ps))
+		{
+			if (!s->logged.ps[0] || info.pi != s->logged.pi)
+				LOGI("%.1f MHz: RDS PI %04X '%s' (%s)", mhz, info.pi, info.ps, rds_pty_name(info.pty));
+			else
+				LOGD("%.1f MHz: PS '%s'", mhz, info.ps);		/* stations with a dynamic PS change it every few seconds */
+			snprintf(s->logged.ps, sizeof(s->logged.ps), "%s", info.ps);
+			s->logged.pi = info.pi;
+		}
+		if (info.rt[0] && strcmp(info.rt, s->logged.rt))
+		{
+			LOGI("%.1f MHz: RT '%s'", mhz, info.rt);
+			snprintf(s->logged.rt, sizeof(s->logged.rt), "%s", info.rt);
+		}
+		s->logged.rds_seq = info.seq;
+	}
+
+	if (now - s->logged.summary_at >= (log_get_level() >= LOG_DEBUG ? SUMMARY_DEBUG_S : SUMMARY_S))
+	{
+		double dt = now - s->logged.summary_at;
+		LOGI("%.1f MHz: gain %.1f dB, IF %d kHz, pilot %+.1f dB, noise %.1f dB, stereo %.0f %%, RDS %s%s%s, %d listener%s, dsp %.0f %%, queue %d, drops %u, %.0f kbit/s",
+				mhz, agc_gain(&s->agc) / 10.0, s->chan.if_bw_khz, st->p19_db - st->n62_db, st->n62_db, 100 * st->gain,
+				info.ps[0] ? "'" : (info.synced ? "ok" : "-"), info.ps, info.ps[0] ? "'" : "",
+				s->nclients, s->nclients == 1 ? "" : "s", s->cpu_percent, s->qcount, s->chunk_drops,
+				dt > 0 ? 8.0 * (s->flac_bytes - s->logged.flac_bytes) / dt / 1000.0 : 0);
+		s->logged.summary_at = now;
+		s->logged.flac_bytes = s->flac_bytes;
+	}
 }
 
 /* --- lifecycle --- */
