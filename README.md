@@ -186,13 +186,19 @@ access to the sticks (udev rules from librtlsdr, or group `plugdev`).
 
 ## How it works
 
-Each stick runs at 1.536 MS/s, tuned 384 kHz above the station so the
-RTL2832's DC spike stays out of the channel. Per station one DSP thread:
+Each stick runs at 1.536 MS/s, tuned onto the station; the converter's DC
+offset is removed. (`--offset-tune` tunes 384 kHz above instead, for tuners
+with a strong DC spike such as the E4000. On two R820T2 sticks centre tuning
+was equal on three stations and clearly better on a fourth: RDS block errors
+down from a third to 5 %.) `--tuner-bw` sets the R820T's analog IF filter;
+on the same sticks 350..700 kHz brought nothing on a station with strong
+neighbours 400..550 kHz away and broke one with a neighbour at 133 kHz, so
+it is left at the driver's default. Per station one DSP thread:
 
 ```
 u8 IQ 1.536 MS/s
   -> AGC (ADC histogram: clipping / headroom -> tuner gain steps)
-  -> x j^n (shift the station to DC), 64-tap FIR, decimate by 4 -> 384 kHz complex
+  -> DC removal, 64-tap FIR, decimate by 4 -> 384 kHz complex
   -> IF filter, 64 taps: 40 / 60 / 80 / 110 / 150 / 200 / 250 kHz wide, chosen automatically
   -> phase-difference discriminator
   -> inverse-sinc equaliser + 48-tap FIR, decimate by 2 -> MPX 192 kHz
@@ -234,10 +240,10 @@ strong as the station or stronger forces 60 kHz up to 125 kHz spacing and
 clearly stronger (the exact table is in `station.c`, measured with
 `tools/synth_mpx.py --neighbour`; 40 kHz beats 60 kHz by about 5 dB of THD+N
 against such a neighbour but costs the station itself 20 dB on loud passages,
-so it is not used otherwise). A weak station (62 kHz noise probe above
--33 dB for five seconds, i.e. clearly audible noise and mono anyway) gets
-110 kHz, which lets less noise through, until the 21 kHz probe has improved
-by 3 dB. Narrowing happens at once, widening after five clean seconds with
+so it is not used otherwise). A station close to the FM threshold (62 kHz
+noise probe above -27 dB for five seconds) gets 110 kHz; above the threshold
+the IF width does not change the noise, so it is not narrowed for that.
+Narrowing happens at once, widening after five clean seconds with
 6 dB of hysteresis; the filters are cross-faded so the switch is silent. At 60 and 80 kHz the stereo subcarrier's sidebands are cut, so those
 settings play mono (like a real tuner's narrow mode); RDS at 57 kHz is lost
 too. The choice and the neighbour are logged and shown in the status (the offset of a neighbour beyond ~170 kHz reads low, its hump is cut at the +-192 kHz edge of the spectrum).

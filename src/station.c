@@ -95,7 +95,7 @@ static void set_if(struct station *s, int bw)
 	s->st.use_62k = bw >= 150;			/* below that the 62 kHz noise probe sits in the filter's skirt */
 }
 
-#define WEAK_NOISE_DB			-33.0f	/* 62 kHz probe: noise clearly audible, CNR around 13 dB */
+#define WEAK_NOISE_DB			-27.0f	/* 62 kHz probe: close to the FM threshold; above it the IF width does not change the noise */
 #define WEAK_RECOVER_DB			3.0f	/* widen again when the 21 kHz probe has improved this much */
 
 /* automatic IF bandwidth: narrow at once when the current filter lets a neighbour in, widen slowly */
@@ -397,7 +397,7 @@ int station_start(struct station *s, struct device *dev, uint32_t freq, const st
 	s->if_auto = cfg->if_bw_khz == 0;
 	if (!dev->is_file)
 	{
-		dev->src.tune_offset = cfg->centre_tune ? 0 : SOURCE_RATE / 4;
+		dev->src.tune_offset = cfg->offset_tune ? SOURCE_RATE / 4 : 0;
 		dev->src.tuner_bw = (uint32_t) cfg->tuner_bw_khz * 1000u;
 	}
 	channel_init(&s->chan, s->if_auto ? chan_if_bandwidths[0] : cfg->if_bw_khz, dev->src.tune_offset != 0);
