@@ -47,14 +47,8 @@ static void set_if(struct station *s, int bw)
 	s->st.use_62k = bw >= 150;			/* below that the 62 kHz noise probe sits in the filter's skirt */
 }
 
-/* a weak station is mono anyway, and a narrower IF lets less noise through: 110 kHz when the
- * noise reads above thresh_db (CNR about 15 dB), 80 kHz when it is 6 dB worse still */
-static int if_cap_for_weak_signal(float noise_db, float thresh_db)
-{
-	if (noise_db > thresh_db + 6) return 80;
-	if (noise_db > thresh_db) return 110;
-	return 250;
-}
+#define WEAK_NOISE_DB			-33.0f	/* 62 kHz probe: noise clearly audible, CNR around 13 dB */
+#define WEAK_RECOVER_DB			3.0f	/* widen again when the 21 kHz probe has improved this much */
 
 /* automatic IF bandwidth: narrow at once when the current filter lets a neighbour in, widen slowly */
 static void auto_if_update(struct station *s)
@@ -71,12 +65,25 @@ static void auto_if_update(struct station *s)
 	if (cap < narrow) { narrow = cap; why = nbtxt; }
 	cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, -6.0f, 10);		/* 6 dB and 10 kHz of hysteresis before widening */
 	if (cap < wide) wide = cap;
+	/*
+	 * A weak station is mono anyway, and a narrower IF lets less noise through the discriminator.
+	 * Judged with the 62 kHz probe, which only works inside a 150 kHz or wider filter, for five
+	 * seconds in a row; held at 110 kHz until the 21 kHz probe, which reads the same at any width,
+	 * has improved by WEAK_RECOVER_DB over its value at the time of narrowing.
+	 */
 	if (s->st.warm >= 3)
 	{
-		cap = if_cap_for_weak_signal(s->st.n62_db, -36.0f);
-		if (cap < narrow) { narrow = cap; why = "weak signal"; }
-		cap = if_cap_for_weak_signal(s->st.n62_db, -39.0f);				/* 3 dB of hysteresis before widening */
-		if (cap < wide) wide = cap;
+		if (s->weak_ref_db == 0)
+		{
+			if (current >= 150 && s->st.n62_raw_db > WEAK_NOISE_DB) s->weak_count++; else s->weak_count = 0;
+			if (s->weak_count >= 5 && narrow > 110)
+			{
+				narrow = 110; why = "weak signal";
+				s->weak_ref_db = s->st.n21_db;
+			}
+		}
+		else if (s->st.n21_db < s->weak_ref_db - WEAK_RECOVER_DB) s->weak_ref_db = 0;	/* better now: let the other rules widen it */
+		else if (wide > 110) wide = 110;
 	}
 	/* 60 and 80 kHz cut the 38 kHz subcarrier's sidebands (RF +-23..53 kHz): what is left of L-R is garbage, stay mono */
 	if (narrow < current)
@@ -200,7 +207,9 @@ static void *dsp_thread(void *arg)
 		channel_process(&s->chan, chunk, len / 2);
 		s->if_level_db += 0.02f * (s->chan.level_db - s->if_level_db);
 		s->multipath_percent += 0.02f * (s->chan.am_percent - s->multipath_percent);
-		s->st.multipath = s->multipath_percent;
+		/* a narrow filter puts ripple on the envelope of the wanted station itself (7..22 % at 110/80 kHz
+		 * with full modulation), so the reading only means multipath at 150 kHz and wider */
+		s->st.multipath = s->chan.if_bw_khz >= 150 ? s->multipath_percent : 0;
 		if (s->if_auto)
 		{
 			const float *re, *im;
@@ -312,8 +321,10 @@ static void log_state(struct station *s, double now)
 	if (now - s->logged.summary_at >= (log_get_level() >= LOG_DEBUG ? SUMMARY_DEBUG_S : SUMMARY_S))
 	{
 		double dt = now - s->logged.summary_at;
-		LOGI("%.1f MHz: gain %.1f dB, IF %d kHz%s, level %.0f dBFS, multipath %.0f %%, pilot %+.1f dB, noise %.1f dB, stereo %.0f %%, RDS %s%s%s, %d listener%s, dsp %.0f %%, queue %d, drops %u, %.0f kbit/s",
-				mhz, agc_gain(&s->agc) / 10.0, s->chan.if_bw_khz, s->if_auto ? " (auto)" : "", s->if_level_db, s->multipath_percent, st->p19_db - st->n62_db, st->n62_db, 100 * st->gain,
+		char mptxt[16];
+		if (s->chan.if_bw_khz >= 150) snprintf(mptxt, sizeof(mptxt), "%.0f %%", s->multipath_percent); else snprintf(mptxt, sizeof(mptxt), "n/a");
+		LOGI("%.1f MHz: gain %.1f dB, IF %d kHz%s, level %.0f dBFS, multipath %s, pilot %+.1f dB, noise %.1f dB, stereo %.0f %%, RDS %s%s%s, %d listener%s, dsp %.0f %%, queue %d, drops %u, %.0f kbit/s",
+				mhz, agc_gain(&s->agc) / 10.0, s->chan.if_bw_khz, s->if_auto ? " (auto)" : "", s->if_level_db, mptxt, st->p19_db - st->n62_db, st->n62_db, 100 * st->gain,
 				info.ps[0] ? "'" : (info.synced ? "ok" : "-"), info.ps, info.ps[0] ? "'" : "",
 				s->nclients, s->nclients == 1 ? "" : "s", s->cpu_percent, s->qcount, s->chunk_drops,
 				dt > 0 ? 8.0 * (s->flac_bytes - s->logged.flac_bytes) / dt / 1000.0 : 0);
@@ -450,7 +461,7 @@ void station_json(struct station *s, struct jbuf *j)
 	jb_key(j, "if_auto"); jb_bool(j, s->if_auto);
 	jb_key(j, "mono"); jb_bool(j, s->st.force_mono);
 	jb_key(j, "if_level_db"); jb_num(j, s->if_level_db);
-	jb_key(j, "multipath_percent"); jb_num(j, s->multipath_percent);
+	jb_key(j, "multipath_percent"); jb_num(j, s->chan.if_bw_khz >= 150 ? s->multipath_percent : -1);
 	if (s->if_auto) { jb_key(j, "neighbour_khz"); jb_int(j, s->nb_khz); jb_key(j, "neighbour_db"); jb_num(j, s->nb_db); }
 	jb_key(j, "pilot_db"); jb_num(j, s->st.p19_db - s->st.n62_db);
 	jb_key(j, "noise_db"); jb_num(j, s->st.n62_db);

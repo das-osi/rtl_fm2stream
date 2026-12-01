@@ -59,6 +59,8 @@ struct station
 	int nb_khz;						/* strongest adjacent station: offset and level relative to the wanted signal */
 	float nb_db;
 	float if_level_db, multipath_percent;	/* smoothed over ~1 s from the channel's per-block readings */
+	int weak_count;					/* consecutive seconds the 62 kHz probe called the signal weak */
+	float weak_ref_db;				/* 21 kHz probe reading when the IF was narrowed for weakness, 0 = not narrowed */
 	struct demod dem;
 	struct stereo st;
 	struct agc agc;

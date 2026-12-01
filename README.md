@@ -136,7 +136,9 @@ clean probe wins and the blend does not pump with somebody's programme.
 the IF signal's envelope (an FM signal has none; echoes and noise put it
 there): with synthetic echoes 5 % still leaves 30 dB of separation, 20 %
 only 17 dB with -35 dB THD+N, so the blend goes towards mono between 10 and
-25 % as a second opinion that neighbours cannot fake. `if_level_db` is the
+25 % as a second opinion that neighbours cannot fake. It is only measured
+with a 150 kHz or wider IF (-1 otherwise): a narrower filter puts ripple on
+the station's own envelope. `if_level_db` is the
 signal level after the IF filter relative to full scale. `neighbour_khz`/`neighbour_db`
 is the strongest signal beyond +-75 kHz and its level relative to the wanted
 station (below -10 dB it is just the station's own sidebands).
@@ -219,9 +221,10 @@ strong as the station or stronger forces 60 kHz up to 125 kHz spacing and
 clearly stronger (the exact table is in `station.c`, measured with
 `tools/synth_mpx.py --neighbour`; 40 kHz beats 60 kHz by about 5 dB of THD+N
 against such a neighbour but costs the station itself 20 dB on loud passages,
-so it is not used otherwise). A weak station (noise above -36 dB, i.e.
-mono anyway) gets 110 kHz, a very weak one 80 kHz, which lets less noise
-through. Narrowing happens at once, widening after five clean seconds with
+so it is not used otherwise). A weak station (62 kHz noise probe above
+-33 dB for five seconds, i.e. clearly audible noise and mono anyway) gets
+110 kHz, which lets less noise through, until the 21 kHz probe has improved
+by 3 dB. Narrowing happens at once, widening after five clean seconds with
 6 dB of hysteresis; the filters are cross-faded so the switch is silent. At 60 and 80 kHz the stereo subcarrier's sidebands are cut, so those
 settings play mono (like a real tuner's narrow mode); RDS at 57 kHz is lost
 too. The choice and the neighbour are logged and shown in the status (the offset of a neighbour beyond ~170 kHz reads low, its hump is cut at the +-192 kHz edge of the spectrum).
