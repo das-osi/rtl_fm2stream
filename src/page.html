@@ -28,6 +28,8 @@ td.num, th.num { text-align:right; font-family:var(--mono); white-space:nowrap }
 .bar i { display:block; height:100%; background:var(--ok) }
 .tag { display:inline-block; padding:0 6px; border-radius:4px; background:var(--line); font-size:12px; margin-right:4px }
 .err { color:var(--warn) }
+.rec { color:var(--warn); font-weight:bold; animation:blink 1.2s steps(2) infinite }
+@keyframes blink { to { opacity:.3 } }
 audio { width:100%; margin-top:8px }
 #scanres table { width:auto; min-width:50% }
 #scanres td { white-space:nowrap; padding-right:18px }
@@ -42,7 +44,14 @@ a { color:var(--acc) }
   <div class="row">
     <label>MHz <input type="text" id="mhz" value="100.4" inputmode="decimal"></label>
     <button class="primary" onclick="play()">Play here</button>
+    <button id="recbtn" onclick="record()">● Record</button>
+    <label class="dim">stop after <input type="text" id="recmin" value="0" inputmode="numeric" style="width:3.5em"> min</label>
     <span class="dim">or open <span class="mono" id="url"></span> in MPD, VLC, Poweramp…</span>
+  </div>
+  <div id="recstate" class="row" style="display:none; margin-top:8px">
+    <span class="rec">● REC</span> <b id="recfreq"></b> <span id="recinfo" class="mono"></span>
+    <button onclick="stopRecording()">Stop &amp; save</button>
+    <span class="dim" id="rechint"></span>
   </div>
   <audio id="audio" controls preload="none" style="display:none"></audio>
 </div>
@@ -71,6 +80,63 @@ function play(m) {
   if (m !== undefined) { $('mhz').value = f1(m); setUrl(); }
   const a = $('audio'); a.style.display = ''; a.src = url($('mhz').value); a.play().catch(() => {});
 }
+/* recording: the stream is fetched by the browser and kept there, nothing is written on the server.
+   With the File System Access API (Chrome, Edge) it goes straight into a file the user picks;
+   otherwise it is held in memory (about 7 MB per minute) and offered as a download on stop. */
+let rec = null;
+function recName(m) {
+  const d = new Date(), p = n => String(n).padStart(2, '0');
+  const st = (lastStatus && lastStatus.stations || []).find(s => Math.abs(s.frequency / 1e6 - m) < 0.01);
+  const ps = st && st.rds && st.rds.ps ? '_' + st.rds.ps.trim().replace(/[^\w.-]+/g, '_') : '';
+  return f1(m) + 'MHz' + ps + '_' + d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + '_' + p(d.getHours()) + '-' + p(d.getMinutes()) + '.flac';
+}
+async function record() {
+  if (rec) return;
+  const m = parseFloat($('mhz').value), name = recName(m), minutes = parseFloat($('recmin').value) || 0;
+  let writable = null;
+  if (window.showSaveFilePicker) {
+    try {
+      const h = await showSaveFilePicker({ suggestedName: name, types: [{ description: 'FLAC audio', accept: { 'audio/flac': ['.flac'] } }] });
+      writable = await h.createWritable();
+    } catch (e) { if (e.name === 'AbortError') return; writable = null; }
+  }
+  const ctrl = new AbortController();
+  rec = { m, name, writable, chunks: [], bytes: 0, start: Date.now(), ctrl, until: minutes > 0 ? Date.now() + minutes * 60000 : 0 };
+  $('recbtn').disabled = true; $('recstate').style.display = ''; $('recfreq').textContent = f1(m) + ' MHz';
+  $('rechint').textContent = writable ? 'writing to ' + name : 'kept in this tab\'s memory until you stop (about 7 MB per minute), then downloaded as ' + name;
+  try {
+    const r = await fetch(url(m), { signal: ctrl.signal, cache: 'no-store' });
+    if (!r.ok) throw new Error(await r.text());
+    const reader = r.body.getReader();
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (writable) await writable.write(value); else rec.chunks.push(value);
+      rec.bytes += value.length;
+      if (rec.until && Date.now() >= rec.until) { ctrl.abort(); break; }
+    }
+  } catch (e) { if (e.name !== 'AbortError') $('rechint').textContent = 'recording stopped: ' + e.message; }
+  await finishRecording();
+}
+async function finishRecording() {
+  if (!rec) return;
+  const r = rec; rec = null;
+  if (r.writable) { try { await r.writable.close(); } catch (e) {} }
+  else if (r.bytes) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(r.chunks, { type: 'audio/flac' })); a.download = r.name;
+    document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 10000);
+  }
+  $('recbtn').disabled = false; $('recstate').style.display = 'none';
+}
+function stopRecording() { if (rec) rec.ctrl.abort(); }
+function recTick() {
+  if (!rec) return;
+  const s = Math.floor((Date.now() - rec.start) / 1000), p = n => String(n).padStart(2, '0');
+  $('recinfo').textContent = p(Math.floor(s / 60)) + ':' + p(s % 60) + '  ' + (rec.bytes / 1048576).toFixed(1) + ' MB' + (rec.until ? '  (stops in ' + Math.max(0, Math.ceil((rec.until - Date.now()) / 60000)) + ' min)' : '');
+}
+window.addEventListener('beforeunload', e => { if (rec) { e.preventDefault(); e.returnValue = ''; } });
+let lastStatus = null;
 function bar(p) { return '<span class="bar"><i style="width:' + Math.max(0, Math.min(100, p)) + '%"></i></span> ' + Math.round(p) + '%'; }
 function rds(r) {
   if (!r || !r.pi) return '<span class="dim">no RDS</span>';
@@ -88,6 +154,7 @@ function rds(r) {
 async function refresh() {
   try {
     const d = await (await fetch('/api/status', {cache: 'no-store'})).json();
+    lastStatus = d;
     $('hdr').innerHTML = d.devices.map(x => '<span class="tag' + (x.in_use ? '' : ' dim') + '">' + esc(x.name) + (x.in_use ? ' · in use' : ' · free') + '</span>').join('');
     if (!d.stations.length) { $('stations').innerHTML = '<span class="dim">no station running</span>'; return; }
     let h = '<table><tr><th>MHz</th><th>listeners</th><th>gain</th><th>IF</th><th>stereo</th><th class="num">pilot</th><th class="num">noise</th><th>RDS</th><th class="num">dsp</th><th class="num">kbit/s</th><th></th></tr>';
@@ -103,7 +170,7 @@ async function refresh() {
         + '<td>' + rds(s.rds) + '</td>'
         + '<td class="num">' + Math.round(s.dsp_cpu_percent) + '%' + (s.chunk_drops ? '<div class="err">' + s.chunk_drops + ' drops</div>' : '') + '</td>'
         + '<td class="num">' + Math.round(s.flac_kbps) + '</td>'
-        + '<td><button onclick="play(' + (s.frequency / 1e6) + ')">play</button></td></tr>';
+        + '<td><button onclick="play(' + (s.frequency / 1e6) + ')">play</button> <button onclick="$(\'mhz\').value=' + (s.frequency / 1e6) + ';setUrl();record()">rec</button></td></tr>';
     }
     $('stations').innerHTML = h + '</table>';
   } catch (e) { $('stations').innerHTML = '<span class="err">status unavailable: ' + esc(e.message) + '</span>'; }
@@ -126,7 +193,7 @@ async function scan() {
   } catch (e) { $('scanmsg').textContent = 'scan failed: ' + e.message; }
   finally { b.disabled = false; }
 }
-refresh(); setInterval(refresh, 1000);
+refresh(); setInterval(refresh, 1000); setInterval(recTick, 1000);
 </script>
 </body>
 </html>

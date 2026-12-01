@@ -87,8 +87,14 @@ listener's first move), `gain=DB` (fixed gain, disables the AGC) and
 
 `http://host:2346/` is a small status page: receivers, the running stations
 with gain, IF, stereo blend, noise readings and RDS, a box to play a station
-in the browser (Chrome and Firefox play FLAC), and a band scan with play
-buttons on the results. It polls `/api/status` once a second.
+in the browser (Chrome and Firefox play FLAC), a record button, and a band
+scan with play buttons on the results. It polls `/api/status` once a second.
+
+Recording happens in the browser, nothing is written on the server: Chrome
+and Edge write the stream straight into a file you pick, other browsers
+keep it in the tab's memory (about 7 MB per minute) and download it when
+you stop. An optional "stop after N min" ends it by itself. The file is
+the FLAC stream as sent, playable anywhere.
 
 `GET /api/scan` scans the band on a free receiver: 1.5 MHz captures every
 1.1 MHz, the power of each 100 kHz channel and the channels that stand out
