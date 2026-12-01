@@ -81,7 +81,21 @@ started (the first listener decides; later listeners share the receiver as it
 is): `/stream/100.4.flac?if=150&blend=0&gain=28` with `if=auto|60|80|110|150|200|250`,
 `blend=0|1`, `gain=DB` (fixed gain, disables the AGC) and `agc=0|1`.
 
-### Status
+### Status page, status JSON, band scan
+
+`http://host:2346/` is a small status page: receivers, the running stations
+with gain, IF, stereo blend, noise readings and RDS, a box to play a station
+in the browser (Chrome and Firefox play FLAC), and a band scan with play
+buttons on the results. It polls `/api/status` once a second.
+
+`GET /api/scan` scans the band on a free receiver: 1.5 MHz captures every
+1.1 MHz, the power of each 100 kHz channel and the channels that stand out
+as stations, about 3 s for 87.5-108 MHz. `?rds=1` then tunes each found
+station for up to 3 s and adds pilot, noise, stereo, the IF it would get and
+its RDS (two to three minutes for a full band); `?from=&to=` limit the range,
+`?gain=` sets the tuner gain for the level measurement. 503 when no
+receiver is free. Levels are dB relative to a full-scale tone per 1.5 kHz
+bin, i.e. only comparable with each other.
 
 `GET /api/status` returns JSON with the receivers, the running stations and
 their listeners:

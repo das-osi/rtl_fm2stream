@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rtl_fm2stream</title>
+<style>
+:root { --bg:#f6f6f4; --fg:#1b1b1b; --dim:#6a6a66; --line:#d8d8d4; --card:#fff; --acc:#2a6fd6; --warn:#b4532b; --ok:#2e8b57; --mono:ui-monospace,Menlo,Consolas,monospace; }
+@media (prefers-color-scheme: dark) { :root { --bg:#161717; --fg:#e8e8e4; --dim:#9a9a94; --line:#333533; --card:#1f2120; --acc:#6ea0f0; --warn:#e38a5c; --ok:#5fcf8a; } }
+* { box-sizing:border-box }
+body { margin:0; padding:16px; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui,sans-serif; }
+h1 { font-size:18px; margin:0 0 12px; display:flex; align-items:baseline; gap:12px; flex-wrap:wrap }
+h1 small { color:var(--dim); font-weight:normal; font-size:13px }
+h2 { font-size:14px; margin:18px 0 6px; color:var(--dim); text-transform:uppercase; letter-spacing:.04em }
+.card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; margin-bottom:12px }
+.row { display:flex; gap:10px; align-items:center; flex-wrap:wrap }
+input[type=text] { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); width:7em }
+button { font:inherit; padding:6px 12px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); cursor:pointer }
+button.primary { background:var(--acc); border-color:var(--acc); color:#fff }
+button:disabled { opacity:.5; cursor:default }
+table { border-collapse:collapse; width:100%; font-size:13px }
+th, td { text-align:left; padding:4px 8px 4px 0; border-bottom:1px solid var(--line); vertical-align:top }
+th { color:var(--dim); font-weight:normal; white-space:nowrap }
+td.num, th.num { text-align:right; font-family:var(--mono); white-space:nowrap }
+.mono { font-family:var(--mono) }
+.dim { color:var(--dim) }
+.bar { display:inline-block; width:80px; height:8px; background:var(--line); border-radius:4px; vertical-align:middle; overflow:hidden }
+.bar i { display:block; height:100%; background:var(--ok) }
+.tag { display:inline-block; padding:0 6px; border-radius:4px; background:var(--line); font-size:12px; margin-right:4px }
+.err { color:var(--warn) }
+audio { width:100%; margin-top:8px }
+#scanres td { white-space:nowrap }
+a { color:var(--acc) }
+@media (max-width:700px) { th:nth-child(n+6), td:nth-child(n+6) { display:none } #scanres th:nth-child(n+6), #scanres td:nth-child(n+6) { display:table-cell } }
+</style>
+</head>
+<body>
+<h1>rtl_fm2stream <small id="hdr">…</small></h1>
+
+<div class="card">
+  <div class="row">
+    <label>MHz <input type="text" id="mhz" value="100.4" inputmode="decimal"></label>
+    <button class="primary" onclick="play()">Play here</button>
+    <span class="dim">or open <span class="mono" id="url"></span> in MPD, VLC, Poweramp…</span>
+  </div>
+  <audio id="audio" controls preload="none" style="display:none"></audio>
+</div>
+
+<h2>Stations</h2>
+<div class="card"><div id="stations" class="dim">no station running</div></div>
+
+<h2>Band scan</h2>
+<div class="card">
+  <div class="row">
+    <button id="scanbtn" onclick="scan()">Scan 87.5–108 MHz</button>
+    <label><input type="checkbox" id="scanrds"> identify stations (RDS, ~2 s each)</label>
+    <span id="scanmsg" class="dim"></span>
+  </div>
+  <div id="scanres"></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const f1 = x => (Math.round(x * 10) / 10).toFixed(1);
+function url(m) { return location.origin + '/stream/' + f1(parseFloat(m)) + '.flac'; }
+function setUrl() { $('url').textContent = url($('mhz').value); }
+$('mhz').addEventListener('input', setUrl); setUrl();
+function play(m) {
+  if (m !== undefined) { $('mhz').value = f1(m); setUrl(); }
+  const a = $('audio'); a.style.display = ''; a.src = url($('mhz').value); a.play().catch(() => {});
+}
+function bar(p) { return '<span class="bar"><i style="width:' + Math.max(0, Math.min(100, p)) + '%"></i></span> ' + Math.round(p) + '%'; }
+function rds(r) {
+  if (!r || !r.pi) return '<span class="dim">no RDS</span>';
+  let h = '<span class="tag mono">' + esc(r.pi) + (r.country ? ' ' + esc(r.country) : '') + '</span>';
+  if (r.ps) h += '<b>' + esc(r.ps) + '</b> ';
+  if (r.pty_name) h += '<span class="dim">' + esc(r.pty_name) + (r.ptyn ? ' / ' + esc(r.ptyn) : '') + '</span>';
+  if (r.radiotext) h += '<div>' + esc(r.radiotext) + '</div>';
+  const x = [];
+  if (r.tp) x.push('TP' + (r.ta ? ' <b>TA</b>' : ''));
+  if (r.af_mhz && r.af_mhz.length) x.push('AF ' + r.af_mhz.map(f1).join(' '));
+  if (r.clock) x.push('clock ' + esc(r.clock) + ' <span class="dim">(' + Math.round(r.clock_age_s) + ' s ago)</span>');
+  if (x.length) h += '<div class="dim">' + x.join(' · ') + '</div>';
+  return h;
+}
+async function refresh() {
+  try {
+    const d = await (await fetch('/api/status', {cache: 'no-store'})).json();
+    $('hdr').innerHTML = d.devices.map(x => '<span class="tag' + (x.in_use ? '' : ' dim') + '">' + esc(x.name) + (x.in_use ? ' · in use' : ' · free') + '</span>').join('');
+    if (!d.stations.length) { $('stations').innerHTML = '<span class="dim">no station running</span>'; return; }
+    let h = '<table><tr><th>MHz</th><th>listeners</th><th>gain</th><th>IF</th><th>stereo</th><th class="num">pilot</th><th class="num">noise</th><th>RDS</th><th class="num">dsp</th><th class="num">kbit/s</th><th></th></tr>';
+    for (const s of d.stations) {
+      const nb = s.if_auto && s.neighbour_db > -10 ? '<div class="dim">neighbour ' + (s.neighbour_khz > 0 ? '+' : '') + s.neighbour_khz + ' kHz ' + (s.neighbour_db > 0 ? '+' : '') + Math.round(s.neighbour_db) + ' dB</div>' : '';
+      h += '<tr><td class="mono"><b>' + f1(s.frequency / 1e6) + '</b><div class="dim">' + esc(s.device) + '</div></td>'
+        + '<td>' + s.listeners + (s.clients.length ? '<div class="dim mono">' + s.clients.map(c => esc(c.peer) + (c.icy ? ' icy' : '')).join('<br>') + '</div>' : '') + '</td>'
+        + '<td>' + f1(s.gain_db) + ' dB' + (s.agc ? '<div class="dim">AGC</div>' : '') + '</td>'
+        + '<td>' + s.if_bandwidth_khz + ' kHz' + (s.if_auto ? ' <span class="dim">auto</span>' : '') + nb + '</td>'
+        + '<td>' + bar(s.stereo_percent) + '</td>'
+        + '<td class="num">' + (s.pilot_db > 0 ? '+' : '') + f1(s.pilot_db) + ' dB</td>'
+        + '<td class="num">' + f1(s.noise_db) + ' dB</td>'
+        + '<td>' + rds(s.rds) + '</td>'
+        + '<td class="num">' + Math.round(s.dsp_cpu_percent) + '%' + (s.chunk_drops ? '<div class="err">' + s.chunk_drops + ' drops</div>' : '') + '</td>'
+        + '<td class="num">' + Math.round(s.flac_kbps) + '</td>'
+        + '<td><button onclick="play(' + (s.frequency / 1e6) + ')">play</button></td></tr>';
+    }
+    $('stations').innerHTML = h + '</table>';
+  } catch (e) { $('stations').innerHTML = '<span class="err">status unavailable: ' + esc(e.message) + '</span>'; }
+}
+async function scan() {
+  const b = $('scanbtn'), withRds = $('scanrds').checked;
+  b.disabled = true; $('scanmsg').textContent = withRds ? 'scanning and identifying, a minute or two…' : 'scanning, a few seconds…';
+  try {
+    const r = await fetch('/api/scan' + (withRds ? '?rds=1' : ''), {cache: 'no-store'});
+    if (!r.ok) { $('scanmsg').textContent = await r.text(); return; }
+    const d = await r.json();
+    $('scanmsg').textContent = d.stations.length + ' stations, ' + d.captures + ' captures, ' + f1(d.duration_s) + ' s, gain ' + f1(d.gain_db) + ' dB, floor ' + f1(d.noise_floor_db) + ' dB';
+    let h = '<table><tr><th>MHz</th><th class="num">level</th><th class="num">above floor</th>' + (withRds ? '<th>RDS</th><th class="num">pilot</th><th class="num">noise</th><th>stereo</th><th>IF</th>' : '') + '<th></th></tr>';
+    for (const s of d.stations) {
+      h += '<tr><td class="mono"><b>' + f1(s.mhz) + '</b></td><td class="num">' + f1(s.level_db) + ' dB</td><td class="num">' + f1(s.above_floor_db) + ' dB</td>';
+      if (withRds) h += '<td>' + rds(s) + '</td><td class="num">' + (s.pilot_db > 0 ? '+' : '') + f1(s.pilot_db) + '</td><td class="num">' + f1(s.noise_db) + '</td><td>' + (s.stereo ? 'yes' : '<span class="dim">no</span>') + '</td><td>' + s.if_bandwidth_khz + (s.neighbour_db > -10 ? '<span class="dim"> nb ' + (s.neighbour_khz > 0 ? '+' : '') + s.neighbour_khz + ' kHz ' + Math.round(s.neighbour_db) + ' dB</span>' : '') + '</td>';
+      h += '<td><button onclick="play(' + s.mhz + ')">play</button></td></tr>';
+    }
+    $('scanres').innerHTML = h + '</table>';
+  } catch (e) { $('scanmsg').textContent = 'scan failed: ' + e.message; }
+  finally { b.disabled = false; }
+}
+refresh(); setInterval(refresh, 1000);
+</script>
+</body>
+</html>

@@ -29,6 +29,13 @@ endif()
 set_source_files_properties(src/channel.c src/demod.c src/stereo.c src/rds.c src/agc.c src/spectrum.c
   PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math")
 
+# the status page is embedded as a byte array
+file(READ src/page.html PAGE_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," PAGE_ARRAY "${PAGE_HEX}")
+file(WRITE ${CMAKE_BINARY_DIR}/page.h "static const char page_html[] = {${PAGE_ARRAY} 0x00};\n")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/page.html)
+include_directories(${CMAKE_BINARY_DIR})
+
 add_executable(rtl_fm2stream ${SOURCES})
 target_include_directories(rtl_fm2stream PRIVATE ${FLAC_INCLUDE_DIRS} ${RTLSDR_INCLUDE_DIRS})
 target_link_libraries(rtl_fm2stream ${FLAC_LIBRARIES} ${RTLSDR_LIBRARIES} Threads::Threads m)

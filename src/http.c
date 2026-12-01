@@ -17,6 +17,7 @@
 #include "http.h"
 #include "scan.h"
 #include "log.h"
+#include "page.h"
 
 #define MAX_EVENTS 64
 
@@ -296,8 +297,14 @@ static void handle_request(struct client *c)
 	}
 	if (!strcmp(path, "/") || !strcmp(path, "/index.html"))
 	{
+		send_simple(c, 200, "OK", "text/html; charset=utf-8", page_html);
+		return;
+	}
+	if (!strcmp(path, "/help"))
+	{
 		send_simple(c, 200, "OK", "text/plain",
 				"rtl_fm2stream\n\n"
+				"  /                    status page (stations, RDS, band scan, plays in the browser)\n"
 				"  /stream/<MHz>.flac   FLAC audio of that station (e.g. /stream/100.4.flac)\n"
 				"  /api/status          JSON: receivers, stations, listeners, RDS\n"
 				"  /api/scan            JSON: band scan on a free receiver (?from=87.5&to=108&rds=1 to identify)\n\n"
