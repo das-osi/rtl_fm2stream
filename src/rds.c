@@ -110,6 +110,8 @@ struct rds_state
 	/* programme data */
 	char ps_raw[RDS_PS_LEN];
 	int ps_mask;
+	char ps_pending[RDS_PS_LEN];	/* segments of the cycle being received */
+	int ps_next;					/* segment expected next; a name is taken only from four segments received in order */
 	char rt_raw[RDS_RT_LEN];
 	int rt_mask, rt_flag, rt_len;
 	/* exposed */
@@ -244,10 +246,21 @@ static void handle_group(struct rds_state *s)
 		s->info.ta = (b >> 4) & 1;
 		s->info.ms = (b >> 3) & 1;
 		pthread_mutex_unlock(&s->m);
-		s->ps_raw[2 * seg] = (char) (d >> 8);
-		s->ps_raw[2 * seg + 1] = (char) (d & 0xFF);
-		s->ps_mask |= 1 << seg;
-		publish_text(s, 0);
+		/* stations with a dynamic PS change the text every few seconds; taking the segments as they
+		 * come would mix two texts, so a name is accepted only from segments 0,1,2,3 received in order */
+		if (seg != s->ps_next) s->ps_next = seg == 0 ? 0 : -1;
+		if (seg == s->ps_next)
+		{
+			s->ps_pending[2 * seg] = (char) (d >> 8);
+			s->ps_pending[2 * seg + 1] = (char) (d & 0xFF);
+			if (++s->ps_next == 4)
+			{
+				memcpy(s->ps_raw, s->ps_pending, RDS_PS_LEN);
+				s->ps_mask = 0xF;
+				s->ps_next = 0;
+				publish_text(s, 0);
+			}
+		}
 	}
 	else if (gtype == 2)
 	{
@@ -515,6 +528,7 @@ static void rds_reset_internal(struct rds_state *s)
 	memset(s->block_ok, 0, sizeof(s->block_ok));
 	memset(s->ps_raw, ' ', sizeof(s->ps_raw));
 	s->ps_mask = 0;
+	s->ps_next = 0;
 	memset(s->rt_raw, ' ', sizeof(s->rt_raw));
 	s->rt_mask = 0;
 	s->rt_flag = -1;
