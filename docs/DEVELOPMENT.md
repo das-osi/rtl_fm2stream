@@ -79,7 +79,10 @@ contrib/            systemd unit
   de-emphasis (50 us default, 75 us option), output scale 0.98 / 2.454 (100 % mono modulation =
   -1.1 dBFS before de-emphasis).
 - Blend: pilot gate 6 dB above the 62 kHz noise with 2 dB hysteresis; L-R
-  gain linear in dB between noise -44 dB (full stereo) and -32 dB (mono).
+  gain linear in dB between noise -51 dB (full stereo) and -39 dB (mono);
+  it was -44/-32 until it turned out that rtl_fm_streamer, on which that
+  was calibrated, decoded L-R at half gain (no factor 2 in the 38 kHz
+  demodulation: ~10 dB separation, 7 dB less stereo noise).
   The noise value is min(62 kHz probe, 21.2 kHz guard-band probe + 14.5 dB),
   then the minimum of the last 36 85 ms blocks (3 s): on a DX station 100 kHz
   from a weaker neighbour the 62 kHz reading swung -43..-34 dB several

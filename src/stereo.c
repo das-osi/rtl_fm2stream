@@ -42,7 +42,14 @@ void stereo_init(struct stereo *s, int deemphasis_us)
 	s->out_scale = 0.98f / (PI2 * FULL_DEVIATION / ST_IN_RATE);
 	s->blend_enabled = 1;
 	s->use_62k = 1;
-	s->stereo_db = -44; s->mono_db = -32;
+	/*
+	 * A noise reading N corresponds to an unweighted stereo signal-to-noise ratio of about -N - 2 dB
+	 * at full modulation (measured: -45.8 -> L channel noise -45.3 dBFS), mono is 20 dB better. Full
+	 * stereo only while it gives about 50 dB, mono once stereo would be below about 38 dB, which is
+	 * the range car tuners blend over. (-44/-32 before, calibrated on rtl_fm_streamer, whose L-R
+	 * channel ran at half gain and so 7 dB quieter.)
+	 */
+	s->stereo_db = -51; s->mono_db = -39;
 }
 
 /* once per block: readings -> target L-R gain */
