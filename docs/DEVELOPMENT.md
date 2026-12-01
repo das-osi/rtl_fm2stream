@@ -78,7 +78,7 @@ contrib/            systemd unit
 - Blend: pilot gate 6 dB above the 62 kHz noise with 2 dB hysteresis; L-R
   gain linear in dB between noise -44 dB (full stereo) and -32 dB (mono).
   The noise value is min(62 kHz probe, 21.2 kHz guard-band probe + 14.5 dB),
-  then the minimum of the last twelve 85 ms blocks: on a DX station 100 kHz
+  then the minimum of the last 36 85 ms blocks (3 s): on a DX station 100 kHz
   from a weaker neighbour the 62 kHz reading swung -43..-34 dB several
   times a second while the pilot level stood still within 0.1 dB, i.e.
   splatter and intermodulation products, not noise, and the blend pumped
@@ -86,9 +86,16 @@ contrib/            systemd unit
   with pilot-only signals at three noise levels (9.3 dB from the f^2 noise
   spectrum, 5.2 dB from the narrower 300 Hz probe); the 21 kHz probe
   bottoms out at the pilot leak, about -70 dB, which is irrelevant for the
-  blend;
-  attack 0.5 per 85 ms block towards mono, release 0.08 towards stereo,
-  gain ramped per output sample. The calibration (noise -46 ~ CNR 27 dB,
+  blend. The target has a 1.2 dB dead band; the gain moves 0.1 per 85 ms
+  block towards mono (~1 s) and 0.03 towards stereo (~3 s), ramped per
+  output sample. On the DX station between two neighbours 100 kHz away
+  (both about 11 dB weaker) even the 21 kHz probe wanders by several dB
+  over seconds: with two interferers inside the IF the discriminator's
+  second-order products sweep the whole MPX, so no probe band is clean
+  there, and the estimate (3 s floor) still moves -43..-35 dB. The slow
+  time constants turn that into a drift of about 10 points per second
+  instead of 20..90 % jumps; `?blend=0` forces full stereo on such a
+  station if the listener prefers. The calibration (noise -46 ~ CNR 27 dB,
   -41 ~ 20 dB, -32 ~ 10 dB) was done with the rtl_fm_streamer chain; the
   new chain reads about 2 dB more noise on the same recordings (station B
   -44.0 vs -46), which has not been re-tuned yet.

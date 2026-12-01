@@ -106,7 +106,7 @@ their listeners:
 noise the blend works with (full stereo below -44 dB, mono above -32 dB): the
 lower of two probes, the empty band at 62 kHz (`noise_62k_db`) and the guard
 band between the pilot and the stereo sidebands at 21.2 kHz (`noise_21k_db`,
-14.5 dB lower for the same noise), taken as the minimum over the last second.
+14.5 dB lower for the same noise), taken as the minimum over the last 3 s.
 Splatter from a neighbour 100 kHz away reaches 62 kHz with every loud
 passage but not 21 kHz, multipath products the other way round, so the
 clean probe wins and the blend does not pump with somebody's programme.
