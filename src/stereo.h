@@ -38,6 +38,7 @@ struct stereo
 	/* settings and readings */
 	int blend_enabled;
 	int force_mono;					/* set while the IF filter cuts the stereo subcarrier (narrow IF) */
+	int use_62k;					/* the 62 kHz probe is inside the IF passband (IF >= 150 kHz) */
 	float stereo_db, mono_db;		/* blend thresholds on the noise reading */
 };
 

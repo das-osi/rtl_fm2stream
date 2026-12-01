@@ -34,33 +34,57 @@ static int if_cap_for_neighbour(int nb_khz, float nb_db, float thresh_db, int sl
 	return 250;
 }
 
+static void set_if(struct station *s, int bw)
+{
+	channel_set_if_bandwidth(&s->chan, bw);
+	s->st.force_mono = bw <= 80;		/* 60 and 80 kHz cut the subcarrier's sidebands (RF +-23..53 kHz) */
+	s->st.use_62k = bw >= 150;			/* below that the 62 kHz noise probe sits in the filter's skirt */
+}
+
+/* a weak station is mono anyway, and a narrower IF lets less noise through: 110 kHz when the
+ * noise reads above thresh_db (CNR about 15 dB), 80 kHz when it is 6 dB worse still */
+static int if_cap_for_weak_signal(float noise_db, float thresh_db)
+{
+	if (noise_db > thresh_db + 6) return 80;
+	if (noise_db > thresh_db) return 110;
+	return 250;
+}
+
 /* automatic IF bandwidth: narrow at once when the current filter lets a neighbour in, widen slowly */
 static void auto_if_update(struct station *s)
 {
 	float power[SPEC_N];
 	int current = s->chan.if_bw_khz, narrow, wide, cap;
+	const char *why = "adjacent channels";
+	char nbtxt[64];
 	if (spectrum_read(&s->spec, power) == 0) return;
 	narrow = channel_auto_if(power, AUTO_IF_MARGIN_DB, &s->nb_khz, &s->nb_db);
 	wide = channel_auto_if(power, AUTO_IF_MARGIN_DB + AUTO_IF_WIDEN_EXTRA_DB, NULL, NULL);
+	snprintf(nbtxt, sizeof(nbtxt), "neighbour at %+d kHz, %+.0f dB", s->nb_khz, s->nb_db);
 	cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, 0.0f, 0);
-	if (cap < narrow) narrow = cap;
+	if (cap < narrow) { narrow = cap; why = nbtxt; }
 	cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, -6.0f, 10);		/* 6 dB and 10 kHz of hysteresis before widening */
 	if (cap < wide) wide = cap;
+	if (s->st.warm >= 3)
+	{
+		cap = if_cap_for_weak_signal(s->st.n62_db, -36.0f);
+		if (cap < narrow) { narrow = cap; why = "weak signal"; }
+		cap = if_cap_for_weak_signal(s->st.n62_db, -39.0f);				/* 3 dB of hysteresis before widening */
+		if (cap < wide) wide = cap;
+	}
 	/* 60 and 80 kHz cut the 38 kHz subcarrier's sidebands (RF +-23..53 kHz): what is left of L-R is garbage, stay mono */
 	if (narrow < current)
 	{
-		LOGI("%.1f MHz: IF %d -> %d kHz (neighbour at %+d kHz, %+.0f dB)%s", s->freq / 1e6, current, narrow, s->nb_khz, s->nb_db, narrow <= 80 ? ", mono" : "");
-		channel_set_if_bandwidth(&s->chan, narrow);
-		s->st.force_mono = narrow <= 80;
+		LOGI("%.1f MHz: IF %d -> %d kHz (%s)%s", s->freq / 1e6, current, narrow, why, narrow <= 80 ? ", mono" : "");
+		set_if(s, narrow);
 		s->if_wider_count = 0;
 	}
 	else if (wide > current)
 	{
 		if (++s->if_wider_count >= 5)
 		{
-			LOGI("%.1f MHz: IF %d -> %d kHz (strongest neighbour at %+d kHz, %+.0f dB)%s", s->freq / 1e6, current, wide, s->nb_khz, s->nb_db, wide <= 80 ? ", mono" : "");
-			channel_set_if_bandwidth(&s->chan, wide);
-			s->st.force_mono = wide <= 80;
+			LOGI("%.1f MHz: IF %d -> %d kHz (%s)%s", s->freq / 1e6, current, wide, why, wide <= 80 ? ", mono" : "");
+			set_if(s, wide);
 			s->if_wider_count = 0;
 		}
 	}
@@ -308,6 +332,7 @@ int station_start(struct station *s, struct device *dev, uint32_t freq, const st
 	demod_init(&s->dem);
 	stereo_init(&s->st, cfg->deemphasis_us);
 	s->st.force_mono = s->chan.if_bw_khz <= 80;
+	s->st.use_62k = s->chan.if_bw_khz >= 150;
 	s->st.blend_enabled = cfg->blend;
 	s->rds = rds_create(MPX_RATE);
 	s->enc = flacenc_create(cfg->flac_level, cfg->flac_blocksize, on_flac, s);

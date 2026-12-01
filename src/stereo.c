@@ -41,6 +41,7 @@ void stereo_init(struct stereo *s, int deemphasis_us)
 	/* 75 kHz deviation (2.45 rad/sample) maps to -0.2 dBFS, i.e. full mono modulation (90 %) to -1.1 dBFS */
 	s->out_scale = 0.98f / (PI2 * FULL_DEVIATION / ST_IN_RATE);
 	s->blend_enabled = 1;
+	s->use_62k = 1;
 	s->stereo_db = -44; s->mono_db = -32;
 }
 
@@ -74,7 +75,7 @@ static void blend_update(struct stereo *s)
 	s->n62_raw_db = n62;
 	s->n21_raw_db = n21;
 	n21 += 14.5f;
-	if (n21 < n62) n62 = n21;
+	if (n21 < n62 || !s->use_62k) n62 = n21;		/* with a narrow IF the 62 kHz band is filtered and reads too low */
 	if (s->warm < 3) { int k; for (k = 0; k < 36; k++) s->n62_hist[k] = n62; }
 	s->n62_hist[s->n62_pos] = n62;
 	s->n62_pos = (s->n62_pos + 1) % 36;

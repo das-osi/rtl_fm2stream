@@ -189,9 +189,11 @@ spectrum of the IF input (1.5 kHz bins, averaged every second, first look
 after 0.15 s) decides: the widest filter that keeps the adjacent-channel
 energy 12 dB below the wanted station is used, and a neighbour about as
 strong as the station or stronger forces 60 kHz up to 125 kHz spacing and
-80 kHz up to 175 kHz. Narrowing happens at once, widening after three clean
-seconds with 3 dB of hysteresis; the filters are cross-faded so the switch is
-silent. At 60 and 80 kHz the stereo subcarrier's sidebands are cut, so those
+80 kHz up to 175 kHz (the exact table is in `station.c`, measured with
+`tools/synth_mpx.py --neighbour`). A weak station (noise above -36 dB, i.e.
+mono anyway) gets 110 kHz, a very weak one 80 kHz, which lets less noise
+through. Narrowing happens at once, widening after five clean seconds with
+6 dB of hysteresis; the filters are cross-faded so the switch is silent. At 60 and 80 kHz the stereo subcarrier's sidebands are cut, so those
 settings play mono (like a real tuner's narrow mode); RDS at 57 kHz is lost
 too. The choice and the neighbour are logged and shown in the status (the offset of a neighbour beyond ~170 kHz reads low, its hump is cut at the +-192 kHz edge of the spectrum).
 
