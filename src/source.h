@@ -31,6 +31,8 @@ struct source
 	char name[96];
 	int gains[SOURCE_MAX_GAINS];	/* available tuner gains in tenths of dB, ascending */
 	int gain_count;					/* 0 = no gain control */
+	uint32_t tune_offset;			/* the tuner is set this far above the station: SOURCE_RATE/4 or 0; applied at set_freq */
+	uint32_t tuner_bw;				/* analog IF filter of the tuner in Hz, 0 = the driver's default; applied at set_freq */
 };
 
 /* backends */

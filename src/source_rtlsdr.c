@@ -8,7 +8,6 @@
 #include "log.h"
 
 #define USB_BUFFERS		8		/* 8 x 10.7 ms in flight */
-#define TUNE_OFFSET		(SOURCE_RATE / 4)
 
 struct rtl_priv
 {
@@ -18,6 +17,7 @@ struct rtl_priv
 	volatile int running;
 	iq_callback_t cb;
 	void *ctx;
+	uint32_t applied_bw;
 };
 
 static void rtl_cb(unsigned char *buf, uint32_t len, void *ctx)
@@ -61,7 +61,14 @@ static int rtl_set_freq(struct source *s, uint32_t hz)
 	struct rtl_priv *p = s->priv;
 	int r;
 	pthread_mutex_lock(&p->tuner_m);
-	r = rtlsdr_set_center_freq(p->dev, hz + TUNE_OFFSET);
+	if (s->tuner_bw != p->applied_bw)
+	{
+		/* the R820T's IF filter: 350, 450, 550, 700, 900 kHz ... ; the driver centres it on the tuned frequency */
+		if (rtlsdr_set_tuner_bandwidth(p->dev, s->tuner_bw)) LOGE("%s: setting the tuner bandwidth to %u Hz failed", s->name, s->tuner_bw);
+		else LOGI("%s: tuner filter %s", s->name, s->tuner_bw ? "narrowed" : "default");
+		p->applied_bw = s->tuner_bw;
+	}
+	r = rtlsdr_set_center_freq(p->dev, hz + s->tune_offset);
 	pthread_mutex_unlock(&p->tuner_m);
 	if (r) LOGE("%s: tuning to %u Hz failed", s->name, hz);
 	return r;
@@ -124,6 +131,8 @@ int source_rtlsdr_open(struct source *s, int index)
 	}
 	source_rtlsdr_serial(index, serial, sizeof(serial));
 	s->ops = &rtl_ops;
+	s->tune_offset = SOURCE_RATE / 4;
+	s->tuner_bw = 0;
 	s->priv = p;
 	snprintf(s->name, sizeof(s->name), "rtlsdr:%d:%s", index, serial);
 	LOGI("%s: %s, %d gain steps", s->name, rtlsdr_get_device_name(index), s->gain_count);

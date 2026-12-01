@@ -27,11 +27,12 @@ static inline float dot(const float *h, const float *x, int n)
 	return (a0 + a1) + (a2 + a3);
 }
 
-void channel_init(struct channel *c, int if_bw_khz)
+void channel_init(struct channel *c, int if_bw_khz, int rotate)
 {
 	int i;
 	for (i = 0; i < 256; i++) u8_table[i] = (i - 127.5f) / 128.0f;
 	memset(c, 0, sizeof(*c));
+	c->rotate = rotate;
 	/* anti-alias filter for the decimation to 384 kHz: flat to 130 kHz, -58 dB at 250 kHz, -77 dB at 260 kHz */
 	fir_lowpass_win(c->decim_h, CHAN_DECIM_TAPS, 190000, 1536000, FIR_BLACKMAN);
 	if (channel_set_if_bandwidth(c, if_bw_khz) < 0) channel_set_if_bandwidth(c, 250);
@@ -150,6 +151,20 @@ void channel_process(struct channel *c, const uint8_t *iq, size_t pairs)
 
 	/* u8 -> float, and rotate by +fs/4 (multiply by j^n) to bring the station from -fs/4 to DC;
 	 * four samples per step so the j^n pattern (1, j, -1, -j) is fixed and the loop is branch free */
+	if (!c->rotate)
+	{
+		/* station at the tuner's centre: no shift, but the converter's DC offset would sit on the
+		 * carrier, so the mean of each chunk (smoothed over ~0.1 s) is taken out */
+		float sr = 0, si = 0, dr = c->dc_re, di = c->dc_im;
+		for (i = 0; i < pairs; i++)
+		{
+			float re = u8_table[iq[2 * i]], im = u8_table[iq[2 * i + 1]];
+			sr += re; si += im;
+			in_re[i] = re - dr; in_im[i] = im - di;
+		}
+		if (pairs) { c->dc_re += 0.1f * (sr / (float) pairs - c->dc_re); c->dc_im += 0.1f * (si / (float) pairs - c->dc_im); }
+	}
+	else
 	for (i = 0; i < pairs; i += 4)
 	{
 		const uint8_t *p = iq + 2 * i;

@@ -58,7 +58,7 @@ int main(int argc, char **argv)
 	src.ops = &noop_ops;
 	src.gain_count = 1; src.gains[0] = 280;
 	agc_init(&agc, &src, 1, 280, 402);
-	channel_init(&chan, 250);
+	channel_init(&chan, 250, 1);
 	demod_init(&dem);
 	stereo_init(&st, 50);
 	rds = rds_create(MPX_RATE);

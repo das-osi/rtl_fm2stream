@@ -130,6 +130,8 @@ static void *scan_thread(void *arg)
 	if (nchan > MAX_CHANNELS) nchan = MAX_CHANNELS;
 	for (i = 0; i < nchan; i++) dist[i] = 1e9f;
 	fft_init();
+	src->tune_offset = SOURCE_RATE / 4;
+	src->tuner_bw = 0;
 	src->ops->set_gain(src, p.gain_tenth_db);
 	S.seq = S.taken = 0;
 	src->ops->set_freq(src, p.from_hz + USABLE_HZ - 384000);		/* the source adds its +384 kHz offset: centre the tuner itself */

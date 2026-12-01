@@ -395,7 +395,12 @@ int station_start(struct station *s, struct device *dev, uint32_t freq, const st
 
 	if (cfg->dump_mpx) s->dump = fopen(cfg->dump_mpx, "wb");
 	s->if_auto = cfg->if_bw_khz == 0;
-	channel_init(&s->chan, s->if_auto ? chan_if_bandwidths[0] : cfg->if_bw_khz);
+	if (!dev->is_file)
+	{
+		dev->src.tune_offset = cfg->centre_tune ? 0 : SOURCE_RATE / 4;
+		dev->src.tuner_bw = (uint32_t) cfg->tuner_bw_khz * 1000u;
+	}
+	channel_init(&s->chan, s->if_auto ? chan_if_bandwidths[0] : cfg->if_bw_khz, dev->src.tune_offset != 0);
 	spectrum_init(&s->spec);
 	demod_init(&s->dem);
 	stereo_init(&s->st, cfg->deemphasis_us);
@@ -506,6 +511,8 @@ void station_json(struct station *s, struct jbuf *j)
 	jb_key(j, "agc"); jb_bool(j, s->agc.enabled);
 	jb_key(j, "if_bandwidth_khz"); jb_int(j, s->chan.if_bw_khz);
 	jb_key(j, "if_auto"); jb_bool(j, s->if_auto);
+	jb_key(j, "centre_tune"); jb_bool(j, s->dev->src.tune_offset == 0);
+	jb_key(j, "tuner_bw_khz"); jb_int(j, (int) (s->dev->src.tuner_bw / 1000));
 	jb_key(j, "mono"); jb_bool(j, s->st.force_mono);
 	jb_key(j, "if_level_db"); jb_num(j, s->if_level_db);
 	jb_key(j, "envelope_ripple_percent"); jb_num(j, s->ripple_percent);

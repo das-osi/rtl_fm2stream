@@ -83,6 +83,7 @@ int source_file_open(struct source *s, const char *path)
 	p->f = fopen(path, "rb");
 	if (!p->f) { LOGE("cannot open %s", path); free(p); return -1; }
 	s->ops = &file_ops;
+	s->tune_offset = SOURCE_RATE / 4;		/* recordings are made 384 kHz above the station */
 	s->priv = p;
 	snprintf(s->name, sizeof(s->name), "file:%s", path);
 	s->gain_count = 0;

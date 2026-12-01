@@ -40,6 +40,8 @@ static void usage(const char *prog)
 		"      --no-blend        full stereo regardless of signal quality\n"
 		"      --mono            mono for every station\n"
 		"      --flat-blend      blend all of L-R to mono equally instead of the highs first\n"
+		"      --centre-tune     tune the stick onto the station instead of 384 kHz above it\n"
+		"      --tuner-bw KHZ    analog IF filter of the tuner (R820T: 350, 450, 550, 700, ...; needs --centre-tune below 1100)\n"
 		"      --deemphasis US   de-emphasis time constant: 50 (Europe, default) or 75 (Americas, Korea)\n"
 		"      --idle S          release a receiver after S seconds without listeners (default 5)\n"
 		"  -d, --device LIST     RTL-SDR sticks to use, by index or serial, comma separated (default: all)\n"
@@ -56,10 +58,10 @@ int main(int argc, char **argv)
 {
 	static const struct option opts[] = {
 		{ "port", 1, 0, 'p' }, { "bind", 1, 0, 'b' }, { "gain", 1, 0, 'g' }, { "max-gain", 1, 0, 'G' },
-		{ "if-bw", 1, 0, 'I' }, { "flac-level", 1, 0, 'L' }, { "flac-block", 1, 0, 'B' }, { "no-blend", 0, 0, 'N' }, { "mono", 0, 0, 'm' }, { "flat-blend", 0, 0, 1001 }, { "deemphasis", 1, 0, 'E' },
+		{ "if-bw", 1, 0, 'I' }, { "flac-level", 1, 0, 'L' }, { "flac-block", 1, 0, 'B' }, { "no-blend", 0, 0, 'N' }, { "mono", 0, 0, 'm' }, { "flat-blend", 0, 0, 1001 }, { "tuner-bw", 1, 0, 1002 }, { "centre-tune", 0, 0, 1003 }, { "deemphasis", 1, 0, 'E' },
 		{ "idle", 1, 0, 'T' }, { "max-sticks", 1, 0, 'M' }, { "device", 1, 0, 'd' }, { "file", 1, 0, 'F' }, { "dump-mpx", 1, 0, 'D' }, { "verbose", 0, 0, 'v' },
 		{ "help", 0, 0, 'h' }, { 0, 0, 0, 0 } };
-	struct station_config cfg = { 1, 280, 402, 0, 2, 2048, 1, 0, 0, 5.0, 50, NULL };
+	struct station_config cfg = { 1, 280, 402, 0, 2, 2048, 1, 0, 0, 0, 0, 5.0, 50, NULL };
 	const char *bind_addr = "0.0.0.0";
 	const char *files[MAX_DEVICES];
 	int n_files = 0, port = 2346, max_sticks = 0, c;
@@ -81,6 +83,8 @@ int main(int argc, char **argv)
 		case 'N': cfg.blend = 0; break;
 		case 'm': cfg.mono = 1; break;
 		case 1001: cfg.flat_blend = 1; break;
+		case 1002: cfg.tuner_bw_khz = atoi(optarg); break;
+		case 1003: cfg.centre_tune = 1; break;
 		case 'E': cfg.deemphasis_us = atoi(optarg); break;
 		case 'T': cfg.idle_timeout_s = atof(optarg); break;
 		case 'D': cfg.dump_mpx = optarg; break;
