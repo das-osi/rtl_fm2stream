@@ -50,6 +50,8 @@ struct client
 	int overflow;
 	int close_after_flush;
 	int waiting_scan;				/* a /api/scan request waiting for the result */
+	char rec_id[32];				/* a recording: the stream is a download, /api/record/stop?id= ends it */
+	double end_at;					/* the stream ends by itself at this time, 0 = never */
 	int want_out;					/* EPOLLOUT armed */
 	char peer[64];
 	double connected_at;

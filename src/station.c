@@ -593,6 +593,8 @@ void station_json(struct station *s, struct jbuf *j)
 		jb_key(j, "queued_bytes"); jb_int(j, (long) c->queued);
 		jb_key(j, "sent_bytes"); jb_int(j, (long) c->sent_bytes);
 		jb_key(j, "connected_s"); jb_num(j, now_s() - c->connected_at);
+		if (c->rec_id[0]) { jb_key(j, "rec"); jb_str(j, c->rec_id); }
+		if (c->end_at > 0) { jb_key(j, "ends_in_s"); jb_num(j, c->end_at - now_s()); }
 		jb_obj_end(j);
 	}
 	pthread_mutex_unlock(&s->cm);

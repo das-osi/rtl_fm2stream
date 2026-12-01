@@ -213,8 +213,11 @@ captured streams pass `flac -t`. No chunk drops in 15 minutes.
 4. Latency: defaults are 8 USB transfers in flight (only ~2 are latency),
    10.7 ms chunks, FLAC block 2048. `latency_ms_estimate` in the status
    reports queue depth * 10.67 + block + USB. Clients buffer far more.
-5. Recording on the status page keeps the stream in the tab's memory; a
-   server-ended download (Content-Disposition plus a stop request) would let
-   the browser write it to disk on plain http as well.
+5. Recording is a server-ended download (`?rec=<id>` adds
+   Content-Disposition, `/api/record/stop` or `minutes=` detaches the client
+   from the station and closes after the queue has drained), because the
+   browser file APIs are not available on plain http in the LAN. The saved
+   stream has no total length in STREAMINFO; rewriting the header would need
+   a seekable sink, i.e. storage on the server.
 6. The HTTP server speaks HTTP/1.0 with `Connection: close`; enough for all
    tested players. No TLS, no auth - keep it on the LAN.

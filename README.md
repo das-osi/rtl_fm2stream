@@ -95,12 +95,24 @@ with gain, IF, stereo blend, noise readings and RDS, a box to play a station
 in the browser (Chrome and Firefox play FLAC), a record button, and a band
 scan with play buttons on the results. It polls `/api/status` once a second.
 
-Recording happens in the browser, nothing is written on the server: the
-stream is kept in the tab's memory (about 7 MB per minute) and downloaded as
-a file when you stop. An optional "stop after N min" ends it by itself. The
-file is the FLAC stream as sent, playable anywhere. (Chrome and Edge can
-write straight into a file instead, but only offer that on https or
-localhost, not on a plain http:// address in the LAN.)
+Recording is a download: the record button starts a second stream of the
+station that the browser saves into its downloads, so the file lands on the
+disk of the device the page is open on and nothing is written on the server.
+"Stop & save" (or the optional "stop after N min") makes the server end the
+stream at a frame boundary, which completes the file. Running recordings are
+listed on the page of every device, so one can be stopped after a reload or
+from somewhere else. Recording a station that is playing needs no second
+receiver. The file is the FLAC stream as sent (about 5-7 MB per minute) and
+plays anywhere; like any saved stream it has no length in its header, which
+`flac -d rec.flac -o rec.wav && flac rec.wav` adds if a player wants it.
+
+The same works without the page:
+`/stream/100.4.flac?rec=<id>` is sent with `Content-Disposition: attachment`
+(`name=<file name>` names the file, default `<MHz>MHz_<date>_<time>.flac`),
+`GET /api/record/stop?id=<id>` ends it, and `minutes=N` ends any stream by
+itself after N minutes:
+
+    curl -OJ 'http://host:2346/stream/100.4.flac?rec=night&minutes=60'
 
 `GET /api/scan` scans the band on a free receiver: 1.5 MHz captures every
 1.1 MHz, the power of each 100 kHz channel and the channels that stand out
@@ -135,6 +147,9 @@ their listeners:
   } ]
 }
 ```
+
+A client that is a recording also has `"rec": "<id>"`, and `"ends_in_s"` when
+it ends by itself.
 
 `pilot_db` is the 19 kHz pilot above the noise. `noise_db` is the receiver
 noise the blend works with: the lower of two probes, the empty band at

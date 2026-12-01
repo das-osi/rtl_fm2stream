@@ -3,6 +3,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <ctype.h>
+#include <time.h>
 #include <errno.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -84,6 +86,28 @@ static void send_simple(struct client *c, int code, const char *status, const ch
 	client_enqueue_bytes(c, body, strlen(body));
 	c->state = CL_RESPONSE;
 	c->close_after_flush = 1;
+}
+
+/* end a stream cleanly: nothing more is queued for it, what is queued (whole FLAC frames) is sent,
+ * then the connection is closed - which completes the file when the stream is a browser download */
+static void client_finish(struct client *c, const char *why)
+{
+	LOGI("%s: %s after %.0f s, %.1f MB", c->peer, why, now_s() - c->connected_at, (double) (c->sent_bytes + c->queued) / 1048576.0);
+	if (c->station) station_remove_client(c->station, c);
+	c->state = CL_RESPONSE;
+	c->close_after_flush = 1;
+	service_client(c);
+}
+
+static void end_timed_streams(void)
+{
+	struct client *c, *next;
+	double now = now_s();
+	for (c = H.clients; c; c = next)
+	{
+		next = c->gnext;
+		if (c->state == CL_STREAM && c->end_at > 0 && now >= c->end_at) client_finish(c, "time is up, stream ended");
+	}
 }
 
 /* --- stations --- */
@@ -228,6 +252,38 @@ static void parse_stream_options(const char *path, struct station_config *cfg)
 	}
 }
 
+/* a query parameter as a plain word: %XX is decoded, anything but letters, digits, '.', '-' and '_'
+ * becomes '_', so the value is safe in a file name, a header and the status page; returns 0 if absent */
+static int query_word(const char *path, const char *key, char *out, size_t size)
+{
+	size_t klen = strlen(key), n = 0;
+	const char *q = strchr(path, '?');
+	out[0] = 0;
+	while (q)
+	{
+		const char *k = q + 1, *amp = strchr(k, '&');
+		if (!strncmp(k, key, klen) && k[klen] == '=')
+		{
+			const char *v = k + klen + 1, *end = amp ? amp : v + strlen(v);
+			while (v < end && n + 1 < size)
+			{
+				int ch = (unsigned char) *v++;
+				if (ch == '%' && end - v >= 2 && isxdigit((unsigned char) v[0]) && isxdigit((unsigned char) v[1]))
+				{
+					char hex[3] = { v[0], v[1], 0 };
+					ch = (int) strtol(hex, NULL, 16);
+					v += 2;
+				}
+				out[n++] = (ch < 128 && isalnum(ch)) || ch == '.' || ch == '-' || ch == '_' ? (char) ch : '_';
+			}
+			out[n] = 0;
+			return 1;
+		}
+		q = amp;
+	}
+	return 0;
+}
+
 static void status_json(struct jbuf *j)
 {
 	int i;
@@ -299,6 +355,22 @@ static void handle_request(struct client *c)
 		c->waiting_scan = 1;
 		return;
 	}
+	if (!strncmp(path, "/api/record/stop", 16) && (path[16] == 0 || path[16] == '?'))
+	{
+		char id[sizeof(c->rec_id)], body[32];
+		struct client *x, *next;
+		int n = 0;
+		query_word(path, "id", id, sizeof(id));
+		for (x = H.clients; x; x = next)
+		{
+			next = x->gnext;
+			if (x->state == CL_STREAM && x->rec_id[0] && !strcmp(x->rec_id, id)) { client_finish(x, "recording stopped"); n++; }
+		}
+		snprintf(body, sizeof(body), "{\"stopped\":%d}\n", n);
+		if (n) send_simple(c, 200, "OK", "application/json", body);
+		else send_simple(c, 404, "Not Found", "application/json", body);
+		return;
+	}
 	if (!strcmp(path, "/") || !strcmp(path, "/index.html"))
 	{
 		send_simple(c, 200, "OK", "text/html; charset=utf-8", page_html);
@@ -311,10 +383,13 @@ static void handle_request(struct client *c)
 				"  /                    status page (stations, RDS, band scan, plays in the browser)\n"
 				"  /stream/<MHz>.flac   FLAC audio of that station (e.g. /stream/100.4.flac)\n"
 				"  /api/status          JSON: receivers, stations, listeners, RDS\n"
-				"  /api/scan            JSON: band scan on a free receiver (?from=87.5&to=108&rds=1 to identify)\n\n"
+				"  /api/scan            JSON: band scan on a free receiver (?from=87.5&to=108&rds=1 to identify)\n"
+				"  /api/record/stop     ends the recording with ?id=<id>\n\n"
 				"Options when a station is started, e.g. /stream/100.4.flac?if=150&blend=0&gain=28:\n"
 				"  if=auto|40|60|80|110|150|200|250  IF bandwidth   blend=0|1  stereo blend   mono=1  mono\n"
 				"  gain=DB  fixed tuner gain (disables the AGC)   agc=0|1\n\n"
+				"Recording: /stream/100.4.flac?rec=<id> is sent as a download (name=<file name> names it) that\n"
+				"  /api/record/stop?id=<id> ends; minutes=N ends any stream by itself after N minutes.\n\n"
 				"Send 'Icy-MetaData: 1' to get the station name and RadioText as stream titles.\n");
 		return;
 	}
@@ -324,8 +399,8 @@ static void handle_request(struct client *c)
 
 	{
 		struct station *s = station_find(freq);
-		char hdr[512];
-		int n;
+		char hdr[640], rec_id[sizeof(c->rec_id)], rec_name[100], minutes[16], disposition[160] = "";
+		int n, is_rec;
 		if (!s)
 		{
 			struct station_config cfg = H.cfg;
@@ -345,17 +420,42 @@ static void handle_request(struct client *c)
 			send_simple(c, 503, "Service Unavailable", "text/plain", "all receivers are in use\n");
 			return;
 		}
+		/* a recording is the same stream, sent as a download: the browser writes it to its own disk
+		 * and the server ends it on request, nothing is stored here */
+		is_rec = query_word(path, "rec", rec_id, sizeof(rec_id));
+		if (is_rec)
+		{
+			size_t len;
+			if (!rec_id[0]) snprintf(rec_id, sizeof(rec_id), "rec");
+			if (!query_word(path, "name", rec_name, sizeof(rec_name) - 5) || !rec_name[0])
+			{
+				time_t t = time(NULL);
+				struct tm tm;
+				char when[32];
+				localtime_r(&t, &tm);
+				strftime(when, sizeof(when), "%Y-%m-%d_%H-%M", &tm);
+				snprintf(rec_name, sizeof(rec_name) - 5, "%.1fMHz_%s", freq / 1e6, when);
+			}
+			if (rec_name[0] == '.') rec_name[0] = '_';
+			len = strlen(rec_name);
+			if (len < 5 || strcasecmp(rec_name + len - 5, ".flac")) strcat(rec_name, ".flac");
+			snprintf(disposition, sizeof(disposition), "Content-Disposition: attachment; filename=\"%s\"\r\n", rec_name);
+		}
 		icy = find_header(c->req, "Icy-MetaData");
-		c->wants_icy = icy && atoi(icy) == 1;
+		c->wants_icy = !is_rec && icy && atoi(icy) == 1;
 		n = snprintf(hdr, sizeof(hdr), "HTTP/1.0 200 OK\r\nContent-Type: audio/flac\r\nCache-Control: no-cache\r\n"
-				"Connection: close\r\nicy-name: FM %.1f MHz\r\n%s\r\n", freq / 1e6,
+				"Connection: close\r\nicy-name: FM %.1f MHz\r\n%s%s\r\n", freq / 1e6, disposition,
 				c->wants_icy ? "icy-metaint: 16384\r\nicy-pub: 0\r\n" : "");
 		client_enqueue_bytes(c, hdr, (size_t) n);
 		if (!strcmp(method, "HEAD")) { c->state = CL_RESPONSE; c->close_after_flush = 1; return; }
 		c->state = CL_STREAM;
 		c->icy_count = 0;
+		if (is_rec) snprintf(c->rec_id, sizeof(c->rec_id), "%s", rec_id);
+		if (query_word(path, "minutes", minutes, sizeof(minutes)) && atof(minutes) > 0) c->end_at = now_s() + atof(minutes) * 60.0;
 		station_add_client(s, c);
-		LOGI("%s: listening to %.1f MHz%s (%d listener%s)", c->peer, freq / 1e6, c->wants_icy ? " with ICY" : "",
+		if (is_rec) LOGI("%s: recording %.1f MHz as %s%s%s (%d listener%s)", c->peer, freq / 1e6, rec_name, c->end_at > 0 ? ", minutes: " : "",
+				c->end_at > 0 ? minutes : "", s->nclients, s->nclients == 1 ? "" : "s");
+		else LOGI("%s: listening to %.1f MHz%s (%d listener%s)", c->peer, freq / 1e6, c->wants_icy ? " with ICY" : "",
 				s->nclients, s->nclients == 1 ? "" : "s");
 	}
 }
@@ -439,6 +539,7 @@ static void *http_thread(void *arg)
 				if (events[i].events & EPOLLOUT) service_client(c);
 			}
 		}
+		end_timed_streams();
 		reap_idle_stations();
 	}
 	return NULL;
