@@ -24,7 +24,7 @@ struct stereo
 	float n62_raw_db, n21_raw_db;	/* the two probes of the last block, for the status */
 	int acc_n;
 	float p19_db, n62_db;
-	float n62_hist[18];				/* last 18 block readings (1.5 s): the floor is their minimum */
+	float n62_hist[36];				/* last 36 block readings (3 s): the floor is their minimum */
 	int n62_pos;
 	int warm, pilot;
 	float gain, gain_prev, target;

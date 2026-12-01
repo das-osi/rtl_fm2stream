@@ -68,20 +68,20 @@ static void blend_update(struct stereo *s)
 	 * splatter into the 62 kHz band with every loud passage but almost never
 	 * down to 21 kHz, while multipath products hit 21 kHz and leave 62 kHz
 	 * alone, so whichever probe is clean wins. Two neighbours together make
-	 * products that sweep the whole MPX, so the minimum over the last 1.5 s
+	 * products that sweep the whole MPX, so the minimum over the last 3 s
 	 * then removes what bursts remain, and the gain itself moves slowly.
 	 */
 	s->n62_raw_db = n62;
 	s->n21_raw_db = n21;
 	n21 += 14.5f;
 	if (n21 < n62) n62 = n21;
-	if (s->warm < 3) { int k; for (k = 0; k < 18; k++) s->n62_hist[k] = n62; }
+	if (s->warm < 3) { int k; for (k = 0; k < 36; k++) s->n62_hist[k] = n62; }
 	s->n62_hist[s->n62_pos] = n62;
-	s->n62_pos = (s->n62_pos + 1) % 18;
+	s->n62_pos = (s->n62_pos + 1) % 36;
 	{
 		int k;
 		float lo = s->n62_hist[0];
-		for (k = 1; k < 18; k++) if (s->n62_hist[k] < lo) lo = s->n62_hist[k];
+		for (k = 1; k < 36; k++) if (s->n62_hist[k] < lo) lo = s->n62_hist[k];
 		n62 = lo;
 	}
 	if (s->warm < 3) { s->p19_db = p19; s->n62_db = n62; s->warm++; }
@@ -98,12 +98,12 @@ static void blend_update(struct stereo *s)
 		if (target > 1) target = 1;
 		if (target < 0) target = 0;
 	}
-	/* a dead band of +-0.7 dB (0.06 of the 12 dB range) so the gain does not creep with every wobble of the estimate */
-	if (s->warm > 3 && fabsf(target - s->target) < 0.06f && target > 0.001f && target < 0.999f) target = s->target;
+	/* a dead band of +-1.2 dB (0.1 of the 12 dB range) so the gain does not creep with every wobble of the estimate */
+	if (s->warm > 3 && fabsf(target - s->target) < 0.1f && target > 0.001f && target < 0.999f) target = s->target;
 	s->target = target;
 	if (s->warm <= 3) s->gain = target;
-	else if (target < s->gain) s->gain += 0.1f * (target - s->gain);	/* towards mono in ~1 s: the 1.5 s floor lags anyway */
-	else s->gain += 0.04f * (target - s->gain);							/* back to stereo in ~2.5 s */
+	else if (target < s->gain) s->gain += 0.1f * (target - s->gain);	/* towards mono in ~1 s: the 3 s floor lags anyway */
+	else s->gain += 0.03f * (target - s->gain);							/* back to stereo in ~3 s */
 }
 
 int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
