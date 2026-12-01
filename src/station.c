@@ -294,6 +294,18 @@ static void *dsp_thread(void *arg)
 #define SUMMARY_DEBUG_S	5.0			/* with -v */
 
 /* 2 = full stereo, 1 = blended, 0 = mono; with hysteresis against the class reported last */
+/* "stereo 100 %", "stereo lows 75 % highs 0 %", "mono (blended)" */
+static const char *stereo_text(const struct stereo *st, char *buf, size_t n)
+{
+	float lo, hi;
+	stereo_gains(st, st->gain, &lo, &hi);
+	if (lo < 0.005f) snprintf(buf, n, "mono (blended)");
+	else if (hi > 0.995f) snprintf(buf, n, "stereo 100 %%");
+	else if (st->hiblend) snprintf(buf, n, "stereo lows %.0f %% highs %.0f %%", 100 * lo, 100 * hi);
+	else snprintf(buf, n, "stereo %.0f %%", 100 * lo);
+	return buf;
+}
+
 static int blend_class(float gain, int prev)
 {
 	if (prev == 2) return gain < 0.85f ? 1 : 2;
@@ -305,6 +317,7 @@ static int blend_class(float gain, int prev)
 static void log_state(struct station *s, double now)
 {
 	struct stereo *st = &s->st;
+	char sttxt[48];
 	struct rds_info info;
 	double mhz = s->freq / 1e6;
 
@@ -317,7 +330,7 @@ static void log_state(struct station *s, double now)
 		s->logged.blend_class = blend_class(st->gain, 1);
 		s->logged.blend_at = now;
 		s->logged.summary_at = now;
-		if (st->pilot) LOGI("%.1f MHz: stereo %.0f %% (pilot %+.1f dB, noise %.1f dB)", mhz, 100 * st->gain, st->p19_db - st->n62_db, st->n62_db);
+		if (st->pilot) LOGI("%.1f MHz: %s (pilot %+.1f dB, noise %.1f dB)", mhz, stereo_text(st, sttxt, sizeof(sttxt)), st->p19_db - st->n62_db, st->n62_db);
 		else LOGI("%.1f MHz: mono, no pilot (pilot %+.1f dB, noise %.1f dB)", mhz, st->p19_db - st->n62_db, st->n62_db);
 	}
 	else if (st->pilot != s->logged.pilot)
@@ -337,7 +350,7 @@ static void log_state(struct station *s, double now)
 		{
 			if (is == 2) LOGI("%.1f MHz: full stereo (noise %.1f dB)", mhz, st->n62_db);
 			else if (is == 0) LOGI("%.1f MHz: blended to mono (noise %.1f dB)", mhz, st->n62_db);
-			else LOGI("%.1f MHz: stereo %.0f %% (noise %.1f dB)", mhz, 100 * st->gain, st->n62_db);
+			else LOGI("%.1f MHz: %s (noise %.1f dB)", mhz, stereo_text(st, sttxt, sizeof(sttxt)), st->n62_db);
 			s->logged.gain = st->gain;
 			s->logged.blend_class = is;
 			s->logged.blend_at = now;
@@ -369,8 +382,8 @@ static void log_state(struct station *s, double now)
 		double dt = now - s->logged.summary_at;
 		char mptxt[16];
 		if (s->chan.if_bw_khz >= 150) snprintf(mptxt, sizeof(mptxt), "%.0f %%", s->multipath_percent); else snprintf(mptxt, sizeof(mptxt), "n/a");
-		LOGI("%.1f MHz: gain %.1f dB, IF %d kHz%s, level %.0f dBFS, multipath %s, pilot %+.1f dB, noise %.1f dB, stereo %.0f %%, RDS %s%s%s, %d listener%s, dsp %.0f %%, queue %d, drops %u, %.0f kbit/s",
-				mhz, agc_gain(&s->agc) / 10.0, s->chan.if_bw_khz, s->if_auto ? " (auto)" : "", s->if_level_db, mptxt, st->p19_db - st->n62_db, st->n62_db, 100 * st->gain,
+		LOGI("%.1f MHz: gain %.1f dB, IF %d kHz%s, level %.0f dBFS, multipath %s, pilot %+.1f dB, noise %.1f dB, %s, RDS %s%s%s, %d listener%s, dsp %.0f %%, queue %d, drops %u, %.0f kbit/s",
+				mhz, agc_gain(&s->agc) / 10.0, s->chan.if_bw_khz, s->if_auto ? " (auto)" : "", s->if_level_db, mptxt, st->p19_db - st->n62_db, st->n62_db, st->pilot ? stereo_text(st, sttxt, sizeof(sttxt)) : "mono",
 				info.ps[0] ? "'" : (info.synced ? "ok" : "-"), info.ps, info.ps[0] ? "'" : "",
 				s->nclients, s->nclients == 1 ? "" : "s", s->cpu_percent, s->qcount, s->chunk_drops,
 				dt > 0 ? 8.0 * (s->flac_bytes - s->logged.flac_bytes) / dt / 1000.0 : 0);
@@ -498,6 +511,7 @@ void station_json(struct station *s, struct jbuf *j)
 	struct rds_info info;
 	char pi[16];
 	int i;
+	float glo, ghi;
 	double up = now_s() - s->started_at;
 	struct client *c;
 
@@ -522,10 +536,11 @@ void station_json(struct station *s, struct jbuf *j)
 	jb_key(j, "noise_db"); jb_num(j, s->st.n62_db);
 	jb_key(j, "noise_62k_db"); jb_num(j, s->st.n62_raw_db);
 	jb_key(j, "noise_21k_db"); jb_num(j, s->st.n21_raw_db);
-	jb_key(j, "stereo_percent"); jb_num(j, 100.0 * s->st.gain);
+	stereo_gains(&s->st, s->st.gain, &glo, &ghi);
+	jb_key(j, "stereo_percent"); jb_num(j, 100.0 * (s->st.hiblend ? s->st.gain : glo));	/* blend position; with the flat blend the L-R gain */
 	jb_key(j, "hiblend"); jb_bool(j, s->st.hiblend);
-	jb_key(j, "stereo_low_percent"); jb_num(j, s->st.hiblend ? (s->st.gain < 0.5f ? 200.0 * s->st.gain : 100.0) : 100.0 * s->st.gain);
-	jb_key(j, "stereo_high_percent"); jb_num(j, s->st.hiblend ? (s->st.gain > 0.5f ? 200.0 * s->st.gain - 100.0 : 0.0) : 100.0 * s->st.gain);
+	jb_key(j, "stereo_low_percent"); jb_num(j, 100.0 * glo);
+	jb_key(j, "stereo_high_percent"); jb_num(j, 100.0 * ghi);
 	jb_key(j, "dsp_cpu_percent"); jb_num(j, s->cpu_percent);
 	jb_key(j, "chunk_queue"); jb_int(j, s->qcount);
 	jb_key(j, "chunk_drops"); jb_int(j, s->chunk_drops);

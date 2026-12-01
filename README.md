@@ -131,19 +131,32 @@ their listeners:
 ```
 
 `pilot_db` is the 19 kHz pilot above the noise. `noise_db` is the receiver
-noise the blend works with (full stereo below -51 dB, mono above -39 dB, i.e. stereo is used fully only while it gives about 50 dB of signal-to-noise and not at all below about 38 dB): the
-lower of two probes, the empty band at 62 kHz (`noise_62k_db`) and the guard
-band between the pilot and the stereo sidebands at 21.2 kHz (`noise_21k_db`,
-14.5 dB lower for the same noise), taken as the minimum over the last 3 s.
-Splatter from a neighbour 100 kHz away reaches 62 kHz with every loud
-passage but not 21 kHz, multipath products the other way round, so the
-clean probe wins and the blend does not pump with somebody's programme.
-`stereo_percent` is the blend position. The blend is frequency dependent:
-over the first half of the range (100..50 %) only the part of L-R above
-2 kHz goes to mono, over the second half the rest (`stereo_high_percent`,
-`stereo_low_percent`). At 56 % that measured 24 dB of separation at 1 kHz
-instead of 11 dB with an equal blend, the same total noise and 9 dB less of
-it above 3 kHz. `--flat-blend` or `?hiblend=0` gives the equal blend. `multipath_percent` is the part of the IF envelope's ripple that moves in step
+noise the blend works with: the lower of two probes, the empty band at
+62 kHz (`noise_62k_db`) and the guard band between the pilot and the stereo
+sidebands at 21.2 kHz (`noise_21k_db`, 14.5 dB lower for the same noise),
+taken as the minimum over the last 3 s. Splatter from a neighbour 100 kHz
+away reaches 62 kHz with every loud passage but not 21 kHz, multipath
+products the other way round, so the clean probe wins and the blend does not
+pump with somebody's programme.
+
+The blend holds the audio noise at about -50 dBFS for as long as it can by
+giving up stereo in two steps (`stereo_high_percent`, `stereo_low_percent`;
+`stereo_percent` is the position along the whole range):
+
+| noise reading | L-R above 2 kHz | L-R below 2 kHz | measured noise | separation at 1 kHz |
+|--------------:|----------------:|----------------:|---------------:|--------------------:|
+| below -51 dB  | 100 %           | 100 %           | as received    | > 55 dB             |
+| -48 dB        | 44 %            | 100 %           | -50.5 dBFS     | 29 dB               |
+| -45 dB        | 0 %             | 100 %           | -49.7 dBFS     | 23 dB               |
+| -42 dB        | 0 %             | 76 %            | -48.9 dBFS     | 14 dB               |
+| -39 dB        | 0 %             | 51 %            | -48.9 dBFS     | 8 dB                |
+| -36 dB        | 0 %             | 25 %            | -50.5 dBFS     | 4 dB                |
+| above -33 dB  | mono            | mono            | -52 dBFS, rising | 0 dB              |
+
+The highs go first because they carry two thirds of the stereo noise and
+little of the image. `--flat-blend` or `?hiblend=0` blends all of L-R
+equally between -51 and -39 dB instead (16 dB of separation at -48 dB, 10 dB
+at -45 dB, mono at -39 dB with the noise at -58 dBFS). `multipath_percent` is the part of the IF envelope's ripple that moves in step
 with the station's own modulation: an echo makes the envelope a function of
 the instantaneous frequency, noise and neighbours do not (they show up in
 `envelope_ripple_percent`, the total, instead). With synthetic echoes 5 %

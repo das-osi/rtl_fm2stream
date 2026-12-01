@@ -46,10 +46,27 @@ struct stereo
 	int force_mono;					/* set while the IF filter cuts the stereo subcarrier (narrow IF) */
 	int use_62k;					/* the 62 kHz probe is inside the IF passband (IF >= 150 kHz) */
 	float multipath;				/* modulation-correlated envelope ripple in %, set by the station (multipath_feed) */
-	float stereo_db, mono_db;		/* blend thresholds on the noise reading */
+	/* blend thresholds on the noise reading: full stereo below stereo_db; with the frequency-dependent
+	 * blend the highs of L-R are gone at hi_mono_db and the lows at mono_db, with the flat blend all of
+	 * it at flat_mono_db. The blend position (gain) runs linearly in dB from 1 at stereo_db to 0 at mono_db. */
+	float stereo_db, hi_mono_db, mono_db, flat_mono_db;
 };
 
 void stereo_init(struct stereo *s, int deemphasis_us);		/* 50 (Europe) or 75 (Americas, South Korea) */
 /* returns the number of stereo frames written to out (interleaved L,R floats) */
 int stereo_process(struct stereo *s, const float *mpx, int n, float *out);
+/* L-R gains of the low and the high band at blend position p */
+static inline void stereo_gains(const struct stereo *s, float p, float *lo, float *hi)
+{
+	float n = s->mono_db - p * (s->mono_db - s->stereo_db);		/* the noise reading this position stands for */
+	float l, h;
+	if (s->hiblend)
+	{
+		h = (s->hi_mono_db - n) / (s->hi_mono_db - s->stereo_db);
+		l = (s->mono_db - n) / (s->mono_db - s->hi_mono_db);
+	}
+	else l = h = (s->flat_mono_db - n) / (s->flat_mono_db - s->stereo_db);
+	*lo = l < 0 ? 0 : (l > 1 ? 1 : l);
+	*hi = h < 0 ? 0 : (h > 1 ? 1 : h);
+}
 #endif

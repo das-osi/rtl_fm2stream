@@ -79,7 +79,12 @@ contrib/            systemd unit
   de-emphasis (50 us default, 75 us option), output scale 0.98 / 2.454 (100 % mono modulation =
   -1.1 dBFS before de-emphasis).
 - Blend: pilot gate 6 dB above the 62 kHz noise with 2 dB hysteresis; L-R
-  gain linear in dB between noise -51 dB (full stereo) and -39 dB (mono);
+  blend position linear in dB between noise -51 dB (full stereo) and
+  -33 dB (mono): the highs of L-R (above 2 kHz, linear-phase split) fade
+  from -51 to -45, the lows from -45 to -33, which holds the audio noise
+  at about -50 dBFS throughout (table in the README; `stereo_gains()` in
+  stereo.h is the one place that maps position to gains). The flat blend
+  runs -51..-39;
   it was -44/-32 until it turned out that rtl_fm_streamer, on which that
   was calibrated, decoded L-R at half gain (no factor 2 in the 38 kHz
   demodulation: ~10 dB separation, 7 dB less stereo noise).

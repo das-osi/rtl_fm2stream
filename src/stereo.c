@@ -45,13 +45,15 @@ void stereo_init(struct stereo *s, int deemphasis_us)
 	fir_lowpass(s->split_h, ST_SPLIT_TAPS, 2000, ST_OUT_RATE);
 	s->use_62k = 1;
 	/*
-	 * A noise reading N corresponds to an unweighted stereo signal-to-noise ratio of about -N - 2 dB
-	 * at full modulation (measured: -45.8 -> L channel noise -45.3 dBFS), mono is 20 dB better. Full
-	 * stereo only while it gives about 50 dB, mono once stereo would be below about 38 dB, which is
-	 * the range car tuners blend over. (-44/-32 before, calibrated on rtl_fm_streamer, whose L-R
-	 * channel ran at half gain and so 7 dB quieter.)
+	 * A noise reading N means about N dBFS of noise in a channel in full stereo (measured: -45.8 ->
+	 * -45.3 dBFS; full modulation is -1 dBFS), mono is 20 dB quieter. The blend holds the noise at
+	 * about -50 dBFS for as long as it can: full stereo down to -51; then the highs of L-R (above
+	 * 2 kHz, two thirds of its noise) go to mono until -45, which measured -50.8/-50.6/-49.7 dBFS at
+	 * readings of -50.8/-47.7/-44.9; then the lows until -33, where mono itself is at -53 dBFS.
+	 * The flat blend (no frequency split) runs from -51 to -39.
+	 * (-44/-32 at first, calibrated on rtl_fm_streamer, whose L-R channel ran at half gain.)
 	 */
-	s->stereo_db = -51; s->mono_db = -39;
+	s->stereo_db = -51; s->hi_mono_db = -45; s->mono_db = -33; s->flat_mono_db = -39;
 }
 
 /* once per block: readings -> target L-R gain */
@@ -114,8 +116,8 @@ static void blend_update(struct stereo *s)
 		if (mp_target < 0) mp_target = 0;
 		if (mp_target < target) target = mp_target;
 	}
-	/* a dead band of +-1.2 dB (0.1 of the 12 dB range) so the gain does not creep with every wobble of the estimate */
-	if (s->warm > 3 && fabsf(target - s->target) < 0.1f && target > 0.001f && target < 0.999f) target = s->target;
+	/* a dead band of +-1.2 dB (0.067 of the 18 dB range) so the gain does not creep with every wobble of the estimate */
+	if (s->warm > 3 && fabsf(target - s->target) < 0.067f && target > 0.001f && target < 0.999f) target = s->target;
 	s->target = target;
 	if (s->warm <= 3) s->gain = target;
 	else if (target < s->gain) s->gain += 0.1f * (target - s->gain);	/* towards mono in ~1 s: the 3 s floor lags anyway */
@@ -170,8 +172,9 @@ int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
 				 * is the exact remainder; a filter with phase shift would wreck the separation), L+R is
 				 * delayed to match. The highs go to mono over the first half of the blend range, the lows,
 				 * which carry most of the stereo image, over the second. */
-				float lo = 0, glo = g < 0.5f ? 2 * g : 1, ghi = g > 0.5f ? 2 * g - 1 : 0, dc;
+				float lo = 0, glo, ghi, dc;
 				int k, p = s->split_pos;
+				stereo_gains(s, g, &glo, &ghi);
 				s->split_d[p] = s->split_d[p + ST_SPLIT_TAPS] = d;
 				s->split_l[p] = l;
 				for (k = 0; k < ST_SPLIT_TAPS; k++) lo += s->split_h[k] * s->split_d[p + 1 + k];
@@ -180,7 +183,12 @@ int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
 				s->split_pos = (p + 1) % ST_SPLIT_TAPS;
 				d = lo * glo + (dc - lo) * ghi;
 			}
-			else d *= g;
+			else
+			{
+				float gl, gh;
+				stereo_gains(s, g, &gl, &gh);
+				d *= gl;
+			}
 			g += gstep;
 			left = l + d;
 			right = l - d;
