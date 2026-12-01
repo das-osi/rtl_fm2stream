@@ -117,7 +117,7 @@ the pilot and noise readings, RDS PI and name, every RadioText, listeners
 joining and leaving, and every 30 s a summary line:
 
 ```
-100.4 MHz: gain 29.7 dB, IF 250 kHz, pilot +29.3 dB, noise -48.0 dB, stereo 100 %, RDS 'station B', 2 listeners, dsp 36 %, queue 0, drops 0, 974 kbit/s
+100.4 MHz: gain 29.7 dB, IF 250 kHz, pilot +29.3 dB, noise -48.0 dB, stereo 100 %, RDS 'EXAMPLE', 2 listeners, dsp 36 %, queue 0, drops 0, 974 kbit/s
 ```
 
 `-v` adds the summary every 5 s, dynamic PS changes and request details.

@@ -115,9 +115,8 @@ Before the 384 kHz front end and the sinc equaliser the same test gave
 26 dB separation and H3 -51 dB (IF 150, 192 kHz chain) - the old streamer's
 numbers.
 
-Real recordings (scratch `rec2/`, 1.536 MS/s, +384 kHz): station A
-(PI D123) pilot +37 noise -56; station B (PI 1234) +25 / -44; station C
-(PI 1235) +27 / -45; all decode PS/RT. DSP 2.6..3.4 % of one x86 core per
+Real recordings (1.536 MS/s, +384 kHz) of a strong, a medium and a weak
+station: pilot +37 / noise -56, +25 / -44 and +27 / -45; all decode PS/RT. DSP 2.6..3.4 % of one x86 core per
 station.
 
 ## Testing
