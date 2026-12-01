@@ -73,7 +73,7 @@ void agc_process(struct agc *a, const uint8_t *iq, size_t len)
 	else if (peak < PEAK_UP)
 	{
 		a->quiet += JUDGE_CHUNKS;
-		if (a->quiet >= UP_CHUNKS && !a->up_blocked)
+		if (a->quiet >= UP_CHUNKS && !a->up_blocked && !a->check_in)	/* one step at a time: the last one must be judged first */
 		{
 			snprintf(why, sizeof(why), "peak %d/128", peak);
 			a->noise_ref = a->noise_db;
