@@ -20,10 +20,10 @@ static void log_state(struct station *s, double now);
  * neighbour is much stronger, 150 kHz fine at 200 kHz spacing). Returns the
  * widest IF allowed for such a neighbour, 250 when there is none.
  */
-static int if_cap_for_neighbour(int nb_khz, float nb_db, float thresh_db)
+static int if_cap_for_neighbour(int nb_khz, float nb_db, float thresh_db, int slack_khz)
 {
-	int a = abs(nb_khz);
-	if (nb_db < thresh_db || a > 175) return 250;
+	int a = abs(nb_khz) - slack_khz;			/* slack > 0: the neighbour must be further away before widening */
+	if (nb_db < thresh_db || a > 165) return 250;
 	if (a <= 125) return 60;
 	return nb_db >= thresh_db + 16 ? 60 : 80;
 }
@@ -36,9 +36,9 @@ static void auto_if_update(struct station *s)
 	if (spectrum_read(&s->spec, power) == 0) return;
 	narrow = channel_auto_if(power, AUTO_IF_MARGIN_DB, &s->nb_khz, &s->nb_db);
 	wide = channel_auto_if(power, AUTO_IF_MARGIN_DB + AUTO_IF_WIDEN_EXTRA_DB, NULL, NULL);
-	cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, -6.0f);
+	cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, -6.0f, 0);
 	if (cap < narrow) narrow = cap;
-	cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, -9.0f);		/* 3 dB of hysteresis before widening */
+	cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, -9.0f, 10);	/* 3 dB and 10 kHz of hysteresis before widening */
 	if (cap < wide) wide = cap;
 	/* 60 and 80 kHz cut the 38 kHz subcarrier's sidebands (RF +-23..53 kHz): what is left of L-R is garbage, stay mono */
 	if (narrow < current)

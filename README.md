@@ -103,8 +103,9 @@ their listeners:
 ```
 
 `pilot_db` is the 19 kHz pilot above the noise, `noise_db` the receiver noise
-measured in the empty band at 62 kHz (full stereo below -44 dB, mono above
--32 dB), `stereo_percent` the current L-R gain. `neighbour_khz`/`neighbour_db`
+measured in the empty band at 62 kHz, as the minimum over the last second so
+that bursts of neighbour splatter do not count (full stereo below -44 dB, mono
+above -32 dB), `stereo_percent` the current L-R gain. `neighbour_khz`/`neighbour_db`
 is the strongest signal beyond +-75 kHz and its level relative to the wanted
 station (below -10 dB it is just the station's own sidebands).
 
@@ -187,7 +188,7 @@ strong as the station or stronger forces 60 kHz up to 125 kHz spacing and
 seconds with 3 dB of hysteresis; the filters are cross-faded so the switch is
 silent. At 60 and 80 kHz the stereo subcarrier's sidebands are cut, so those
 settings play mono (like a real tuner's narrow mode); RDS at 57 kHz is lost
-too. The choice and the neighbour are logged and shown in the status.
+too. The choice and the neighbour are logged and shown in the status (the offset of a neighbour beyond ~170 kHz reads low, its hump is cut at the +-192 kHz edge of the spectrum).
 
 With a speech-like neighbour 20 dB stronger (`tools/synth_mpx.py --neighbour
 100 20`): 250 kHz locks onto the neighbour, 60 kHz gives the wanted station

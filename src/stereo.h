@@ -23,6 +23,8 @@ struct stereo
 	double p19_acc, n62_acc;
 	int acc_n;
 	float p19_db, n62_db;
+	float n62_hist[12];				/* last 12 block readings (1 s): the floor is their minimum */
+	int n62_pos;
 	int warm, pilot;
 	float gain, gain_prev;
 	/* delay lines for the sum and difference low-pass filters */

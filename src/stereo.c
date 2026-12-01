@@ -54,6 +54,22 @@ static void blend_update(struct stereo *s)
 	m = sqrtf(s->z19.re * s->z19.re + s->z19.im * s->z19.im); if (m > 0) { s->z19.re /= m; s->z19.im /= m; }
 	m = sqrtf(s->z62.re * s->z62.re + s->z62.im * s->z62.im); if (m > 0) { s->z62.re /= m; s->z62.im /= m; }
 
+	/*
+	 * Receiver noise is stationary; what makes the 62 kHz reading jump around
+	 * are neighbour splatter and intermodulation products that come and go
+	 * with somebody's programme. The minimum over the last second is the
+	 * floor underneath them, so the blend follows the actual noise instead of
+	 * pumping with every burst.
+	 */
+	if (s->warm < 3) { int k; for (k = 0; k < 12; k++) s->n62_hist[k] = n62; }
+	s->n62_hist[s->n62_pos] = n62;
+	s->n62_pos = (s->n62_pos + 1) % 12;
+	{
+		int k;
+		float lo = s->n62_hist[0];
+		for (k = 1; k < 12; k++) if (s->n62_hist[k] < lo) lo = s->n62_hist[k];
+		n62 = lo;
+	}
 	if (s->warm < 3) { s->p19_db = p19; s->n62_db = n62; s->warm++; }
 	else { s->p19_db += 0.5f * (p19 - s->p19_db); s->n62_db += 0.5f * (n62 - s->n62_db); }
 

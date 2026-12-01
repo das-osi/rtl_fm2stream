@@ -76,7 +76,12 @@ contrib/            systemd unit
   de-emphasis (50 us default, 75 us option), output scale 0.98 / 2.454 (100 % mono modulation =
   -1.1 dBFS before de-emphasis).
 - Blend: pilot gate 6 dB above the 62 kHz noise with 2 dB hysteresis; L-R
-  gain linear in dB between noise -44 dB (full stereo) and -32 dB (mono);
+  gain linear in dB between noise -44 dB (full stereo) and -32 dB (mono).
+  The noise value is the minimum of the last twelve 85 ms block readings:
+  on a DX station 100 kHz from a weaker neighbour the raw reading swung
+  -43..-34 dB several times a second while the pilot level stood still
+  within 0.1 dB, i.e. splatter and intermodulation products, not noise, and
+  the blend pumped between 20 and 90 % stereo with them;
   attack 0.5 per 85 ms block towards mono, release 0.08 towards stereo,
   gain ramped per output sample. The calibration (noise -46 ~ CNR 27 dB,
   -41 ~ 20 dB, -32 ~ 10 dB) was done with the rtl_fm_streamer chain; the

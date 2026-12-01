@@ -9,6 +9,7 @@
 const int chan_if_bandwidths[CHAN_IF_CHOICES] = { 250, 200, 150, 110, 80, 60 };
 static float u8_table[256];
 static float if_h2[CHAN_IF_CHOICES][SPEC_N];		/* |H(f)|^2 of each IF filter per spectrum bin */
+static float decim_eq[SPEC_N];						/* 1/|H(f)|^2 of the stage-1 filter: the spectrum is taken after it */
 static int if_h2_ready;
 
 /* dot product with four accumulators: vectorises well and keeps rounding error low */
@@ -68,8 +69,16 @@ void channel_if_input(const struct channel *c, const float **re, const float **i
 static void prepare_if_h2(void)
 {
 	int b, k, n;
-	float h[CHAN_IF_TAPS];
+	float h[CHAN_IF_TAPS], d[CHAN_DECIM_TAPS];
 	if (if_h2_ready) return;
+	fir_lowpass_win(d, CHAN_DECIM_TAPS, 190000, 1536000, FIR_BLACKMAN);
+	for (k = 0; k < SPEC_N; k++)
+	{
+		double w = 2 * M_PI * (k - SPEC_N / 2) * SPEC_BIN_HZ / 1536000.0, re = 0, im = 0, h2;
+		for (n = 0; n < CHAN_DECIM_TAPS; n++) { re += d[n] * cos(w * n); im -= d[n] * sin(w * n); }
+		h2 = re * re + im * im;
+		decim_eq[k] = (float) (h2 > 1e-3 ? 1.0 / h2 : 1e3);	/* at most +30 dB of correction */
+	}
 	for (b = 0; b < CHAN_IF_CHOICES; b++)
 	{
 		design_if(h, chan_if_bandwidths[b]);
@@ -101,18 +110,23 @@ int channel_auto_if(const float *power, float margin_db, int *nb_khz, float *nb_
 	for (k = 0; k < SPEC_N; k++)
 	{
 		int f = (k - SPEC_N / 2) * SPEC_BIN_HZ;
-		excess[k] = power[k] > noise ? power[k] - noise : 0;
+		excess[k] = power[k] > noise ? (power[k] - noise) * decim_eq[k] : 0;	/* what reaches the IF filter, as it was on the air */
 		if (f >= -50000 && f <= 50000) wanted += excess[k];
 		else if ((f <= -75000 || f >= 75000) && excess[k] > best) { best = excess[k]; best_k = k; }	/* own sidebands stay below -25 dB out here */
 	}
-	if (nb_khz) *nb_khz = (best_k - SPEC_N / 2) * SPEC_BIN_HZ / 1000;
-	if (nb_db)
+	if (nb_khz || nb_db)
 	{
-		/* the neighbour's power: its bins within +-50 kHz of the peak, relative to the wanted signal */
-		float nb = 0;
+		/* the neighbour: its bins within +-50 kHz of the peak; the centroid locates its carrier far more
+		 * steadily than the peak bin, which wanders over the whole hump of a modulated signal */
+		float nb = 0, moment = 0;
 		for (k = 0; k < SPEC_N; k++)
-			if (abs(k - best_k) * SPEC_BIN_HZ <= 50000 && abs(k - SPEC_N / 2) * SPEC_BIN_HZ > 50000) nb += excess[k];
-		*nb_db = 10.0f * log10f((nb + 1e-20f) / (wanted + 1e-20f));
+			if (abs(k - best_k) * SPEC_BIN_HZ <= 50000 && abs(k - SPEC_N / 2) * SPEC_BIN_HZ > 50000)
+			{
+				nb += excess[k];
+				moment += excess[k] * (float) (k - SPEC_N / 2);
+			}
+		if (nb_khz) *nb_khz = nb > 0 ? (int) lrintf(moment / nb * SPEC_BIN_HZ / 1000.0f) : (best_k - SPEC_N / 2) * SPEC_BIN_HZ / 1000;
+		if (nb_db) *nb_db = 10.0f * log10f((nb + 1e-20f) / (wanted + 1e-20f));
 	}
 	if (wanted <= 0) return chan_if_bandwidths[0];
 	for (b = 0; b < CHAN_IF_CHOICES; b++)
