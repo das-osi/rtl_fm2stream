@@ -532,6 +532,7 @@ void station_json(struct station *s, struct jbuf *j)
 	jb_key(j, "ta"); jb_int(j, info.ta);
 	jb_key(j, "blocks_ok"); jb_int(j, info.blocks_ok);
 	jb_key(j, "blocks_bad"); jb_int(j, info.blocks_bad);
+	jb_key(j, "blocks_corrected"); jb_int(j, info.blocks_corrected);
 	if (info.ecc >= 0) { snprintf(pi, sizeof(pi), "%02X", info.ecc); jb_key(j, "ecc"); jb_str(j, pi); }
 	jb_key(j, "country"); jb_str(j, info.pi ? rds_country(info.pi, info.ecc) : "");
 	jb_key(j, "ptyn"); jb_str(j, info.ptyn);

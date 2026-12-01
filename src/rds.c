@@ -47,6 +47,11 @@
 enum { OFF_A, OFF_B, OFF_C, OFF_Cp, OFF_D, OFF_NONE };
 static const uint16_t offset_word[5] = { 0x0FC, 0x198, 0x168, 0x350, 0x1B4 };
 static uint16_t offset_syndrome[5];
+/* error correction: syndrome -> error pattern for single bit errors and bursts of two. The code could
+ * correct bursts of five, but then four in ten garbage blocks would be "corrected" into valid ones;
+ * with two it is one in twenty. */
+static uint32_t fec_table[1024];
+static int fec_enabled = 1;
 
 static const char *pty_names[32] = {
 	"None", "News", "Current affairs", "Information", "Sport", "Education", "Drama", "Culture",
@@ -435,7 +440,25 @@ static void feed_bit(struct rds_state *s, int bit)
 	off = match_offset(syn);
 	{
 		int idx = block_index(s->expect);
-		if (offset_fits(off, s->expect))
+		uint32_t fix = 0;
+		if (!offset_fits(off, s->expect) && fec_enabled)
+		{
+			/* the syndrome is linear: syndrome(received) ^ syndrome(offset word) = syndrome(error pattern) */
+			fix = fec_table[syn ^ offset_syndrome[s->expect]];
+			if (!fix && s->expect == OFF_C) { fix = fec_table[syn ^ offset_syndrome[OFF_Cp]]; if (fix) off = OFF_Cp; }
+			else if (fix) off = s->expect;
+		}
+		if (fix)
+		{
+			/* corrected: use the data, but do not let it prop up the block synchronisation */
+			s->block[idx] = (uint16_t) ((s->bits ^ fix) >> 10);
+			s->block_ok[idx] = 1;
+			s->block_off[idx] = off;
+			pthread_mutex_lock(&s->m);
+			s->info.blocks_corrected++;
+			pthread_mutex_unlock(&s->m);
+		}
+		else if (offset_fits(off, s->expect))
 		{
 			s->block[idx] = (uint16_t) (s->bits >> 10);
 			s->block_ok[idx] = 1;
@@ -542,6 +565,18 @@ struct rds_state *rds_create(int mpx_rate)
 
 	if (!s) return NULL;
 	for (i = 0; i < 5; i++) offset_syndrome[i] = syndrome26(offset_word[i]);
+	if (!fec_table[1])
+	{
+		int pos;
+		fec_enabled = getenv("RDS_NO_FEC") == NULL;
+		for (pos = 0; pos < 26; pos++)
+		{
+			uint32_t e1 = 1u << pos, e2 = pos < 25 ? 3u << pos : 0;
+			fec_table[syndrome26(e1)] = e1;
+			if (e2 && !fec_table[syndrome26(e2)]) fec_table[syndrome26(e2)] = e2;
+		}
+		fec_table[0] = 0;
+	}
 
 	s->rate = mpx_rate;
 	w = PI2 * 19000.0f / (float) mpx_rate;
