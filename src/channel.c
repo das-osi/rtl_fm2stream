@@ -6,7 +6,7 @@
 
 #include "spectrum.h"
 
-const int chan_if_bandwidths[CHAN_IF_CHOICES] = { 250, 200, 150, 110, 80, 60 };
+const int chan_if_bandwidths[CHAN_IF_CHOICES] = { 250, 200, 150, 110, 80, 60, 40 };
 static float u8_table[256];
 static float if_h2[CHAN_IF_CHOICES][SPEC_N];		/* |H(f)|^2 of each IF filter per spectrum bin */
 static float decim_eq[SPEC_N];						/* 1/|H(f)|^2 of the stage-1 filter: the spectrum is taken after it */
@@ -39,7 +39,7 @@ void channel_init(struct channel *c, int if_bw_khz)
 
 int channel_valid_if_bandwidth(int if_bw_khz)
 {
-	return if_bw_khz == 60 || if_bw_khz == 80 || if_bw_khz == 110 || if_bw_khz == 150 || if_bw_khz == 200 || if_bw_khz == 250;
+	return if_bw_khz == 40 || if_bw_khz == 60 || if_bw_khz == 80 || if_bw_khz == 110 || if_bw_khz == 150 || if_bw_khz == 200 || if_bw_khz == 250;
 }
 
 static void design_if(float *h, int if_bw_khz)
@@ -194,4 +194,25 @@ void channel_process(struct channel *c, const uint8_t *iq, size_t pairs)
 	memmove(c->mid_re, mid_re + nout - CHAN_IF_TAPS, CHAN_IF_TAPS * sizeof(float));
 	memmove(c->mid_im, mid_im + nout - CHAN_IF_TAPS, CHAN_IF_TAPS * sizeof(float));
 	c->out_len = (int) nout;
+
+	/* envelope ripple and level */
+	{
+		const float a = 0.279f;		/* one pole, 20 kHz at 384 kHz */
+		float env = c->env;
+		double sum = 0, sq = 0;
+		for (i = 0; i < nout; i++)
+		{
+			float p = c->out_re[i] * c->out_re[i] + c->out_im[i] * c->out_im[i];
+			env += a * (p - env);
+			sum += env;
+			sq += (double) env * env;
+		}
+		c->env = env;
+		if (nout > 0)
+		{
+			double mean = sum / nout, var = sq / nout - mean * mean;
+			c->level_db = (float) (10 * log10(mean + 1e-20));
+			c->am_percent = mean > 0 && var > 0 ? (float) (100 * sqrt(var) / mean) : 0;
+		}
+	}
 }

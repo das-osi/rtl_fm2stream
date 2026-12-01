@@ -21,8 +21,8 @@
 #define CHAN_DECIM_TAPS	64
 #define CHAN_IF_TAPS	64
 
-#define CHAN_IF_CHOICES	6
-extern const int chan_if_bandwidths[CHAN_IF_CHOICES];		/* 250, 200, 150, 110, 80, 60 */
+#define CHAN_IF_CHOICES	7
+extern const int chan_if_bandwidths[CHAN_IF_CHOICES];		/* 250, 200, 150, 110, 80, 60, 40 */
 
 struct channel
 {
@@ -35,6 +35,13 @@ struct channel
 	float mid_re[CHAN_MAX_OUT + CHAN_IF_TAPS], mid_im[CHAN_MAX_OUT + CHAN_IF_TAPS];
 	float out_re[CHAN_MAX_OUT], out_im[CHAN_MAX_OUT];
 	int out_len;								/* complex samples in out_re/out_im */
+	/* envelope statistics of the IF output: an FM signal has a constant envelope, multipath and noise
+	 * put ripple on it; the envelope is low-passed to 20 kHz so that mostly the audio-rate ripple of
+	 * multipath counts, not the broadband ripple of noise */
+	float env;									/* low-passed power */
+	double env_sum, env_sq, env_n;
+	float level_db;								/* IF signal level of the last block, dB relative to full scale */
+	float am_percent;							/* envelope ripple of the last block, rms in % of the mean */
 };
 
 void channel_init(struct channel *c, int if_bw_khz);

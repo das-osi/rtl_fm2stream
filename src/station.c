@@ -28,7 +28,13 @@ static int if_cap_for_neighbour(int nb_khz, float nb_db, float thresh_db, int sl
 {
 	int a = abs(nb_khz) - slack_khz;			/* slack > 0: the neighbour must be further away before widening */
 	if (a > 165) return 250;
-	if (a <= 125) return nb_db >= thresh_db - 6 ? 60 : 250;
+	if (a <= 125)
+	{
+		/* 40 kHz beats 60 kHz by about 5 dB of THD+N against a neighbour 100 kHz away at any level, but
+		 * costs the wanted station 20 dB on loud passages, so it is kept for the clearly stronger ones */
+		if (nb_db >= thresh_db + 5) return 40;
+		return nb_db >= thresh_db - 6 ? 60 : 250;
+	}
 	if (nb_db >= thresh_db + 15) return 60;
 	if (nb_db >= thresh_db + 5) return 110;
 	return 250;
@@ -37,7 +43,7 @@ static int if_cap_for_neighbour(int nb_khz, float nb_db, float thresh_db, int sl
 static void set_if(struct station *s, int bw)
 {
 	channel_set_if_bandwidth(&s->chan, bw);
-	s->st.force_mono = bw <= 80;		/* 60 and 80 kHz cut the subcarrier's sidebands (RF +-23..53 kHz) */
+	s->st.force_mono = s->cfg.mono || bw <= 80;		/* 40..80 kHz cut the subcarrier's sidebands (RF +-23..53 kHz) */
 	s->st.use_62k = bw >= 150;			/* below that the 62 kHz noise probe sits in the filter's skirt */
 }
 
@@ -192,6 +198,9 @@ static void *dsp_thread(void *arg)
 
 		agc_process(&s->agc, chunk, len);
 		channel_process(&s->chan, chunk, len / 2);
+		s->if_level_db += 0.02f * (s->chan.level_db - s->if_level_db);
+		s->multipath_percent += 0.02f * (s->chan.am_percent - s->multipath_percent);
+		s->st.multipath = s->multipath_percent;
 		if (s->if_auto)
 		{
 			const float *re, *im;
@@ -303,8 +312,8 @@ static void log_state(struct station *s, double now)
 	if (now - s->logged.summary_at >= (log_get_level() >= LOG_DEBUG ? SUMMARY_DEBUG_S : SUMMARY_S))
 	{
 		double dt = now - s->logged.summary_at;
-		LOGI("%.1f MHz: gain %.1f dB, IF %d kHz%s, pilot %+.1f dB, noise %.1f dB, stereo %.0f %%, RDS %s%s%s, %d listener%s, dsp %.0f %%, queue %d, drops %u, %.0f kbit/s",
-				mhz, agc_gain(&s->agc) / 10.0, s->chan.if_bw_khz, s->if_auto ? " (auto)" : "", st->p19_db - st->n62_db, st->n62_db, 100 * st->gain,
+		LOGI("%.1f MHz: gain %.1f dB, IF %d kHz%s, level %.0f dBFS, multipath %.0f %%, pilot %+.1f dB, noise %.1f dB, stereo %.0f %%, RDS %s%s%s, %d listener%s, dsp %.0f %%, queue %d, drops %u, %.0f kbit/s",
+				mhz, agc_gain(&s->agc) / 10.0, s->chan.if_bw_khz, s->if_auto ? " (auto)" : "", s->if_level_db, s->multipath_percent, st->p19_db - st->n62_db, st->n62_db, 100 * st->gain,
 				info.ps[0] ? "'" : (info.synced ? "ok" : "-"), info.ps, info.ps[0] ? "'" : "",
 				s->nclients, s->nclients == 1 ? "" : "s", s->cpu_percent, s->qcount, s->chunk_drops,
 				dt > 0 ? 8.0 * (s->flac_bytes - s->logged.flac_bytes) / dt / 1000.0 : 0);
@@ -333,7 +342,7 @@ int station_start(struct station *s, struct device *dev, uint32_t freq, const st
 	spectrum_init(&s->spec);
 	demod_init(&s->dem);
 	stereo_init(&s->st, cfg->deemphasis_us);
-	s->st.force_mono = s->chan.if_bw_khz <= 80;
+	s->st.force_mono = cfg->mono || s->chan.if_bw_khz <= 80;
 	s->st.use_62k = s->chan.if_bw_khz >= 150;
 	s->st.blend_enabled = cfg->blend;
 	s->rds = rds_create(MPX_RATE);
@@ -439,6 +448,9 @@ void station_json(struct station *s, struct jbuf *j)
 	jb_key(j, "agc"); jb_bool(j, s->agc.enabled);
 	jb_key(j, "if_bandwidth_khz"); jb_int(j, s->chan.if_bw_khz);
 	jb_key(j, "if_auto"); jb_bool(j, s->if_auto);
+	jb_key(j, "mono"); jb_bool(j, s->st.force_mono);
+	jb_key(j, "if_level_db"); jb_num(j, s->if_level_db);
+	jb_key(j, "multipath_percent"); jb_num(j, s->multipath_percent);
 	if (s->if_auto) { jb_key(j, "neighbour_khz"); jb_int(j, s->nb_khz); jb_key(j, "neighbour_db"); jb_num(j, s->nb_db); }
 	jb_key(j, "pilot_db"); jb_num(j, s->st.p19_db - s->st.n62_db);
 	jb_key(j, "noise_db"); jb_num(j, s->st.n62_db);

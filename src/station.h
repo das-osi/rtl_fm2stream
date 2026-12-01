@@ -30,6 +30,7 @@ struct station_config
 	int flac_level;
 	int flac_blocksize;
 	int blend;
+	int mono;						/* force mono */
 	double idle_timeout_s;
 	int deemphasis_us;				/* 50 or 75 */
 	const char *dump_mpx;			/* debug: write the 192 kHz MPX (float32) to this file, NULL = off */
@@ -57,6 +58,7 @@ struct station
 	int if_wider_count;				/* consecutive evaluations that allowed a wider IF */
 	int nb_khz;						/* strongest adjacent station: offset and level relative to the wanted signal */
 	float nb_db;
+	float if_level_db, multipath_percent;	/* smoothed over ~1 s from the channel's per-block readings */
 	struct demod dem;
 	struct stereo st;
 	struct agc agc;

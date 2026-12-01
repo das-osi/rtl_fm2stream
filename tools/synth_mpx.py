@@ -14,6 +14,7 @@
            at 75 kHz) with pilot; may be repeated
 --neighbour-tone  modulate the neighbours with a fully modulated 400 Hz tone instead (worst case:
            the instantaneous frequency spends most of its time at +-67.5 kHz)
+--multipath DELAY_US LEVEL_DB  add an echo of the wanted station (e.g. 3 -6); may be repeated
 The file length (6.016 s) is a whole number of 32768-byte chunks and of cycles of every tone,
 so it replays seamlessly.
 """
@@ -26,6 +27,7 @@ ap.add_argument("--level", type=float, default=0.8)
 ap.add_argument("--noise", type=float, default=0.015)
 ap.add_argument("--neighbour", nargs=2, type=float, action="append", default=[], metavar=("OFFSET_KHZ", "LEVEL_DB"))
 ap.add_argument("--neighbour-tone", action="store_true")
+ap.add_argument("--multipath", nargs=2, type=float, action="append", default=[], metavar=("DELAY_US", "LEVEL_DB"), help="add an echo of the wanted station")
 a = ap.parse_args()
 
 fs = 1536000; n = 188 * 49152; t = np.arange(n) / fs
@@ -35,6 +37,8 @@ elif a.mode == "mono1k": L, R = tone, tone
 else: L = R = np.zeros(n)
 mpx = 0.9 * (0.5*(L+R) + 0.5*(L-R)*np.cos(2*np.pi*38000*t)) + 0.1 * np.cos(2*np.pi*19000*t)
 sig = np.exp(1j * 2*np.pi*75000*np.cumsum(mpx)/fs)
+for delay_us, level_db in a.multipath:
+    d = int(round(delay_us * 1e-6 * fs)); sig = sig + 10**(level_db/20) * np.roll(sig, d)
 rng = np.random.default_rng(2)
 for off_khz, level_db in a.neighbour:
     if a.neighbour_tone:

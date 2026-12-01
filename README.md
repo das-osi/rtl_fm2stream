@@ -78,8 +78,10 @@ A receiver is released a few seconds after its last listener leaves
 
 Per-station overrides can be given in the stream URL when the station is
 started (the first listener decides; later listeners share the receiver as it
-is): `/stream/100.4.flac?if=150&blend=0&gain=28` with `if=auto|60|80|110|150|200|250`,
-`blend=0|1`, `gain=DB` (fixed gain, disables the AGC) and `agc=0|1`.
+is): `/stream/100.4.flac?if=150&blend=0&gain=28` with
+`if=auto|40|60|80|110|150|200|250`, `blend=0|1`, `mono=1` (force mono, a DX
+listener's first move), `gain=DB` (fixed gain, disables the AGC) and
+`agc=0|1`.
 
 ### Status page, status JSON, band scan
 
@@ -130,7 +132,12 @@ band between the pilot and the stereo sidebands at 21.2 kHz (`noise_21k_db`,
 Splatter from a neighbour 100 kHz away reaches 62 kHz with every loud
 passage but not 21 kHz, multipath products the other way round, so the
 clean probe wins and the blend does not pump with somebody's programme.
-`stereo_percent` is the current L-R gain. `neighbour_khz`/`neighbour_db`
+`stereo_percent` is the current L-R gain. `multipath_percent` is the ripple on
+the IF signal's envelope (an FM signal has none; echoes and noise put it
+there): with synthetic echoes 5 % still leaves 30 dB of separation, 20 %
+only 17 dB with -35 dB THD+N, so the blend goes towards mono between 10 and
+25 % as a second opinion that neighbours cannot fake. `if_level_db` is the
+signal level after the IF filter relative to full scale. `neighbour_khz`/`neighbour_db`
 is the strongest signal beyond +-75 kHz and its level relative to the wanted
 station (below -10 dB it is just the station's own sidebands).
 
@@ -171,7 +178,7 @@ RTL2832's DC spike stays out of the channel. Per station one DSP thread:
 u8 IQ 1.536 MS/s
   -> AGC (ADC histogram: clipping / headroom -> tuner gain steps)
   -> x j^n (shift the station to DC), 64-tap FIR, decimate by 4 -> 384 kHz complex
-  -> IF filter, 64 taps: 60 / 80 / 110 / 150 / 200 / 250 kHz wide, chosen automatically
+  -> IF filter, 64 taps: 40 / 60 / 80 / 110 / 150 / 200 / 250 kHz wide, chosen automatically
   -> phase-difference discriminator
   -> inverse-sinc equaliser + 48-tap FIR, decimate by 2 -> MPX 192 kHz
   -> RDS decoder (57 kHz, from the pilot phasor cubed)
@@ -208,8 +215,11 @@ spectrum of the IF input (1.5 kHz bins, averaged every second, first look
 after 0.15 s) decides: the widest filter that keeps the adjacent-channel
 energy 12 dB below the wanted station is used, and a neighbour about as
 strong as the station or stronger forces 60 kHz up to 125 kHz spacing and
-80 kHz up to 175 kHz (the exact table is in `station.c`, measured with
-`tools/synth_mpx.py --neighbour`). A weak station (noise above -36 dB, i.e.
+80 kHz up to 175 kHz, and 40 kHz for a neighbour 100 kHz away that is
+clearly stronger (the exact table is in `station.c`, measured with
+`tools/synth_mpx.py --neighbour`; 40 kHz beats 60 kHz by about 5 dB of THD+N
+against such a neighbour but costs the station itself 20 dB on loud passages,
+so it is not used otherwise). A weak station (noise above -36 dB, i.e.
 mono anyway) gets 110 kHz, a very weak one 80 kHz, which lets less noise
 through. Narrowing happens at once, widening after five clean seconds with
 6 dB of hysteresis; the filters are cross-faded so the switch is silent. At 60 and 80 kHz the stereo subcarrier's sidebands are cut, so those

@@ -217,6 +217,7 @@ static void parse_stream_options(const char *path, struct station_config *cfg)
 			double v = atof(eq + 1);
 			if (klen == 2 && !strncmp(key, "if", 2)) { if (!strncmp(eq + 1, "auto", 4)) cfg->if_bw_khz = 0; else if (channel_valid_if_bandwidth((int) v)) cfg->if_bw_khz = (int) v; }
 			else if (klen == 5 && !strncmp(key, "blend", 5)) cfg->blend = v != 0;
+			else if (klen == 4 && !strncmp(key, "mono", 4)) cfg->mono = v != 0;
 			else if (klen == 4 && !strncmp(key, "gain", 4) && v >= 0 && v <= 50) { cfg->agc = 0; cfg->gain_tenth_db = (int) (v * 10 + 0.5); }
 			else if (klen == 3 && !strncmp(key, "agc", 3)) cfg->agc = v != 0;
 		}
@@ -309,7 +310,7 @@ static void handle_request(struct client *c)
 				"  /api/status          JSON: receivers, stations, listeners, RDS\n"
 				"  /api/scan            JSON: band scan on a free receiver (?from=87.5&to=108&rds=1 to identify)\n\n"
 				"Options when a station is started, e.g. /stream/100.4.flac?if=150&blend=0&gain=28:\n"
-				"  if=auto|60|80|110|150|200|250  IF bandwidth   blend=0|1  stereo blend\n"
+				"  if=auto|40|60|80|110|150|200|250  IF bandwidth   blend=0|1  stereo blend   mono=1  mono\n"
 				"  gain=DB  fixed tuner gain (disables the AGC)   agc=0|1\n\n"
 				"Send 'Icy-MetaData: 1' to get the station name and RadioText as stream titles.\n");
 		return;
@@ -332,7 +333,7 @@ static void handle_request(struct client *c)
 		{
 			struct station_config cfg = H.cfg;
 			parse_stream_options(path, &cfg);
-			if (cfg.if_bw_khz != s->cfg.if_bw_khz || cfg.blend != s->cfg.blend || cfg.agc != s->cfg.agc || cfg.gain_tenth_db != s->cfg.gain_tenth_db)
+			if (cfg.if_bw_khz != s->cfg.if_bw_khz || cfg.blend != s->cfg.blend || cfg.mono != s->cfg.mono || cfg.agc != s->cfg.agc || cfg.gain_tenth_db != s->cfg.gain_tenth_db)
 				LOGI("%s: options in %s ignored, %.1f MHz is already running (IF %d kHz%s, %s, blend %s)", c->peer, path, freq / 1e6,
 						s->chan.if_bw_khz, s->if_auto ? " auto" : "", s->cfg.agc ? "AGC" : "fixed gain", s->cfg.blend ? "on" : "off");
 		}
