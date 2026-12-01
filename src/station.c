@@ -523,6 +523,7 @@ void station_json(struct station *s, struct jbuf *j)
 	jb_key(j, "noise_62k_db"); jb_num(j, s->st.n62_raw_db);
 	jb_key(j, "noise_21k_db"); jb_num(j, s->st.n21_raw_db);
 	jb_key(j, "stereo_percent"); jb_num(j, 100.0 * s->st.gain);
+	jb_key(j, "hiblend"); jb_bool(j, s->st.hiblend);
 	jb_key(j, "stereo_low_percent"); jb_num(j, s->st.hiblend ? (s->st.gain < 0.5f ? 200.0 * s->st.gain : 100.0) : 100.0 * s->st.gain);
 	jb_key(j, "stereo_high_percent"); jb_num(j, s->st.hiblend ? (s->st.gain > 0.5f ? 200.0 * s->st.gain - 100.0 : 0.0) : 100.0 * s->st.gain);
 	jb_key(j, "dsp_cpu_percent"); jb_num(j, s->cpu_percent);

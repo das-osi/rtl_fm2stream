@@ -26,6 +26,9 @@ td.num, th.num { text-align:right; font-family:var(--mono); white-space:nowrap }
 .dim { color:var(--dim) }
 .bar { display:inline-block; width:80px; height:8px; background:var(--line); border-radius:4px; vertical-align:middle; overflow:hidden }
 .bar i { display:block; height:100%; background:var(--ok) }
+.lbl { display:inline-block; width:3.2em; font-size:12px }
+.nw { white-space:nowrap }
+.bar { width:60px }
 .tag { display:inline-block; padding:0 6px; border-radius:4px; background:var(--line); font-size:12px; margin-right:4px }
 .err { color:var(--warn) }
 .rec { color:var(--warn); font-weight:bold; animation:blink 1.2s steps(2) infinite }
@@ -137,6 +140,14 @@ function recTick() {
 }
 window.addEventListener('beforeunload', e => { if (rec) { e.preventDefault(); e.returnValue = ''; } });
 let lastStatus = null;
+/* with the frequency-dependent blend one figure says little: 44 % means lows 88 %, highs mono */
+function stereoCell(s) {
+  if (s.mono) return '<span class="dim">mono</span>';
+  if (!s.hiblend) return bar(s.stereo_percent);
+  if (s.stereo_percent >= 99.5) return bar(100);
+  if (s.stereo_percent < 0.5) return bar(0) + '<div class="dim">blended to mono</div>';
+  return '<div class="nw"><span class="lbl dim">lows</span>' + bar(s.stereo_low_percent) + '</div><div class="nw"><span class="lbl dim">highs</span>' + bar(s.stereo_high_percent) + '</div>';
+}
 function bar(p) { return '<span class="bar"><i style="width:' + Math.max(0, Math.min(100, p)) + '%"></i></span> ' + Math.round(p) + '%'; }
 function rds(r) {
   if (!r || !r.pi) return '<span class="dim">no RDS</span>';
@@ -164,7 +175,7 @@ async function refresh() {
         + '<td>' + s.listeners + (s.clients.length ? '<div class="dim mono">' + s.clients.map(c => esc(c.peer) + (c.icy ? ' icy' : '')).join('<br>') + '</div>' : '') + '</td>'
         + '<td>' + f1(s.gain_db) + ' dB' + (s.agc ? '<div class="dim">AGC</div>' : '') + '</td>'
         + '<td>' + s.if_bandwidth_khz + ' kHz' + (s.if_auto ? ' <span class="dim">auto</span>' : '') + nb + '</td>'
-        + '<td>' + (s.mono ? '<span class="dim">mono</span>' : bar(s.stereo_percent)) + (s.multipath_percent >= 8 ? '<div class="dim">multipath ' + Math.round(s.multipath_percent) + '%</div>' : '') + '</td>'
+        + '<td>' + stereoCell(s) + (s.multipath_percent >= 8 ? '<div class="dim">multipath ' + Math.round(s.multipath_percent) + '%</div>' : '') + '</td>'
         + '<td class="num">' + (s.pilot_db > 0 ? '+' : '') + f1(s.pilot_db) + ' dB</td>'
         + '<td class="num">' + f1(s.noise_db) + ' dB<div class="dim">' + Math.round(s.if_level_db) + ' dBFS</div></td>'
         + '<td>' + rds(s.rds) + '</td>'
