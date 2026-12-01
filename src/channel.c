@@ -153,8 +153,11 @@ void channel_process(struct channel *c, const uint8_t *iq, size_t pairs)
 	 * four samples per step so the j^n pattern (1, j, -1, -j) is fixed and the loop is branch free */
 	if (!c->rotate)
 	{
-		/* station at the tuner's centre: no shift, but the converter's DC offset would sit on the
-		 * carrier, so the mean of each chunk (smoothed over ~0.1 s) is taken out */
+		/* station at the tuner's centre: no shift, but the converter's DC offset (-0.13 LSB on I and Q
+		 * with an RTL2832) would sit on the carrier, so the long-term mean is taken out. It must be
+		 * slow, ~10 s: in a quiet passage the station's own carrier is a line within a few Hz of DC,
+		 * and an estimate that follows it (0.1 s was tried) notches it out, which put junk only
+		 * 20..25 dB below a quiet tone into the audio when the tuning error was under 10 Hz. */
 		float sr = 0, si = 0, dr = c->dc_re, di = c->dc_im;
 		for (i = 0; i < pairs; i++)
 		{
@@ -162,7 +165,7 @@ void channel_process(struct channel *c, const uint8_t *iq, size_t pairs)
 			sr += re; si += im;
 			in_re[i] = re - dr; in_im[i] = im - di;
 		}
-		if (pairs) { c->dc_re += 0.1f * (sr / (float) pairs - c->dc_re); c->dc_im += 0.1f * (si / (float) pairs - c->dc_im); }
+		if (pairs) { c->dc_re += 0.001f * (sr / (float) pairs - c->dc_re); c->dc_im += 0.001f * (si / (float) pairs - c->dc_im); }
 	}
 	else
 	for (i = 0; i < pairs; i += 4)

@@ -12,8 +12,8 @@ BIN=${1:-build/rtl_fm2stream}; shift || true
 BWS=${*:-"250 200 150"}
 T=$(mktemp -d); trap 'rm -rf "$T"; pkill -P $$ 2>/dev/null || true' EXIT
 cd "$(dirname "$0")/.."
-python3 tools/synth_mpx.py "$T/left.bin" left1k 0.8 > /dev/null
-python3 tools/synth_mpx.py "$T/mono.bin" mono1k 1.0 > /dev/null
+python3 tools/synth_mpx.py "$T/left.bin" --mode left1k --level 0.8 > /dev/null
+python3 tools/synth_mpx.py "$T/mono.bin" --mode mono1k --level 1.0 > /dev/null
 capture() {   # capture OUT.wav FILE.bin IF
 	local port=$((3000 + RANDOM % 1000))
 	"$BIN" --port "$port" --file "$2" --if-bw "$3" > "$T/server.log" 2>&1 & local pid=$!

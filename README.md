@@ -62,10 +62,14 @@ A receiver is released a few seconds after its last listener leaves
   -b, --bind ADDR       bind address (default 0.0.0.0)
   -g, --gain DB         fixed tuner gain in dB instead of the software AGC
       --max-gain DB     highest gain the AGC may use (default 40.2)
-      --if-bw KHZ       IF bandwidth: auto (default), 60, 80, 110, 150, 200 or 250
+      --if-bw KHZ       IF bandwidth: auto (default), 40, 60, 80, 110, 150, 200 or 250
       --flac-level N    FLAC compression level 0..8 (default 2)
       --flac-block N    FLAC block size in samples (default 2048 = 43 ms)
       --no-blend        full stereo regardless of signal quality
+      --mono            mono for every station
+      --flat-blend      blend all of L-R to mono equally instead of the highs first
+      --offset-tune     tune the stick 384 kHz above the station instead of onto it (tuners with a DC spike)
+      --tuner-bw KHZ    experimental: analog IF filter of the tuner (R820T: 350, 450, 550, 700, ...)
       --deemphasis US   de-emphasis time constant: 50 (Europe, default) or 75 (Americas, Korea)
       --idle S          release a receiver after S seconds without listeners (default 5)
   -d, --device LIST     RTL-SDR sticks to use, by index or serial, comma separated (default: all)
@@ -79,9 +83,10 @@ A receiver is released a few seconds after its last listener leaves
 Per-station overrides can be given in the stream URL when the station is
 started (the first listener decides; later listeners share the receiver as it
 is): `/stream/100.4.flac?if=150&blend=0&gain=28` with
-`if=auto|40|60|80|110|150|200|250`, `blend=0|1`, `mono=1` (force mono, a DX
-listener's first move), `gain=DB` (fixed gain, disables the AGC) and
-`agc=0|1`.
+`if=auto|40|60|80|110|150|200|250`, `blend=0|1`, `hiblend=0` (equal instead
+of frequency-dependent blend), `mono=1` (force mono, a DX listener's first
+move), `gain=DB` (fixed gain, disables the AGC), `agc=0|1`, `centre=0`
+(tune 384 kHz above the station) and `tbw=KHZ` (tuner filter, experimental).
 
 ### Status page, status JSON, band scan
 
@@ -90,11 +95,12 @@ with gain, IF, stereo blend, noise readings and RDS, a box to play a station
 in the browser (Chrome and Firefox play FLAC), a record button, and a band
 scan with play buttons on the results. It polls `/api/status` once a second.
 
-Recording happens in the browser, nothing is written on the server: Chrome
-and Edge write the stream straight into a file you pick, other browsers
-keep it in the tab's memory (about 7 MB per minute) and download it when
-you stop. An optional "stop after N min" ends it by itself. The file is
-the FLAC stream as sent, playable anywhere.
+Recording happens in the browser, nothing is written on the server: the
+stream is kept in the tab's memory (about 7 MB per minute) and downloaded as
+a file when you stop. An optional "stop after N min" ends it by itself. The
+file is the FLAC stream as sent, playable anywhere. (Chrome and Edge can
+write straight into a file instead, but only offer that on https or
+localhost, not on a plain http:// address in the LAN.)
 
 `GET /api/scan` scans the band on a free receiver: 1.5 MHz captures every
 1.1 MHz, the power of each 100 kHz channel and the channels that stand out
@@ -172,13 +178,14 @@ station (below -10 dB it is just the station's own sidebands).
 ### Log
 
 The service log (journal) reports, per station: start with IF bandwidth
-and gain mode, AGC gain steps with the reason, stereo/mono and blend changes
-(`stereo 100 %`, `stereo 72 %`, `blended to mono`, `pilot lost, mono`) with
+and gain mode, AGC gain steps with the reason, IF bandwidth changes with the
+neighbour that caused them, stereo/mono and blend changes (`full stereo`,
+`stereo lows 41 % highs 0 %`, `blended to mono`, `pilot lost, mono`) with
 the pilot and noise readings, RDS PI and name, every RadioText, listeners
 joining and leaving, and every 30 s a summary line:
 
 ```
-100.4 MHz: gain 29.7 dB, IF 250 kHz, pilot +29.3 dB, noise -48.0 dB, stereo 100 %, RDS 'EXAMPLE', 2 listeners, dsp 36 %, queue 0, drops 0, 974 kbit/s
+100.4 MHz: gain 29.7 dB, IF 250 kHz (auto), level -18 dBFS, multipath 5 %, pilot +29.3 dB, noise -48.0 dB, stereo lows 100 % highs 50 %, RDS 'EXAMPLE', 2 listeners, dsp 36 %, queue 0, drops 0, 974 kbit/s
 ```
 
 `-v` adds the summary every 5 s, dynamic PS changes and request details.
@@ -236,28 +243,37 @@ Measured with a synthetic 1 kHz left-only signal at 80 % modulation
 | 200 kHz      | > 60 dB    | -68 dB | -55 dB                |
 | 150 kHz      | 38 dB      | -49 dB | -48 dB                |
 | 110 kHz      | 22 dB      | -30 dB | -30 dB                |
-| 80 kHz       | 11 dB      | -34 dB | -32 dB                |
+| 80 kHz and below | mono   |        |                       |
 
 Mono at 100 % modulation: -1.5 dBFS, H3 -92 dB (250 kHz) / -70 dB (150 kHz).
 The narrow settings are for DX with neighbours at +-100/200 kHz; like a real
-tuner they trade separation and distortion for selectivity.
+tuner they trade separation and distortion for selectivity. 80, 60 and
+40 kHz cut the stereo subcarrier, so they play mono, and they distort loud
+passages of the station itself (mono at 100 % modulation through 80 kHz:
+THD+N -18 dB): only better than the alternative when a neighbour would
+otherwise drown the station.
 
 ### Automatic IF bandwidth
 
 By default (`--if-bw auto`) each station starts at 250 kHz and a 256-point
 spectrum of the IF input (1.5 kHz bins, averaged every second, first look
 after 0.15 s) decides: the widest filter that keeps the adjacent-channel
-energy 12 dB below the wanted station is used, and a neighbour about as
-strong as the station or stronger forces 60 kHz up to 125 kHz spacing and
-80 kHz up to 175 kHz, and 40 kHz for a neighbour 100 kHz away that is
-clearly stronger (the exact table is in `station.c`, measured with
-`tools/synth_mpx.py --neighbour`; 40 kHz beats 60 kHz by about 5 dB of THD+N
-against such a neighbour but costs the station itself 20 dB on loud passages,
-so it is not used otherwise). A station close to the FM threshold (62 kHz
+energy 12 dB below the wanted station is used, and a strong neighbour caps
+it further (table in `station.c`, measured with `tools/synth_mpx.py
+--neighbour`):
+
+| neighbour's distance | its level against the station | IF      |
+|---------------------:|-------------------------------|--------:|
+| up to 125 kHz        | -6 dB or more                 | 60 kHz  |
+| up to 125 kHz        | +5 dB or more                 | 40 kHz  |
+| 126..165 kHz         | +5 dB or more                 | 110 kHz |
+| 126..165 kHz         | +15 dB or more                | 60 kHz  |
+
+A station close to the FM threshold (62 kHz
 noise probe above -27 dB for five seconds) gets 110 kHz; above the threshold
 the IF width does not change the noise, so it is not narrowed for that.
 Narrowing happens at once, widening after five clean seconds with
-6 dB of hysteresis; the filters are cross-faded so the switch is silent. At 60 and 80 kHz the stereo subcarrier's sidebands are cut, so those
+6 dB of hysteresis; the filters are cross-faded so the switch is silent. At 80 kHz and below the stereo subcarrier's sidebands are cut, so those
 settings play mono (like a real tuner's narrow mode); RDS at 57 kHz is lost
 too. The choice and the neighbour are logged and shown in the status (the offset of a neighbour beyond ~170 kHz reads low, its hump is cut at the +-192 kHz edge of the spectrum).
 

@@ -10,7 +10,7 @@ calibration, the test procedures and the open items.
 src/main.c          options, signal handling, start-up
 src/devices.c/h     registry of receivers (sticks or replay files); sticks are enumerated at start and opened/closed per station
 src/source.h        source interface (start/stop/set_freq/set_gain/close, IQ callback)
-src/source_rtlsdr.c librtlsdr async reader, tuned +384 kHz, manual gain, gain table
+src/source_rtlsdr.c librtlsdr async reader, tune offset and tuner filter per station, manual gain, gain table
 src/source_file.c   real-time paced loop replay of rtl_sdr recordings
 src/station.c/h     one station = one receiver + DSP thread + FLAC encoder + clients
 src/channel.c/h     u8 IQ 1.536 MS/s -> complex 384 kHz, IF filter (two FIR stages)
@@ -51,8 +51,12 @@ contrib/            systemd unit
 
 ## Signal chain and conventions
 
-- Tuner at station + 384 kHz, so the station sits at -fs/4. `channel.c`
-  multiplies by j^n (a 4-way switch, no multiplications) to bring it to DC.
+- The tuner is set onto the station (default) and `channel.c` removes the
+  converter's DC offset with a ~10 s time constant (it must not follow the
+  station's own carrier in quiet passages, see the comment there). With
+  `--offset-tune`, for replay files and during a band scan the tuner is
+  384 kHz above, the station sits at -fs/4 and is multiplied by j^n (a
+  fixed 4-sample pattern, no multiplications) to bring it to DC.
 - Stage 1: 64-tap Blackman low-pass, cutoff 190 kHz at 1.536 MS/s, decimate
   by 4 -> 384 kHz. Flat to 130 kHz, -58 dB at 250 kHz, -77 dB at 260 kHz.
 - IF filter: 64-tap Hamming at 384 kHz, cutoff = bw/2 + 10 kHz, so the
@@ -200,8 +204,8 @@ captured streams pass `flac -t`. No chunk drops in 15 minutes.
 
 1. CPU on the Pi: see above; NEON intrinsics for `dot()` in channel.c and
    the stereo FIR are the next step if a third station is ever wanted.
-2. **Blend calibration** on live signals with the new chain (see above);
-   consider making the two thresholds options.
+2. The blend thresholds (-51/-45/-33 dB, stereo.c) hold the audio noise at
+   about -50 dBFS on test signals; they are constants, not options.
 3. Auto IF bandwidth: done (spectrum.c, channel_auto_if, auto_if_update in
    station.c); the thresholds come from the synthetic two-station tests in
    the README. Untested so far with real adjacent stations other than the
@@ -209,7 +213,8 @@ captured streams pass `flac -t`. No chunk drops in 15 minutes.
 4. Latency: defaults are 8 USB transfers in flight (only ~2 are latency),
    10.7 ms chunks, FLAC block 2048. `latency_ms_estimate` in the status
    reports queue depth * 10.67 + block + USB. Clients buffer far more.
-5. RDS extras if wanted: AF lists, CT (clock), PTYN, group statistics in the
-   status.
+5. Recording on the status page keeps the stream in the tab's memory; a
+   server-ended download (Content-Disposition plus a stop request) would let
+   the browser write it to disk on plain http as well.
 6. The HTTP server speaks HTTP/1.0 with `Connection: close`; enough for all
    tested players. No TLS, no auth - keep it on the LAN.
