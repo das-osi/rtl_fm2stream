@@ -121,13 +121,14 @@ static struct station *station_create(uint32_t freq, const struct station_config
 	if (!d)
 	{
 		/* every receiver is taken, but one whose station has no listeners left is only kept warm
-		 * for a reconnect: a request for another station wins (quick station change on one stick) */
+		 * for a reconnect: a request for another station wins (quick station change on one stick);
+		 * the receiver is handed over without closing it */
 		struct station *idle = station_find_idle();
 		if (!idle) return NULL;
-		LOGI("station %.1f MHz has no listeners, giving %s to %.1f MHz", idle->freq / 1e6, idle->dev->src.name, freq / 1e6);
-		station_destroy(idle);
-		d = device_acquire();
-		if (!d) return NULL;
+		LOGI("station %.1f MHz has no listeners, giving %s to %.1f MHz", idle->freq / 1e6, idle->dev->name, freq / 1e6);
+		d = idle->dev;
+		station_stop(idle);
+		H.active[idle - H.stations] = 0;
 	}
 	for (i = 0; i < MAX_STATIONS; i++) if (!H.active[i]) break;
 	if (i == MAX_STATIONS) { device_release(d); return NULL; }
@@ -146,7 +147,7 @@ static void reap_idle_stations(void)
 		if (!H.active[i]) continue;
 		if (s->nclients == 0 && now - s->idle_since > H.cfg.idle_timeout_s)
 		{
-			LOGI("station %.1f MHz idle for %.0f s, releasing %s", s->freq / 1e6, H.cfg.idle_timeout_s, s->dev->src.name);
+			LOGI("station %.1f MHz idle for %.0f s, releasing %s", s->freq / 1e6, H.cfg.idle_timeout_s, s->dev->name);
 			station_destroy(s);
 		}
 	}
@@ -221,7 +222,7 @@ static void status_json(struct jbuf *j)
 	{
 		struct device *d = devices_get(i);
 		jb_obj_begin(j);
-		jb_key(j, "name"); jb_str(j, d->src.name);
+		jb_key(j, "name"); jb_str(j, d->name);
 		jb_key(j, "in_use"); jb_bool(j, d->in_use);
 		jb_obj_end(j);
 	}

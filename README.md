@@ -5,13 +5,15 @@ HTTP, built to behave like a real tuner: software AGC, a selectable IF filter,
 noise-controlled stereo blend, an RDS decoder with the station name and
 RadioText delivered as ICY stream titles, and low latency.
 
-Several sticks are supported. The first listener of a station starts a
-receiver on a free stick; further listeners of the same station share it, and
-a different station takes the next free stick. A receiver whose station has
-no listeners left is kept warm for a few seconds but handed over at once to
-a request for another station, so changing stations in a player works on a
-single stick. When every stick is busy with listeners, the request is
-refused with HTTP 503.
+Several sticks are supported, and they are shared with other programs: a
+stick is opened only when a station needs it and closed again a few seconds
+after its last listener leaves. The first listener of a station takes a free
+stick; further listeners of the same station share it, and a different
+station tries the next stick that is neither used here nor by another
+program. A receiver whose station has no listeners left is kept warm for a
+few seconds but handed over at once to a request for another station, so
+changing stations in a player works on a single stick. When no stick can be
+had, the request is refused with HTTP 503.
 
 Works with MPD, VLC, Poweramp and anything else that plays FLAC over HTTP.
 
@@ -33,8 +35,9 @@ sudo cmake --install build          # installs /usr/local/bin/rtl_fm2stream
 ## Run
 
 ```
-rtl_fm2stream                       # all sticks, port 2346
-rtl_fm2stream -p 2346 --max-sticks 1
+rtl_fm2stream                       # any stick that is free, port 2346
+rtl_fm2stream -d 1                  # only stick 1 (index or serial, comma separated)
+rtl_fm2stream --max-sticks 1        # never more than one stick at a time
 ```
 
 Then play `http://host:2346/stream/100.4.flac` (frequency in MHz, 1 kHz
@@ -86,9 +89,9 @@ their listeners:
 ```json
 {
   "name": "rtl_fm2stream", "port": 2346,
-  "devices": [ { "name": "rtlsdr:1:00000001", "in_use": true } ],
+  "devices": [ { "name": "rtlsdr:0:00000001", "in_use": true }, { "name": "rtlsdr:1:00000002", "in_use": false } ],
   "stations": [ {
-    "frequency": 105600000, "device": "rtlsdr:1:00000001", "listeners": 1, "uptime_s": 7.0,
+    "frequency": 100400000, "device": "rtlsdr:0:00000001", "listeners": 1, "uptime_s": 7.0,
     "gain_db": 28.0, "agc": true, "if_bandwidth_khz": 250, "if_auto": true, "neighbour_khz": 200, "neighbour_db": -18.3,
     "pilot_db": 37.4, "noise_db": -56.3, "stereo_percent": 100.0,
     "dsp_cpu_percent": 3.2, "chunk_queue": 0, "chunk_drops": 0,
@@ -138,10 +141,9 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now rtl_fm2stream
 ```
 
-The unit uses stick 1 (`-d 1`) so that stick 0 stays free for other
-software; edit `ExecStart` for your sticks, the port or a fixed gain. The
-service runs as the `pi` user; change `User=` to suit, that user needs access
-to the sticks (udev rules from librtlsdr, or group `plugdev`).
+Edit `ExecStart` for the port, a fixed gain or `-d` to restrict the sticks.
+The service runs as the `pi` user; change `User=` to suit, that user needs
+access to the sticks (udev rules from librtlsdr, or group `plugdev`).
 
 ## How it works
 

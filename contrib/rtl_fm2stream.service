@@ -5,7 +5,7 @@ After=network.target
 [Service]
 Type=simple
 User=pi
-ExecStart=/usr/local/bin/rtl_fm2stream -p 2346 -d 1
+ExecStart=/usr/local/bin/rtl_fm2stream -p 2346
 Restart=on-failure
 RestartSec=3
 Nice=-5

@@ -8,7 +8,7 @@ calibration, the test procedures and the open items.
 
 ```
 src/main.c          options, signal handling, start-up
-src/devices.c/h     registry of receivers (sticks or replay files), acquire/release
+src/devices.c/h     registry of receivers (sticks or replay files); sticks are enumerated at start and opened/closed per station
 src/source.h        source interface (start/stop/set_freq/set_gain/close, IQ callback)
 src/source_rtlsdr.c librtlsdr async reader, tuned +384 kHz, manual gain, gain table
 src/source_file.c   real-time paced loop replay of rtl_sdr recordings

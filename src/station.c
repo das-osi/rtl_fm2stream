@@ -347,7 +347,7 @@ int station_start(struct station *s, struct device *dev, uint32_t freq, const st
 	if (pthread_create(&s->thread, NULL, dsp_thread, s)) { s->running = 0; return -1; }
 	if (dev->src.ops->start(&dev->src, on_chunk, s)) { LOGE("station %u: source failed to start", freq); station_stop(s); return -1; }
 	s->was_running = 1;
-	LOGI("station %.1f MHz started on %s (IF %d kHz%s, %d us de-emphasis, FLAC level %d)", freq / 1e6, dev->src.name, s->chan.if_bw_khz, s->if_auto ? " auto" : "", cfg->deemphasis_us, cfg->flac_level);
+	LOGI("station %.1f MHz started on %s (IF %d kHz%s, %d us de-emphasis, FLAC level %d)", freq / 1e6, dev->name, s->chan.if_bw_khz, s->if_auto ? " auto" : "", cfg->deemphasis_us, cfg->flac_level);
 	return 0;
 }
 
@@ -416,7 +416,7 @@ void station_icy_title(struct station *s, char *out, size_t size)
 
 double station_latency_ms(struct station *s)
 {
-	double usb_ms = strncmp(s->dev->src.name, "rtlsdr", 6) == 0 ? 2 * 10.67 : 0;	/* transfers in flight */
+	double usb_ms = strncmp(s->dev->name, "rtlsdr", 6) == 0 ? 2 * 10.67 : 0;	/* transfers in flight */
 	return usb_ms + s->qcount * 10.67 + 1000.0 * s->cfg.flac_blocksize / 48000.0;
 }
 
@@ -430,7 +430,7 @@ void station_json(struct station *s, struct jbuf *j)
 	rds_get(s->rds, &info);
 	jb_obj_begin(j);
 	jb_key(j, "frequency"); jb_int(j, s->freq);
-	jb_key(j, "device"); jb_str(j, s->dev->src.name);
+	jb_key(j, "device"); jb_str(j, s->dev->name);
 	jb_key(j, "listeners"); jb_int(j, s->nclients);
 	jb_key(j, "uptime_s"); jb_num(j, up);
 	jb_key(j, "gain_db"); jb_num(j, agc_gain(&s->agc) / 10.0);
