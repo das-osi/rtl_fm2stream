@@ -22,6 +22,7 @@ struct stereo
 	float a19, a62, a21;
 	double p19_acc, n62_acc, n21_acc;
 	float n62_raw_db, n21_raw_db;	/* the two probes of the last block, for the status */
+	float n21_db;					/* 21 kHz probe on the 62 kHz scale, smoothed ~0.4 s: steady across IF changes, for the AGC */
 	int acc_n;
 	float p19_db, n62_db;
 	float n62_hist[36];				/* last 36 block readings (3 s): the floor is their minimum */

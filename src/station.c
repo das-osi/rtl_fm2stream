@@ -215,6 +215,7 @@ static void *dsp_thread(void *arg)
 			double t1 = thread_cpu_s(), w1 = now_s();
 			s->cpu_percent = 100.0 * (t1 - t0) / (w1 - w0 + 1e-9);
 			t0 = t1; w0 = w1;
+			if (s->st.warm >= 3) agc_quality(&s->agc, s->st.n21_db);
 			log_state(s, w1);
 		}
 	}

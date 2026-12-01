@@ -15,10 +15,18 @@ struct agc
 	uint32_t hist[256];
 	int chunks;
 	int max_gain;			/* tenths of dB */
+	/* quality feedback: a step up that makes the demodulated noise worse (front-end overload by other
+	 * strong signals, which the ADC histogram cannot see) is taken back */
+	float noise_db;			/* latest reading */
+	float noise_ref;		/* reading when the last step up was made */
+	int check_in;			/* seconds until that step is judged, 0 = none pending */
+	int up_blocked;			/* seconds during which no further step up is tried */
 };
 
 void agc_init(struct agc *a, struct source *src, int enabled, int start_tenth_db, int max_tenth_db);
 void agc_retuned(struct agc *a);
 void agc_process(struct agc *a, const uint8_t *iq, size_t len);
 int agc_gain(const struct agc *a);		/* tenths of dB */
+/* once a second: the demodulated noise estimate (dB, as the blend sees it) */
+void agc_quality(struct agc *a, float noise_db);
 #endif

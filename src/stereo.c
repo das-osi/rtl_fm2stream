@@ -75,6 +75,7 @@ static void blend_update(struct stereo *s)
 	s->n62_raw_db = n62;
 	s->n21_raw_db = n21;
 	n21 += 14.5f;
+	s->n21_db = s->warm < 3 ? n21 : s->n21_db + 0.2f * (n21 - s->n21_db);
 	if (n21 < n62 || !s->use_62k) n62 = n21;		/* with a narrow IF the 62 kHz band is filtered and reads too low */
 	if (s->warm < 3) { int k; for (k = 0; k < 36; k++) s->n62_hist[k] = n62; }
 	s->n62_hist[s->n62_pos] = n62;

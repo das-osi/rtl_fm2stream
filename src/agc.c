@@ -73,9 +73,11 @@ void agc_process(struct agc *a, const uint8_t *iq, size_t len)
 	else if (peak < PEAK_UP)
 	{
 		a->quiet += JUDGE_CHUNKS;
-		if (a->quiet >= UP_CHUNKS)
+		if (a->quiet >= UP_CHUNKS && !a->up_blocked)
 		{
 			snprintf(why, sizeof(why), "peak %d/128", peak);
+			a->noise_ref = a->noise_db;
+			a->check_in = 4;
 			apply(a, a->index + 1, why);
 			a->quiet = 0;
 		}
@@ -84,3 +86,16 @@ void agc_process(struct agc *a, const uint8_t *iq, size_t len)
 }
 
 int agc_gain(const struct agc *a) { return a->src->gain_count ? a->src->gains[a->index] : 0; }
+
+void agc_quality(struct agc *a, float noise_db)
+{
+	a->noise_db = noise_db;
+	if (a->up_blocked > 0) a->up_blocked--;
+	if (a->check_in > 0 && --a->check_in == 0 && noise_db > a->noise_ref + 2.0f)
+	{
+		char why[64];
+		snprintf(why, sizeof(why), "noise %.1f -> %.1f dB after the step up, overload", a->noise_ref, noise_db);
+		apply(a, a->index - 1, why);
+		a->up_blocked = 60;
+	}
+}

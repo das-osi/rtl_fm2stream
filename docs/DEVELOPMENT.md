@@ -102,6 +102,12 @@ contrib/            systemd unit
 - AGC: per 8 chunks, fraction of ADC samples at the rails > 0.05 % -> step
   the tuner gain down 1..3 steps; peak < 64/128 for 2 s -> step up; hold
   1.5 s after a change for the USB pipeline; start 28 dB, cap 40.2 dB.
+  Quality feedback: four seconds after a step up the smoothed 21 kHz noise
+  probe is compared with its value before the step; 2 dB worse means the
+  front end is being overloaded by other strong signals the histogram
+  cannot see (seen live: a weak station went from pilot +17 to +8 dB as
+  the AGC climbed from 28 to 33 dB), the step is taken back and no step up
+  is tried for a minute.
 - RDS: 57 kHz carrier from the pilot phasor cubed, 3-pole low-pass 3 kHz,
   decimated to 24 kHz, biphase matched filter, early/late timing, block sync
   with the five offset words, groups 0A/0B (PS, TP/TA, PTY) and 2A/2B (RT).
