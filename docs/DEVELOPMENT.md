@@ -41,6 +41,9 @@ contrib/            systemd unit
   (512 kB); a client that does not drain it is dropped. New listeners get the
   FLAC header (STREAMINFO, total samples 0) and then join at the next frame
   boundary.
+- A station whose receiver delivers no samples for 2 s (stick unplugged,
+  USB error) has its listeners closed, so the players reconnect, and is
+  destroyed, which closes the stick; the next request opens it afresh.
 - Stations stop `idle_timeout_s` after the last listener leaves (checked in
   the HTTP thread's timer), or at once when a request for another station
   finds no free receiver (`station_create` takes over the station that has

@@ -104,6 +104,7 @@ static void on_chunk(const uint8_t *iq, size_t len, void *ctx)
 {
 	struct station *s = ctx;
 	if (len > SOURCE_CHUNK_BYTES) len = SOURCE_CHUNK_BYTES;
+	s->last_chunk_at = now_s();
 	pthread_mutex_lock(&s->qm);
 	if (s->qcount == CHUNK_QUEUE)
 	{
@@ -342,7 +343,7 @@ int station_start(struct station *s, struct device *dev, uint32_t freq, const st
 	agc_init(&s->agc, &dev->src, cfg->agc, cfg->gain_tenth_db, cfg->max_gain_tenth_db);
 	dev->src.ops->set_freq(&dev->src, freq);
 	s->running = 1;
-	s->started_at = now_s();
+	s->started_at = s->last_chunk_at = now_s();
 	s->idle_since = s->started_at;
 	if (pthread_create(&s->thread, NULL, dsp_thread, s)) { s->running = 0; return -1; }
 	if (dev->src.ops->start(&dev->src, on_chunk, s)) { LOGE("station %u: source failed to start", freq); station_stop(s); return -1; }

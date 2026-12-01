@@ -137,6 +137,8 @@ static struct station *station_create(uint32_t freq, const struct station_config
 	return &H.stations[i];
 }
 
+#define RECEIVER_TIMEOUT_S	2.0
+
 static void reap_idle_stations(void)
 {
 	int i;
@@ -148,6 +150,15 @@ static void reap_idle_stations(void)
 		if (s->nclients == 0 && now - s->idle_since > H.cfg.idle_timeout_s)
 		{
 			LOGI("station %.1f MHz idle for %.0f s, releasing %s", s->freq / 1e6, H.cfg.idle_timeout_s, s->dev->name);
+			station_destroy(s);
+		}
+		else if (now - s->last_chunk_at > RECEIVER_TIMEOUT_S)
+		{
+			/* the stick stopped delivering (unplugged, USB error): drop the listeners so their players
+			 * reconnect, and close the receiver so the next request opens it afresh */
+			struct client *c, *next;
+			LOGE("station %.1f MHz: no samples from %s for %.0f s, receiver failed", s->freq / 1e6, s->dev->name, RECEIVER_TIMEOUT_S);
+			for (c = H.clients; c; c = next) { next = c->gnext; if (c->station == s) client_close(c, "receiver failed"); }
 			station_destroy(s);
 		}
 	}
