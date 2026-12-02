@@ -191,6 +191,20 @@ async function refresh() {
     $('stations').innerHTML = h + '</table>';
   } catch (e) { $('stations').innerHTML = '<span class="err">status unavailable: ' + esc(e.message) + '</span>'; }
 }
+/* playlists of the scan result: #EXTM3U, then per station #EXTINF:0,<name> and its stream URL
+   (this server's address as the page was opened, e.g. http://sdr:2346) */
+let scanStations = [];
+function plName(s) { const ps = (s.ps || '').trim(); return ps || 'FM ' + f1(s.mhz) + ' MHz'; }
+function m3u8(list) { return '#EXTM3U\n' + list.map(s => '#EXTINF:0,' + plName(s) + '\n' + url(s.mhz) + '\n').join(''); }
+function fileName(t) { return t.replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '') || 'station'; }
+function download(name, text) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'audio/x-mpegurl;charset=utf-8' }));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function plAll() { download('fm_stations.m3u8', m3u8(scanStations)); }
+function plOne(i) { const s = scanStations[i]; download(fileName(f1(s.mhz) + '_' + plName(s)) + '.m3u8', m3u8([s])); }
 async function scan() {
   const b = $('scanbtn'), withRds = $('scanrds').checked;
   b.disabled = true; $('scanmsg').textContent = withRds ? 'scanning and identifying, a minute or two…' : 'scanning, a few seconds…';
@@ -203,9 +217,11 @@ async function scan() {
     for (const s of d.stations) {
       h += '<tr><td class="mono"><b>' + f1(s.mhz) + '</b></td><td class="num">' + f1(s.level_db) + ' dB</td><td class="num">' + f1(s.above_floor_db) + ' dB</td>';
       if (withRds) h += '<td>' + rds(s) + '</td><td class="num">' + (s.pilot_db > 0 ? '+' : '') + f1(s.pilot_db) + '</td><td class="num">' + f1(s.noise_db) + '</td><td>' + (s.stereo ? 'yes' : '<span class="dim">no</span>') + '</td><td>' + s.if_bandwidth_khz + (s.neighbour_db > -10 ? '<span class="dim"> nb ' + (s.neighbour_khz > 0 ? '+' : '') + s.neighbour_khz + ' kHz ' + Math.round(s.neighbour_db) + ' dB</span>' : '') + '</td>';
-      h += '<td><button onclick="play(' + s.mhz + ')">play</button></td></tr>';
+      h += '<td><button onclick="play(' + s.mhz + ')">play</button> <button onclick="plOne(' + d.stations.indexOf(s) + ')" title="playlist with this station">m3u8</button></td></tr>';
     }
-    $('scanres').innerHTML = h + '</table>';
+    scanStations = d.stations;
+    $('scanres').innerHTML = (d.stations.length ? '<div class="row" style="margin:8px 0"><button onclick="plAll()">Download playlist (.m3u8, ' + d.stations.length + ' stations)</button>'
+      + (withRds ? '' : '<span class="dim">names come with "identify stations"; without, they are "FM … MHz"</span>') + '</div>' : '') + h + '</table>';
   } catch (e) { $('scanmsg').textContent = 'scan failed: ' + e.message; }
   finally { b.disabled = false; }
 }

@@ -121,6 +121,11 @@ itself after N minutes:
 
     curl -OJ 'http://host:2346/stream/100.4.flac?rec=night&minutes=60'
 
+After a scan the page offers the result as playlists: all stations in one
+`.m3u8`, or one per station, each entry `#EXTINF:0,<RDS name>` (or `FM <MHz> MHz`
+when the scan did not identify the stations) and the stream URL on the address
+the page was opened with.
+
 `GET /api/scan` scans the band on a free receiver: 1.5 MHz captures every
 1.1 MHz, the power of each 100 kHz channel and the channels that stand out
 as stations, about 3 s for 87.5-108 MHz. `?rds=1` then tunes each found
