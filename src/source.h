@@ -37,6 +37,9 @@ struct source
 
 /* backends */
 int source_file_open(struct source *s, const char *path);
+/* a band of recordings for AF tests: files at their frequencies, receivers that tune between them in step */
+int source_file_band_add(const char *path, uint32_t freq_hz);
+int source_file_band_open(struct source *s, int index);
 #ifdef WITH_RTLSDR
 int source_rtlsdr_open(struct source *s, int index);
 int source_rtlsdr_count(void);

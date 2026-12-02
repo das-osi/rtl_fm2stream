@@ -11,8 +11,10 @@ src/main.c          options, signal handling, start-up
 src/devices.c/h     registry of receivers (sticks or replay files); sticks are enumerated at start and opened/closed per station
 src/source.h        source interface (start/stop/set_freq/set_gain/close, IQ callback)
 src/source_rtlsdr.c librtlsdr async reader, tune offset and tuner filter per station, manual gain, gain table
-src/source_file.c   real-time paced loop replay of rtl_sdr recordings
-src/station.c/h     one station = one receiver + DSP thread + FLAC encoder + clients
+src/source_file.c   real-time paced loop replay of rtl_sdr recordings; PATH@MHZ: a band of them that receivers tune between
+src/station.c/h     one station = up to two receiver chains (struct rx) + DSP thread + output (cross-fade, mute) + FLAC encoder + clients
+src/af.c/h          AF following: the check on a spare stick, the single-stick search, the audio alignment
+src/fft.c/h         radix-2 complex FFT (the alignment's cross-correlation)
 src/channel.c/h     u8 IQ 1.536 MS/s -> complex 384 kHz, IF filter (two FIR stages)
 src/demod.c/h       discriminator + inverse-sinc + decimation -> MPX 192 kHz
 src/stereo.c/h      pilot/noise resonators, blend, 16 kHz FIR, decimation, de-emphasis
@@ -23,18 +25,23 @@ src/broadcast.c/h   refcounted buffers, per-client queues, ICY metadata insertio
 src/http.c/h        epoll HTTP server thread, routes, station lookup/creation, idle reaping
 src/json.c/h        tiny JSON writer
 src/fir.c/h         windowed-sinc FIR design (Hamming / Blackman)
-tools/              synthetic signal generator, measurement script, stereo test
+tools/              synthetic signal generators (stereo test, AF band), measurement scripts, stereo test
 contrib/            systemd unit
 ```
 
 ## Threads and data flow
 
-- librtlsdr's async thread (one per stick) calls `on_chunk()` in station.c
-  with 32768-byte chunks (10.67 ms). The chunk goes into a 16-deep queue;
-  when the DSP falls behind, the oldest chunk is dropped (`chunk_drops` in
-  the status) so latency can never grow.
-- The DSP thread (one per station) runs AGC -> channel -> demod -> RDS ->
-  stereo -> FLAC. The FLAC write callback hands each frame to
+- librtlsdr's async thread (one per stick) calls `station_on_chunk()` with
+  32768-byte chunks (10.67 ms) and the `struct device` as context; the
+  device's `rx` (set under the station's `qm`) says which receiver chain
+  gets it, so a stick can change hands (AF probe, swap of roles, release)
+  without restarting its stream. The chunk goes into that chain's 16-deep
+  queue; when the DSP falls behind, the oldest chunk is dropped
+  (`chunk_drops` in the status) so latency can never grow.
+- The DSP thread (one per station) runs, per chunk of either chain, AGC ->
+  channel -> demod -> RDS -> stereo into the chain's 4 s audio ring, then
+  the output pump moves frames of the active chain's ring (or the
+  cross-fade of two, or silence while muted) into the FLAC encoder. The FLAC write callback hands each frame to
   `station_broadcast()`, which enqueues a refcounted buffer to every client
   and wakes the HTTP thread through an eventfd.
 - The HTTP thread owns all sockets. Clients have a bounded send queue
@@ -44,6 +51,15 @@ contrib/            systemd unit
 - A station whose receiver delivers no samples for 2 s (stick unplugged,
   USB error) has its listeners closed, so the players reconnect, and is
   destroyed, which closes the stick; the next request opens it afresh.
+- Sticks are opened and closed by the HTTP thread only (as before): for an
+  AF check the DSP thread sets `af.want_probe`, the HTTP thread (`af_broker`
+  in its loop) tries `device_try_acquire()`, attaches the stick as
+  `rx[!act]` and answers with `af.probe_result`; the DSP thread hands back
+  sticks it is done with through `station.release[]`, which the HTTP thread
+  stops and closes. When a station or a scan needs a stick and none is free,
+  `af_reclaim()` sets `af.give_up` on a station that holds a probe and waits
+  (up to 0.3 s) for it to be released; a probe in the middle of a cross-fade
+  is not taken.
 - Stations stop `idle_timeout_s` after the last listener leaves (checked in
   the HTTP thread's timer), or at once when a request for another station
   finds no free receiver (`station_create` takes over the station that has
@@ -129,6 +145,64 @@ contrib/            systemd unit
   RadioText is published only when complete and kept until the next one.
 - ICY: `icy-metaint: 16384`; every body byte including the FLAC header counts.
   Title `"PS - RT"`, re-sent only on change and at least 2 s apart.
+
+## AF following
+
+See af.h for the overview and the README for the behaviour. Details:
+
+- Measure: the stereo decoder's per-block noise reading (`block_db`, the
+  lower of the 62 and 21 kHz probes, before the 3 s floor) is collected per
+  chain from the third block after tuning; the median of up to 24 blocks is
+  the frequency's figure. A spare stick measures 2 s (2.5 s at most while
+  the PI has not come in), tuned 384 kHz off: its DC estimate (10 s time
+  constant, centre tuning only) has not settled, and the converter's offset
+  would sit on the carrier. Same stick, same gain (the station's, stepped
+  down 3 at a time when the ADC clips after 0.25 s) for the current
+  frequency and the AFs. The single stick measures 0.75..1.2 s, centre
+  tuned like the station.
+- Retune: `rx_tune()` sets the frequency, replaces the queued chunks and the
+  next 6 (64 ms, PLL settling plus transfers in flight; the scan uses 4)
+  with silence frames, so the chain's audio clock keeps running, and resets
+  the pipeline (keeping the DC estimate) at the first real chunk.
+- Decide: an AF with the PI followed and 3 dB (`AF_BETTER_DB`) lower noise
+  than the current frequency, in the check and again in a second round of
+  both. The AF list counts an AF only after it was received twice (`af_seen`
+  in rds.c): a weak station's RDS invented 99.4 MHz once in testing.
+- Align (`af_align`): mono 48 kHz averaged to 8 kHz; 1 s of the active
+  chain ending 0.75 s ago is correlated (FFT, 32768 points) against the last
+  2.5 s of the new one, normalised per lag; the peak must reach 0.5. Then
+  +-9 frames at 48 kHz on 0.25 s. The result is k: frame i of the old ring
+  is frame i + k of the new one, independent of when the chunks came in.
+  Needs 2.5 s of audio from the new frequency; tried every 0.5 s for 12 s.
+- Cross-fade: raised cosine over 4096 frames from the current output
+  position; the pump waits while the new ring has not reached i + k yet,
+  then continues from i + k + 4096 on the new chain: the backlog (new audio
+  early) goes out at once. Then `act` flips, the old stick is released, and
+  `freq` is the new frequency (`home_freq` stays, `station_find()` matches
+  both).
+- Texts: the ICY title and the status show the programme's PS/RT, kept per
+  station (`text_ps/rt`, updated once a second from the active chain, reset
+  when the PI changes), so a switch does not blank them.
+- Logged `lead` ms is approximate (+- one chunk: the two chains' chunks are
+  processed in arrival order); k itself is exact.
+
+Synthetic results (x86, band of `tools/synth_af.py` files, two virtual
+receivers): home noise -36 dB, AF -51 dB with the audio 40 ms late, a decoy
+with another PI at -61 dB: decoy skipped, AF confirmed and switched 23 s
+after the start, the capture has a single programme offset over 42 s (no
+frame skipped or repeated), the 10 ms correlation with the programme never
+falls below 0.99 around the switch and the residual has no step (no click).
+AF 60 ms early: the same, backlog sent at once. One receiver, home at -32 dB
+(`--af-poor -36` to trigger it with RDS still decodable): 1.75 s of silence
+for two AFs, then on the AF (its 40 ms of delay skipped, as expected without
+a second stick). A station or band scan takes the probe's stick
+within 5 ms; a station stopped while its probe is aligning shuts down cleanly
+(ASan/UBSan clean). The receive path is unchanged: `stereo_test.sh` gives
+exactly the figures below.
+
+On the synthetic signal RDS fails at about -33 dB (44 % bad blocks at
+-34.8), which is why `--af-poor` defaults there: beyond it the PI and the
+AF list are only known from before.
 
 ## Measurements (x86, replay sources)
 
@@ -221,3 +295,19 @@ captured streams pass `flac -t`. No chunk drops in 15 minutes.
    a seekable sink, i.e. storage on the server.
 6. The HTTP server speaks HTTP/1.0 with `Connection: close`; enough for all
    tested players. No TLS, no auth - keep it on the LAN.
+7. AF following has only run on synthetic recordings. On the Pi with two
+   sticks, to check: the retune settling (6 chunks; is the first real chunk
+   clean? `-v` logs every measurement, a first reading that is much worse
+   than the next ones would say no), the measured figures of the current
+   frequency on both sticks (should agree within ~1 dB if the sticks are
+   alike), the alignment against real transmitters (log: offset and
+   correlation; real networks differ by up to a few hundred ms), the switch
+   itself by ear and with af_check-like analysis of a recording, CPU with two
+   chains (~65 % of a core expected), and that a DAB program can open the
+   spare stick between checks.
+8. AF thresholds (3 dB, -33 dB poor, 2 s windows) are first guesses on
+   synthetic signals. Regional variants (PI differing in the second nibble,
+   "REG off" on car radios) are not followed. Method-B AF lists are read as
+   one list (the PI check sorts out the rest). The DC estimate of a probe
+   that takes over starts from zero, as at any station start; it could be
+   learnt while the probe measures offset-tuned.

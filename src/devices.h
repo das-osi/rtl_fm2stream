@@ -13,9 +13,12 @@
 
 #define MAX_DEVICES 8
 
+struct rx;
+
 struct device
 {
 	struct source src;			/* valid while open (src.ops != NULL) */
+	struct rx *rx;				/* the receiver chain its samples go to (set under that station's lock), NULL = none */
 	int present;				/* enumerated at the last look */
 	int in_use;					/* held by a station */
 	int is_file;
@@ -24,9 +27,14 @@ struct device
 	char name[96];				/* "rtlsdr:0:12345678", also while closed */
 };
 
-/* files replace sticks when given; stick_list = NULL for all sticks, or a comma separated list of indices/serials */
+/*
+ * Files replace sticks when given; stick_list = NULL for all sticks, or a comma separated list of
+ * indices/serials. Files given as PATH@MHZ form a band instead: max_sticks receivers (default: one
+ * per file) that can each tune to any of them.
+ */
 int devices_init(const char **file_sources, int n_files, int max_sticks, const char *stick_list);
 struct device *device_acquire(void);		/* opens a free stick; NULL when none is free */
+struct device *device_try_acquire(void);	/* the same, logging only at debug level (AF checks look every few seconds) */
 void device_release(struct device *d);		/* closes it */
 int devices_count(void);
 struct device *devices_get(int i);

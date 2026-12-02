@@ -23,7 +23,7 @@ static void apply(struct agc *a, int index, const char *why)
 	a->quiet = 0;
 }
 
-void agc_init(struct agc *a, struct source *src, int enabled, int start_tenth_db, int max_tenth_db)
+void agc_init(struct agc *a, struct source *src, int enabled, int start_tenth_db, int max_tenth_db, int quiet)
 {
 	int i, best = 0;
 	memset(a, 0, sizeof(*a));
@@ -35,8 +35,11 @@ void agc_init(struct agc *a, struct source *src, int enabled, int start_tenth_db
 	a->index = best;
 	src->ops->set_gain(src, src->gains[best]);
 	a->enabled = enabled && src->gain_count >= 2;
-	LOGI("%s: gain %.1f dB%s", src->name, src->gains[best] / 10.0, a->enabled ? ", software AGC" : "");
+	if (quiet) LOGD("%s: gain %.1f dB%s", src->name, src->gains[best] / 10.0, a->enabled ? ", software AGC" : "");
+	else LOGI("%s: gain %.1f dB%s", src->name, src->gains[best] / 10.0, a->enabled ? ", software AGC" : "");
 }
+
+void agc_step(struct agc *a, int steps, const char *why) { if (a->src->gain_count) apply(a, a->index + steps, why); }
 
 void agc_retuned(struct agc *a) { a->hold = HOLD_CHUNKS / 2; a->quiet = 0; }
 

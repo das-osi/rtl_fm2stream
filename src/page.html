@@ -86,7 +86,7 @@ function play(m) {
    listed from the status, so they can be stopped after a reload or from another device. */
 function recName(m) {
   const d = new Date(), p = n => String(n).padStart(2, '0');
-  const st = (lastStatus && lastStatus.stations || []).find(s => Math.abs(s.frequency / 1e6 - m) < 0.01);
+  const st = (lastStatus && lastStatus.stations || []).find(s => Math.abs(s.frequency / 1e6 - m) < 0.01 || Math.abs((s.home_frequency || 0) / 1e6 - m) < 0.01);
   const ps = st && st.rds && st.rds.ps ? '_' + st.rds.ps.trim().replace(/[^\w.-]+/g, '_') : '';
   return f1(m) + 'MHz' + ps + '_' + d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + '_' + p(d.getHours()) + '-' + p(d.getMinutes()) + '.flac';
 }
@@ -114,7 +114,7 @@ function recRows(d) {
   const p = n => String(n).padStart(2, '0'), rows = [];
   for (const s of d.stations) for (const c of s.clients) if (c.rec) {
     const t = Math.floor(c.connected_s);
-    rows.push('<div class="row" style="margin-top:8px"><span class="rec">● REC</span> <b>' + f1(s.frequency / 1e6) + ' MHz</b> <span class="mono">'
+    rows.push('<div class="row" style="margin-top:8px"><span class="rec">● REC</span> <b>' + f1((s.home_frequency || s.frequency) / 1e6) + ' MHz</b> <span class="mono">'
       + p(Math.floor(t / 60)) + ':' + p(t % 60) + '  ' + (c.sent_bytes / 1048576).toFixed(1) + ' MB</span>'
       + (c.ends_in_s !== undefined ? ' <span class="dim">stops in ' + Math.max(1, Math.ceil(c.ends_in_s / 60)) + ' min</span>' : '')
       + ' <button onclick="stopRec(\'' + esc(c.rec) + '\')">Stop &amp; save</button>'
@@ -145,6 +145,26 @@ function rds(r) {
   if (x.length) h += '<div class="dim">' + x.join(' · ') + '</div>';
   return h;
 }
+/* AF following: what the station is doing about its alternative frequencies */
+function afInfo(s) {
+  const a = s.af;
+  if (!a || !a.enabled) return '';
+  const x = [];
+  let st = 'AF ' + esc(a.state);
+  if (a.checking_mhz) st += ' ' + f1(a.checking_mhz);
+  if (a.probe) st += ' on ' + esc(a.probe);
+  if (a.state === 'waiting' && a.next_check_s !== undefined) st = 'AF: next check in ' + Math.ceil(a.next_check_s) + ' s';
+  x.push(st);
+  const fs = (a.frequencies || []).filter(f => f.noise_db !== undefined || f.current);
+  if (fs.length > 1) x.push(fs.map(f => '<span class="tag mono"' + (f.pi && a.pi && f.pi !== a.pi ? ' title="other PI ' + esc(f.pi) + '" style="text-decoration:line-through"' : '') + '>'
+    + (f.current ? '<b>' + f1(f.mhz) + '</b>' : f1(f.mhz)) + (f.noise_db !== undefined ? ' ' + Math.round(f.noise_db) + ' dB' : '') + '</span>').join(''));
+  if (a.last_switch) {
+    const l = a.last_switch, ago = l.ago_s < 120 ? Math.round(l.ago_s) + ' s' : Math.round(l.ago_s / 60) + ' min';
+    x.push('moved ' + f1(l.from_mhz) + ' → ' + f1(l.to_mhz) + ' ' + ago + ' ago (' + Math.round(l.from_noise_db) + ' → ' + Math.round(l.to_noise_db) + ' dB, '
+      + (l.how === 'cross-fade' ? 'cross-fade, ' + Math.abs(Math.round(l.offset_ms)) + ' ms ' + (l.offset_ms >= 0 ? 'ahead' : 'behind') : 'retuned, audio paused') + ')');
+  }
+  return '<div class="dim">' + x.join(' · ') + '</div>';
+}
 async function refresh() {
   try {
     const d = await (await fetch('/api/status', {cache: 'no-store'})).json();
@@ -155,17 +175,18 @@ async function refresh() {
     let h = '<table><tr><th>MHz</th><th>listeners</th><th>gain</th><th>IF</th><th>stereo</th><th class="num">pilot</th><th class="num">noise</th><th>RDS</th><th class="num">dsp</th><th class="num">kbit/s</th><th></th></tr>';
     for (const s of d.stations) {
       const nb = s.if_auto && s.neighbour_db > -10 ? '<div class="dim">neighbour ' + (s.neighbour_khz > 0 ? '+' : '') + s.neighbour_khz + ' kHz ' + (s.neighbour_db > 0 ? '+' : '') + Math.round(s.neighbour_db) + ' dB</div>' : '';
-      h += '<tr><td class="mono"><b>' + f1(s.frequency / 1e6) + '</b><div class="dim">' + esc(s.device) + '</div></td>'
+      const home = s.home_frequency || s.frequency;
+      h += '<tr><td class="mono"><b>' + f1(s.frequency / 1e6) + '</b>' + (home !== s.frequency ? '<div class="dim">from ' + f1(home / 1e6) + '</div>' : '') + '<div class="dim">' + esc(s.device) + '</div></td>'
         + '<td>' + s.listeners + (s.clients.length ? '<div class="dim mono">' + s.clients.map(c => esc(c.peer) + (c.icy ? ' icy' : '') + (c.rec ? ' rec' : '')).join('<br>') + '</div>' : '') + '</td>'
         + '<td>' + f1(s.gain_db) + ' dB' + (s.agc ? '<div class="dim">AGC</div>' : '') + '</td>'
         + '<td>' + s.if_bandwidth_khz + ' kHz' + (s.if_auto ? ' <span class="dim">auto</span>' : '') + nb + '</td>'
         + '<td>' + stereoCell(s) + (s.multipath_percent >= 8 ? '<div class="dim">multipath ' + Math.round(s.multipath_percent) + '%</div>' : '') + '</td>'
         + '<td class="num">' + (s.pilot_db > 0 ? '+' : '') + f1(s.pilot_db) + ' dB</td>'
         + '<td class="num">' + f1(s.noise_db) + ' dB<div class="dim">' + Math.round(s.if_level_db) + ' dBFS</div></td>'
-        + '<td>' + rds(s.rds) + '</td>'
+        + '<td>' + rds(s.rds) + afInfo(s) + '</td>'
         + '<td class="num">' + Math.round(s.dsp_cpu_percent) + '%' + (s.chunk_drops ? '<div class="err">' + s.chunk_drops + ' drops</div>' : '') + '</td>'
         + '<td class="num">' + Math.round(s.flac_kbps) + '</td>'
-        + '<td><button onclick="play(' + (s.frequency / 1e6) + ')">play</button> <button onclick="record(' + (s.frequency / 1e6) + ')">rec</button></td></tr>';
+        + '<td><button onclick="play(' + (home / 1e6) + ')">play</button> <button onclick="record(' + (home / 1e6) + ')">rec</button></td></tr>';
     }
     $('stations').innerHTML = h + '</table>';
   } catch (e) { $('stations').innerHTML = '<span class="err">status unavailable: ' + esc(e.message) + '</span>'; }

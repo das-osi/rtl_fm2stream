@@ -124,6 +124,7 @@ struct rds_state
 	char ptyn_raw[RDS_PS_LEN];
 	int ptyn_mask, ptyn_flag;
 	int af_expect;					/* AFs announced by the last method-A header, 0 = none */
+	int af_lfmf;					/* the next AF code is an LF/MF frequency (after code 250) */
 	/* exposed */
 	volatile int reset_req;
 	pthread_mutex_t m;
@@ -236,15 +237,18 @@ static void publish_text(struct rds_state *s, int with_rt)
 	pthread_mutex_unlock(&s->m);
 }
 
-/* alternative frequency codes (method A): 1..204 = 87.6 + (code-1)*0.1 MHz, 224..249 = "n AFs follow" */
+/* alternative frequency codes (method A): 1..204 = 87.6 + (code-1)*0.1 MHz, 224..249 = "n AFs follow",
+ * 250 = the next code is an LF/MF frequency (not kept: an FM receiver cannot use it) */
 static void add_af(struct rds_state *s, int code)
 {
 	int khz, i;
+	if (s->af_lfmf) { s->af_lfmf = 0; return; }
+	if (code == 250) { s->af_lfmf = 1; return; }
 	if (code >= 224 && code <= 249) { s->af_expect = code - 224; s->info.af_total = s->af_expect; return; }
 	if (code < 1 || code > 204) return;
 	khz = 87600 + (code - 1) * 100;
-	for (i = 0; i < s->info.af_count; i++) if (s->info.af_khz[i] == khz) return;
-	if (s->info.af_count < RDS_MAX_AF) s->info.af_khz[s->info.af_count++] = khz;
+	for (i = 0; i < s->info.af_count; i++) if (s->info.af_khz[i] == khz) { if (s->info.af_seen[i] < 1000) s->info.af_seen[i]++; return; }
+	if (s->info.af_count < RDS_MAX_AF) { s->info.af_seen[s->info.af_count] = 1; s->info.af_khz[s->info.af_count++] = khz; }
 }
 
 /* modified Julian day -> calendar date (RDS clock time, group 4A) */
@@ -279,7 +283,7 @@ static void handle_group(struct rds_state *s)
 		pthread_mutex_lock(&s->m);
 		s->info.ta = (b >> 4) & 1;
 		s->info.ms = (b >> 3) & 1;
-		if (version == 0) { add_af(s, c >> 8); add_af(s, c & 0xFF); }
+		if (version == 0) { s->af_lfmf = 0; add_af(s, c >> 8); add_af(s, c & 0xFF); }
 		pthread_mutex_unlock(&s->m);
 		/* stations with a dynamic PS change the text every few seconds; taking the segments as they
 		 * come would mix two texts, so a name is accepted only from segments 0,1,2,3 received in order */
@@ -658,6 +662,7 @@ static void rds_reset_internal(struct rds_state *s)
 	s->ptyn_mask = 0;
 	s->ptyn_flag = -1;
 	s->af_expect = 0;
+	s->af_lfmf = 0;
 	s->reset_req = 0;
 }
 

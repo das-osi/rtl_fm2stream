@@ -44,10 +44,16 @@ static void usage(const char *prog)
 		"      --tuner-bw KHZ    experimental: analog IF filter of the tuner (R820T: 350, 450, 550, 700, ...)\n"
 		"      --deemphasis US   de-emphasis time constant: 50 (Europe, default) or 75 (Americas, Korea)\n"
 		"      --idle S          release a receiver after S seconds without listeners (default 5)\n"
+		"      --no-af           do not follow the RDS alternative frequencies\n"
+		"      --af-interval S   check the AFs on a spare stick every S seconds (default 30)\n"
+		"      --af-poor DB      noise reading above which reception counts as poor (default -33):\n"
+		"                        after 10 s of it the AFs are checked at once, and with no spare\n"
+		"                        stick the only one searches them (the audio pauses meanwhile)\n"
 		"  -d, --device LIST     RTL-SDR sticks to use, by index or serial, comma separated (default: all)\n"
 		"      --max-sticks N    use at most N RTL-SDR sticks\n"
 		"      --file PATH       replay an rtl_sdr recording (1.536 MS/s u8 IQ) instead of a stick;\n"
-		"                        may be given several times, one virtual receiver each\n"
+		"                        may be given several times, one virtual receiver each;\n"
+		"                        PATH@MHZ: the recordings form a band that --max-sticks receivers tune in\n"
 		"      --dump-mpx FILE   debug: write the demodulated MPX (float32, 192 kHz) to FILE\n"
 		"  -v, --verbose         debug logging\n"
 		"streams:  http://host:port/stream/<MHz>.flac   status: http://host:port/api/status\n",
@@ -59,9 +65,9 @@ int main(int argc, char **argv)
 	static const struct option opts[] = {
 		{ "port", 1, 0, 'p' }, { "bind", 1, 0, 'b' }, { "gain", 1, 0, 'g' }, { "max-gain", 1, 0, 'G' },
 		{ "if-bw", 1, 0, 'I' }, { "flac-level", 1, 0, 'L' }, { "flac-block", 1, 0, 'B' }, { "no-blend", 0, 0, 'N' }, { "mono", 0, 0, 'm' }, { "flat-blend", 0, 0, 1001 }, { "tuner-bw", 1, 0, 1002 }, { "offset-tune", 0, 0, 1003 }, { "deemphasis", 1, 0, 'E' },
-		{ "idle", 1, 0, 'T' }, { "max-sticks", 1, 0, 'M' }, { "device", 1, 0, 'd' }, { "file", 1, 0, 'F' }, { "dump-mpx", 1, 0, 'D' }, { "verbose", 0, 0, 'v' },
+		{ "idle", 1, 0, 'T' }, { "max-sticks", 1, 0, 'M' }, { "device", 1, 0, 'd' }, { "file", 1, 0, 'F' }, { "dump-mpx", 1, 0, 'D' }, { "verbose", 0, 0, 'v' }, { "no-af", 0, 0, 1004 }, { "af-interval", 1, 0, 1005 }, { "af-poor", 1, 0, 1006 },
 		{ "help", 0, 0, 'h' }, { 0, 0, 0, 0 } };
-	struct station_config cfg = { 1, 280, 402, 0, 2, 2048, 1, 0, 0, 0, 0, 5.0, 50, NULL };
+	struct station_config cfg = { 1, 280, 402, 0, 2, 2048, 1, 0, 0, 0, 0, 5.0, 50, NULL, 1, 30.0, -33.0f };
 	const char *bind_addr = "0.0.0.0";
 	const char *files[MAX_DEVICES];
 	int n_files = 0, port = 2346, max_sticks = 0, c;
@@ -85,6 +91,9 @@ int main(int argc, char **argv)
 		case 1001: cfg.flat_blend = 1; break;
 		case 1002: cfg.tuner_bw_khz = atoi(optarg); break;
 		case 1003: cfg.offset_tune = 1; break;
+		case 1004: cfg.af = 0; break;
+		case 1005: cfg.af_interval_s = atof(optarg); break;
+		case 1006: cfg.af_poor_db = (float) atof(optarg); break;
 		case 'E': cfg.deemphasis_us = atoi(optarg); break;
 		case 'T': cfg.idle_timeout_s = atof(optarg); break;
 		case 'D': cfg.dump_mpx = optarg; break;
@@ -96,6 +105,7 @@ int main(int argc, char **argv)
 		}
 	}
 	if (cfg.deemphasis_us != 50 && cfg.deemphasis_us != 75) { LOGE("--deemphasis must be 50 or 75"); return 1; }
+	if (cfg.af_interval_s < 5) { LOGE("--af-interval must be at least 5 s"); return 1; }
 	if (cfg.if_bw_khz != 0 && !channel_valid_if_bandwidth(cfg.if_bw_khz))
 	{
 		LOGE("--if-bw must be auto, 40, 60, 80, 110, 150, 200 or 250");

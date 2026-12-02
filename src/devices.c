@@ -59,10 +59,34 @@ static void enumerate_sticks(void)
 
 int devices_init(const char **file_sources, int n_files, int max_sticks_arg, const char *stick_list)
 {
-	int i;
+	int i, band = 0;
 	ndevs = 0;
 	max_sticks = max_sticks_arg;
 	selection = stick_list;
+	for (i = 0; i < n_files; i++) if (strchr(file_sources[i], '@')) band++;
+	if (band)
+	{
+		/* a band of recordings, each at its frequency: receivers that tune between them (AF tests) */
+		int n = max_sticks > 0 ? max_sticks : n_files;
+		for (i = 0; i < n_files; i++)
+		{
+			char path[512], *at;
+			snprintf(path, sizeof(path), "%s", file_sources[i]);
+			at = strrchr(path, '@');
+			if (!at || atof(at + 1) < 64 || atof(at + 1) > 108) { LOGE("--file %s: in a band every file needs @MHZ", file_sources[i]); return 0; }
+			*at = 0;
+			if (source_file_band_add(path, (uint32_t) (atof(at + 1) * 1000 + 0.5) * 1000u)) return 0;
+		}
+		for (i = 0; i < n && ndevs < MAX_DEVICES; i++)
+			if (source_file_band_open(&devs[ndevs].src, i) == 0)
+			{
+				devs[ndevs].present = devs[ndevs].is_file = 1;
+				memcpy(devs[ndevs].name, devs[ndevs].src.name, sizeof(devs[ndevs].name));
+				ndevs++;
+			}
+		LOGI("band of %d recording(s), %d receiver(s)", n_files, ndevs);
+		return ndevs;
+	}
 	if (n_files > 0)
 	{
 		for (i = 0; i < n_files && ndevs < MAX_DEVICES; i++)
@@ -88,7 +112,7 @@ int devices_init(const char **file_sources, int n_files, int max_sticks_arg, con
 	return ndevs;
 }
 
-struct device *device_acquire(void)
+static struct device *acquire(int quiet)
 {
 	struct device *d = NULL;
 	int i;
@@ -114,18 +138,24 @@ struct device *device_acquire(void)
 				}
 				else
 				{
-					LOGI("%s is busy (another program?)", devs[i].name);
+					if (quiet) LOGD("%s is busy (another program?)", devs[i].name);
+					else LOGI("%s is busy (another program?)", devs[i].name);
 					busy++;
 				}
 			}
 		}
-		if (!d) LOGI("no free stick: %d present, %d in use here, %d busy elsewhere%s", present, in_use, busy,
+		if (!d && quiet) LOGD("no free stick: %d present, %d in use here, %d busy elsewhere%s", present, in_use, busy,
+				max_sticks > 0 && in_use >= max_sticks ? ", --max-sticks reached" : "");
+		else if (!d) LOGI("no free stick: %d present, %d in use here, %d busy elsewhere%s", present, in_use, busy,
 				max_sticks > 0 && in_use >= max_sticks ? ", --max-sticks reached" : "");
 	}
 #endif
 	pthread_mutex_unlock(&devs_m);
 	return d;
 }
+
+struct device *device_acquire(void) { return acquire(0); }
+struct device *device_try_acquire(void) { return acquire(1); }
 
 void device_release(struct device *d)
 {
@@ -138,6 +168,7 @@ void device_release(struct device *d)
 		LOGI("%s closed", d->name);
 	}
 	d->in_use = 0;
+	d->rx = NULL;
 	pthread_mutex_unlock(&devs_m);
 }
 

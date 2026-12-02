@@ -6,8 +6,13 @@
 #include "station.h"
 #include "log.h"
 
-extern void http_wake(void);	/* ask the HTTP thread to flush queues */
+extern void http_wake(void);	/* ask the HTTP thread to flush queues / close released receivers */
 static void log_state(struct station *s, double now);
+
+/* the probe's chain logs at debug level: it hops between frequencies */
+#define RXLOG(r, ...) do { if ((r) == station_rx((r)->owner)) LOGI(__VA_ARGS__); else LOGD(__VA_ARGS__); } while (0)
+
+#define RETUNE_SKIP_CHUNKS	6		/* after retuning: PLL settling plus the USB transfers in flight (64 ms) */
 
 /*
  * Multipath detector. An echo makes the envelope a function of the station's
@@ -20,7 +25,7 @@ static void log_state(struct station *s, double now);
  * nothing to see and it reads 0. Only meaningful with a 150 kHz or wider IF:
  * a narrower filter's own skirts do the same thing.
  */
-static void multipath_feed(struct station *s, const float *re, const float *im, const float *f, int n)
+static void multipath_feed(struct rx *s, const float *re, const float *im, const float *f, int n)
 {
 	const float a = 0.279f;						/* one pole, 20 kHz at 384 kHz */
 	const float scale = MP_BINS / 2.6f;			/* bins cover +-1.3 rad/sample = +-79 kHz */
@@ -88,10 +93,10 @@ static int if_cap_for_neighbour(int nb_khz, float nb_db, float thresh_db, int sl
 	return 250;
 }
 
-static void set_if(struct station *s, int bw)
+static void set_if(struct rx *s, int bw)
 {
 	channel_set_if_bandwidth(&s->chan, bw);
-	s->st.force_mono = s->cfg.mono || bw <= 80;		/* 40..80 kHz cut the subcarrier's sidebands (RF +-23..53 kHz) */
+	s->st.force_mono = s->owner->cfg.mono || bw <= 80;		/* 40..80 kHz cut the subcarrier's sidebands (RF +-23..53 kHz) */
 	s->st.use_62k = bw >= 150;			/* below that the 62 kHz noise probe sits in the filter's skirt */
 }
 
@@ -99,7 +104,7 @@ static void set_if(struct station *s, int bw)
 #define WEAK_RECOVER_DB			3.0f	/* widen again when the 21 kHz probe has improved this much */
 
 /* automatic IF bandwidth: narrow at once when the current filter lets a neighbour in, widen slowly */
-static void auto_if_update(struct station *s)
+static void auto_if_update(struct rx *s)
 {
 	float power[SPEC_N];
 	int current = s->chan.if_bw_khz, narrow, wide, cap;
@@ -136,7 +141,7 @@ static void auto_if_update(struct station *s)
 	/* 60 and 80 kHz cut the 38 kHz subcarrier's sidebands (RF +-23..53 kHz): what is left of L-R is garbage, stay mono */
 	if (narrow < current)
 	{
-		LOGI("%.1f MHz: IF %d -> %d kHz (%s)%s", s->freq / 1e6, current, narrow, why, narrow <= 80 ? ", mono" : "");
+		RXLOG(s, "%.1f MHz: IF %d -> %d kHz (%s)%s", s->freq / 1e6, current, narrow, why, narrow <= 80 ? ", mono" : "");
 		set_if(s, narrow);
 		s->if_wider_count = 0;
 	}
@@ -144,7 +149,7 @@ static void auto_if_update(struct station *s)
 	{
 		if (++s->if_wider_count >= 5)
 		{
-			LOGI("%.1f MHz: IF %d -> %d kHz (%s)%s", s->freq / 1e6, current, wide, why, wide <= 80 ? ", mono" : "");
+			RXLOG(s, "%.1f MHz: IF %d -> %d kHz (%s)%s", s->freq / 1e6, current, wide, why, wide <= 80 ? ", mono" : "");
 			set_if(s, wide);
 			s->if_wider_count = 0;
 		}
@@ -161,23 +166,29 @@ static double thread_cpu_s(void)
 
 /* --- source thread: hand chunks to the DSP thread --- */
 
-static void on_chunk(const uint8_t *iq, size_t len, void *ctx)
+/* ctx is the device: the chain it feeds can change (AF probe, hand-over), dev->rx says which, under the station's qm */
+void station_on_chunk(const uint8_t *iq, size_t len, void *ctx)
 {
-	struct station *s = ctx;
+	struct device *d = ctx;
+	struct rx *r = d->rx;
+	struct station *s;
+	if (!r) return;
+	s = r->owner;
 	if (len > SOURCE_CHUNK_BYTES) len = SOURCE_CHUNK_BYTES;
-	s->last_chunk_at = now_s();
 	pthread_mutex_lock(&s->qm);
-	if (s->qcount == CHUNK_QUEUE)
+	if (d->rx != r || r->dev != d) { pthread_mutex_unlock(&s->qm); return; }		/* released meanwhile */
+	r->last_chunk_at = now_s();
+	if (r->qcount == CHUNK_QUEUE)
 	{
 		/* the DSP thread is behind: drop the oldest chunk, latency matters more than continuity */
-		s->qr = (s->qr + 1) % CHUNK_QUEUE;
-		s->qcount--;
-		s->chunk_drops++;
+		r->qr = (r->qr + 1) % CHUNK_QUEUE;
+		r->qcount--;
+		r->chunk_drops++;
 	}
-	memcpy(s->chunks + (size_t) s->qw * SOURCE_CHUNK_BYTES, iq, len);
-	s->chunk_len[s->qw] = len;
-	s->qw = (s->qw + 1) % CHUNK_QUEUE;
-	s->qcount++;
+	memcpy(r->chunks + (size_t) r->qw * SOURCE_CHUNK_BYTES, iq, len);
+	r->chunk_len[r->qw] = len;
+	r->qw = (r->qw + 1) % CHUNK_QUEUE;
+	r->qcount++;
 	pthread_cond_signal(&s->qc);
 	pthread_mutex_unlock(&s->qm);
 }
@@ -229,59 +240,304 @@ static void on_flac(const uint8_t *data, size_t len, int is_header, void *ctx)
 	if (s->nclients) http_wake();
 }
 
+/* --- receiver chains --- */
+
+static int rx_alloc(struct station *s, struct rx *r)
+{
+	r->owner = s;
+	r->chunks = malloc((size_t) CHUNK_QUEUE * SOURCE_CHUNK_BYTES);
+	r->ring = calloc((size_t) RX_RING_FRAMES * 2, sizeof(float));
+	r->rds = rds_create(MPX_RATE);
+	return r->chunks && r->ring && r->rds ? 0 : -1;
+}
+
+static void rx_free(struct rx *r)
+{
+	free(r->chunks);
+	free(r->ring);
+	rds_destroy(r->rds);
+}
+
+/* the pipeline from scratch for a new frequency; the converter's DC estimate belongs to the stick and is kept */
+static void rx_reset_chain(struct station *s, struct rx *r)
+{
+	float dc_re = r->chan.dc_re, dc_im = r->chan.dc_im;
+	int rotate = r->dev && r->dev->src.tune_offset != 0;
+	r->if_auto = s->cfg.if_bw_khz == 0;
+	channel_init(&r->chan, r->if_auto ? chan_if_bandwidths[0] : s->cfg.if_bw_khz, rotate);
+	r->chan.dc_re = dc_re; r->chan.dc_im = dc_im;
+	spectrum_init(&r->spec);
+	demod_init(&r->dem);
+	stereo_init(&r->st, s->cfg.deemphasis_us);
+	r->st.hiblend = !s->cfg.flat_blend;
+	r->st.force_mono = s->cfg.mono || r->chan.if_bw_khz <= 80;
+	r->st.use_62k = r->chan.if_bw_khz >= 150;
+	r->st.blend_enabled = s->cfg.blend;
+	rds_reset(r->rds);
+	memset(&r->mp, 0, sizeof(r->mp));
+	r->multipath_percent = 0;
+	r->if_wider_count = r->weak_count = 0;
+	r->weak_ref_db = 0;
+	r->nb_khz = 0; r->nb_db = -99;
+	r->if_level_db = -60; r->ripple_percent = 0;
+	r->blocks_seen = 0;
+	r->qn = r->qpos = 0;
+	r->rails = r->bytes = 0;
+	r->chunks_done = 0;
+	r->tuned_at = r->produced;
+	agc_retuned(&r->agc);
+}
+
+/*
+ * Tune a chain (DSP thread, or before the thread starts): mode 0 as the station is configured,
+ * mode 1 offset-tuned with the tuner's default filter, for measurements on a stick whose DC
+ * estimate has not settled yet. Chunks queued or in flight are replaced by silence.
+ */
+void rx_tune(struct station *s, struct rx *r, uint32_t freq, int offset_tune)
+{
+	struct source *src = &r->dev->src;
+	if (!r->dev->is_file)
+	{
+		src->tune_offset = offset_tune || s->cfg.offset_tune ? SOURCE_RATE / 4 : 0;
+		src->tuner_bw = offset_tune ? 0 : (uint32_t) s->cfg.tuner_bw_khz * 1000u;
+	}
+	src->ops->set_freq(src, freq);
+	pthread_mutex_lock(&s->qm);
+	r->skip = RETUNE_SKIP_CHUNKS + r->qcount;
+	pthread_mutex_unlock(&s->qm);
+	r->freq = freq;
+	r->fresh = 1;
+}
+
+float rx_quality(const struct rx *r, int *n)
+{
+	float v[RX_QHIST], t;
+	int i, j, k = r->qn;
+	if (n) *n = k;
+	if (!k) return 0;
+	memcpy(v, r->qhist, sizeof(float) * (size_t) k);
+	for (i = 1; i < k; i++) for (j = i; j > 0 && v[j - 1] > v[j]; j--) { t = v[j]; v[j] = v[j - 1]; v[j - 1] = t; }
+	return k & 1 ? v[k / 2] : 0.5f * (v[k / 2 - 1] + v[k / 2]);
+}
+
+void station_release_rx(struct station *s, struct rx *r)
+{
+	pthread_mutex_lock(&s->qm);
+	if (r->dev)
+	{
+		r->dev->rx = NULL;
+		if (s->nrelease < 2) s->release[s->nrelease++] = r->dev;
+		r->dev = NULL;
+		r->qr = r->qw = r->qcount = 0;
+	}
+	pthread_mutex_unlock(&s->qm);
+	http_wake();
+}
+
+static void ring_write(struct rx *r, const float *lr, int n)
+{
+	while (n > 0)
+	{
+		int pos = (int) (r->produced % RX_RING_FRAMES), k = RX_RING_FRAMES - pos < n ? RX_RING_FRAMES - pos : n;
+		if (lr) memcpy(r->ring + 2 * pos, lr, sizeof(float) * 2 * (size_t) k);
+		else memset(r->ring + 2 * pos, 0, sizeof(float) * 2 * (size_t) k);
+		r->produced += (uint64_t) k;
+		if (lr) lr += 2 * k;
+		n -= k;
+	}
+}
+
+static void rx_process(struct station *s, struct rx *r, const uint8_t *chunk, size_t len)
+{
+	int n_mpx, n_audio;
+	size_t i;
+	if (r->skip > 0)
+	{
+		/* still from the old frequency, or the PLL settling: keep the audio clock going with silence */
+		r->skip--;
+		ring_write(r, NULL, CHUNK_FRAMES);
+		return;
+	}
+	if (r->fresh) { rx_reset_chain(s, r); r->fresh = 0; }
+	for (i = 0; i < len; i++) r->rails += chunk[i] == 0 || chunk[i] == 255;
+	r->bytes += (unsigned) len;
+	agc_process(&r->agc, chunk, len);
+	channel_process(&r->chan, chunk, len / 2);
+	r->if_level_db += 0.02f * (r->chan.level_db - r->if_level_db);
+	r->ripple_percent += 0.02f * (r->chan.am_percent - r->ripple_percent);
+	if (r->if_auto)
+	{
+		const float *re, *im;
+		int n;
+		channel_if_input(&r->chan, &re, &im, &n);
+		spectrum_feed(&r->spec, re, im, n);
+		if (r->chunks_done == 14 || (r->chunks_done > 14 && (r->chunks_done - 14) % 94 == 0)) auto_if_update(r);	/* after 0.15 s, then once a second */
+	}
+	n_mpx = demod_process(&r->dem, r->chan.out_re, r->chan.out_im, r->chan.out_len, r->mpx);
+	multipath_feed(r, r->chan.out_re, r->chan.out_im, r->dem.buf + MPX_DECIM_TAPS, r->chan.out_len);
+	if (s->dump && r == station_rx(s)) fwrite(r->mpx, sizeof(float), (size_t) n_mpx, s->dump);
+	rds_process(r->rds, r->mpx, n_mpx);
+	n_audio = stereo_process(&r->st, r->mpx, n_mpx, r->audio);
+	if (n_audio > 0) ring_write(r, r->audio, n_audio);
+	if (r->st.blocks != r->blocks_seen)
+	{
+		r->blocks_seen = r->st.blocks;
+		if (r->st.blocks > 2)		/* the first blocks after a retune still carry the filters' start */
+		{
+			r->qhist[r->qpos] = r->st.block_db;
+			r->qpos = (r->qpos + 1) % RX_QHIST;
+			if (r->qn < RX_QHIST) r->qn++;
+		}
+	}
+	r->chunks_done++;
+}
+
+/* --- output: the active chain's audio (or the cross-fade between two) -> FLAC --- */
+
+static void emit(struct station *s, const float *lr, int n, float gain)
+{
+	int i;
+	for (i = 0; i < 2 * n; i++)
+	{
+		float v = lr[i] * gain * 32767.0f;
+		s->pcm[i] = v > 32767.0f ? 32767 : (v < -32768.0f ? -32768 : (int32_t) v);
+	}
+	flacenc_process(s->enc, s->pcm, n);
+}
+
+#define MUTE_STEP	(1.0f / 1024.0f)	/* fade out/in over 21 ms */
+
+static void output_pump(struct station *s)
+{
+	float buf[2 * 1024];
+	for (;;)
+	{
+		if (s->xf.active)
+		{
+			struct rx *a = &s->rx[s->xf.from], *b = &s->rx[s->xf.to];
+			uint64_t i = s->out_pos, end = s->xf.start + (uint64_t) s->xf.len, bi = (uint64_t) ((int64_t) i + s->xf.k);
+			int64_t na, nb, n;
+			int j;
+			if (i >= end)
+			{
+				int from = s->xf.from;
+				s->act = s->xf.to;
+				s->out_pos = bi;
+				s->xf.active = 0;
+				af_xfade_done(s, from);
+				continue;
+			}
+			na = (int64_t) (a->produced - i);
+			nb = b->produced > bi ? (int64_t) (b->produced - bi) : 0;
+			n = (int64_t) (end - i);
+			if (na < n) n = na;
+			if (nb < n) n = nb;
+			if (n > 1024) n = 1024;
+			if (n <= 0) return;			/* the new frequency's audio runs late: wait for it */
+			for (j = 0; j < n; j++)
+			{
+				const float *pa = a->ring + 2 * ((i + (uint64_t) j) % RX_RING_FRAMES), *pb = b->ring + 2 * ((bi + (uint64_t) j) % RX_RING_FRAMES);
+				float g = 0.5f - 0.5f * cosf((float) M_PI * (float) (i + (uint64_t) j - s->xf.start) / (float) s->xf.len);
+				buf[2 * j] = pa[0] + g * (pb[0] - pa[0]);
+				buf[2 * j + 1] = pa[1] + g * (pb[1] - pa[1]);
+			}
+			s->out_pos += (uint64_t) n;
+			emit(s, buf, (int) n, 1.0f);
+		}
+		else
+		{
+			struct rx *a = station_rx(s);
+			int64_t n = (int64_t) (a->produced - s->out_pos);
+			int j, pos;
+			if (n <= 0) return;
+			if (n > RX_RING_FRAMES - 4096) { s->out_pos = a->produced - 4096; continue; }	/* cannot happen; never read overwritten audio */
+			pos = (int) (s->out_pos % RX_RING_FRAMES);
+			if (n > 1024) n = 1024;
+			if (n > RX_RING_FRAMES - pos) n = RX_RING_FRAMES - pos;
+			if (s->out_gain == s->out_target)
+			{
+				if (s->out_gain > 0) emit(s, a->ring + 2 * pos, (int) n, s->out_gain);
+				else { memset(buf, 0, sizeof(float) * 2 * (size_t) n); emit(s, buf, (int) n, 0); }
+			}
+			else
+			{
+				for (j = 0; j < n; j++)
+				{
+					if (s->out_gain < s->out_target) { s->out_gain += MUTE_STEP; if (s->out_gain > s->out_target) s->out_gain = s->out_target; }
+					else if (s->out_gain > s->out_target) { s->out_gain -= MUTE_STEP; if (s->out_gain < s->out_target) s->out_gain = s->out_target; }
+					buf[2 * j] = a->ring[2 * (pos + j)] * s->out_gain;
+					buf[2 * j + 1] = a->ring[2 * (pos + j) + 1] * s->out_gain;
+				}
+				emit(s, buf, (int) n, 1.0f);
+			}
+			s->out_pos += (uint64_t) n;
+		}
+	}
+}
+
 /* --- DSP thread --- */
+
+/* the RDS texts of the programme for the ICY title and the status, kept when the frequency changes */
+static void update_texts(struct station *s)
+{
+	struct rds_info info;
+	rds_get(station_rx(s)->rds, &info);
+	pthread_mutex_lock(&s->hm);
+	if (info.pi && info.pi != s->text_pi)
+	{
+		s->text_ps[0] = s->text_rt[0] = 0;
+		s->text_pi = info.pi;
+	}
+	if (info.ps[0]) snprintf(s->text_ps, sizeof(s->text_ps), "%s", info.ps);
+	if (info.rt[0]) snprintf(s->text_rt, sizeof(s->text_rt), "%s", info.rt);
+	pthread_mutex_unlock(&s->hm);
+}
 
 static void *dsp_thread(void *arg)
 {
 	struct station *s = arg;
 	uint8_t *chunk = malloc(SOURCE_CHUNK_BYTES);
 	double t0 = thread_cpu_s(), w0 = now_s();
+	unsigned active_chunks = 0;
 
 	while (s->running)
 	{
 		size_t len;
-		int n_mpx, n_audio, i;
+		struct rx *r;
+		int probe_result, give_up;
 
 		pthread_mutex_lock(&s->qm);
-		while (s->running && s->qcount == 0) pthread_cond_wait(&s->qc, &s->qm);
+		while (s->running && s->rx[0].qcount == 0 && s->rx[1].qcount == 0 && !s->af.probe_result && !s->af.give_up)
+			pthread_cond_wait(&s->qc, &s->qm);
 		if (!s->running) { pthread_mutex_unlock(&s->qm); break; }
-		len = s->chunk_len[s->qr];
-		memcpy(chunk, s->chunks + (size_t) s->qr * SOURCE_CHUNK_BYTES, len);
-		s->qr = (s->qr + 1) % CHUNK_QUEUE;
-		s->qcount--;
+		probe_result = s->af.probe_result; s->af.probe_result = 0;
+		give_up = s->af.give_up; s->af.give_up = 0;
+		r = s->rx[s->act].qcount ? &s->rx[s->act] : (s->rx[!s->act].qcount ? &s->rx[!s->act] : NULL);
+		if (r)
+		{
+			len = r->chunk_len[r->qr];
+			memcpy(chunk, r->chunks + (size_t) r->qr * SOURCE_CHUNK_BYTES, len);
+			r->qr = (r->qr + 1) % CHUNK_QUEUE;
+			r->qcount--;
+		}
 		pthread_mutex_unlock(&s->qm);
+		if (probe_result || give_up) af_events(s, probe_result, give_up);
+		if (!r) continue;
 
-		agc_process(&s->agc, chunk, len);
-		channel_process(&s->chan, chunk, len / 2);
-		s->if_level_db += 0.02f * (s->chan.level_db - s->if_level_db);
-		s->ripple_percent += 0.02f * (s->chan.am_percent - s->ripple_percent);
-		if (s->if_auto)
-		{
-			const float *re, *im;
-			int n;
-			channel_if_input(&s->chan, &re, &im, &n);
-			spectrum_feed(&s->spec, re, im, n);
-			if (s->chunks_done == 14 || (s->chunks_done > 14 && (s->chunks_done - 14) % 94 == 0)) auto_if_update(s);	/* after 0.15 s, then once a second */
-		}
-		n_mpx = demod_process(&s->dem, s->chan.out_re, s->chan.out_im, s->chan.out_len, s->mpx);
-		multipath_feed(s, s->chan.out_re, s->chan.out_im, s->dem.buf + MPX_DECIM_TAPS, s->chan.out_len);
-		if (s->dump) fwrite(s->mpx, sizeof(float), (size_t) n_mpx, s->dump);
-		rds_process(s->rds, s->mpx, n_mpx);
-		n_audio = stereo_process(&s->st, s->mpx, n_mpx, s->audio);
-		for (i = 0; i < 2 * n_audio; i++)
-		{
-			float v = s->audio[i] * 32767.0f;
-			s->pcm[i] = v > 32767.0f ? 32767 : (v < -32768.0f ? -32768 : (int32_t) v);
-		}
-		if (n_audio > 0) flacenc_process(s->enc, s->pcm, n_audio);
+		rx_process(s, r, chunk, len);
+		af_chunk(s, r);
+		output_pump(s);
 
-		if (++s->chunks_done % 94 == 0)		/* once a second */
+		if (r == station_rx(s) && ++active_chunks % 94 == 0)		/* once a second */
 		{
 			double t1 = thread_cpu_s(), w1 = now_s();
 			s->cpu_percent = 100.0 * (t1 - t0) / (w1 - w0 + 1e-9);
 			t0 = t1; w0 = w1;
-			if (s->st.warm >= 3) agc_quality(&s->agc, s->st.n21_db);
+			s->seconds++;
+			if (r->st.warm >= 3 && !r->skip && !r->fresh) agc_quality(&r->agc, r->st.n21_db);
+			update_texts(s);
 			log_state(s, w1);
+			af_second(s);
 		}
 	}
 	free(chunk);
@@ -316,12 +572,13 @@ static int blend_class(float gain, int prev)
 /* called once a second from the DSP thread: reports stereo/mono and blend changes, RDS, and a periodic summary */
 static void log_state(struct station *s, double now)
 {
-	struct stereo *st = &s->st;
+	struct rx *r = station_rx(s);
+	struct stereo *st = &r->st;
 	char sttxt[48];
 	struct rds_info info;
 	double mhz = s->freq / 1e6;
 
-	if (st->warm < 3) return;					/* blend readings not settled yet (three blocks) */
+	if (st->warm < 3 || r->skip || r->fresh) return;	/* blend readings not settled yet (three blocks), or retuning */
 	if (!s->logged.warm)
 	{
 		s->logged.warm = 1;
@@ -357,7 +614,7 @@ static void log_state(struct station *s, double now)
 		}
 	}
 
-	rds_get(s->rds, &info);
+	rds_get(r->rds, &info);
 	if (info.seq != s->logged.rds_seq)
 	{
 		if (info.ps[0] && strcmp(info.ps, s->logged.ps))
@@ -381,11 +638,11 @@ static void log_state(struct station *s, double now)
 	{
 		double dt = now - s->logged.summary_at;
 		char mptxt[16];
-		if (s->chan.if_bw_khz >= 150) snprintf(mptxt, sizeof(mptxt), "%.0f %%", s->multipath_percent); else snprintf(mptxt, sizeof(mptxt), "n/a");
+		if (r->chan.if_bw_khz >= 150) snprintf(mptxt, sizeof(mptxt), "%.0f %%", r->multipath_percent); else snprintf(mptxt, sizeof(mptxt), "n/a");
 		LOGI("%.1f MHz: gain %.1f dB, IF %d kHz%s, level %.0f dBFS, multipath %s, pilot %+.1f dB, noise %.1f dB, %s, RDS %s%s%s, %d listener%s, dsp %.0f %%, queue %d, drops %u, %.0f kbit/s",
-				mhz, agc_gain(&s->agc) / 10.0, s->chan.if_bw_khz, s->if_auto ? " (auto)" : "", s->if_level_db, mptxt, st->p19_db - st->n62_db, st->n62_db, st->pilot ? stereo_text(st, sttxt, sizeof(sttxt)) : "mono",
+				mhz, agc_gain(&r->agc) / 10.0, r->chan.if_bw_khz, r->if_auto ? " (auto)" : "", r->if_level_db, mptxt, st->p19_db - st->n62_db, st->n62_db, st->pilot ? stereo_text(st, sttxt, sizeof(sttxt)) : "mono",
 				info.ps[0] ? "'" : (info.synced ? "ok" : "-"), info.ps, info.ps[0] ? "'" : "",
-				s->nclients, s->nclients == 1 ? "" : "s", s->cpu_percent, s->qcount, s->chunk_drops,
+				s->nclients, s->nclients == 1 ? "" : "s", s->cpu_percent, r->qcount, s->rx[0].chunk_drops + s->rx[1].chunk_drops,
 				dt > 0 ? 8.0 * (s->flac_bytes - s->logged.flac_bytes) / dt / 1000.0 : 0);
 		s->logged.summary_at = now;
 		s->logged.flac_bytes = s->flac_bytes;
@@ -396,67 +653,79 @@ static void log_state(struct station *s, double now)
 
 int station_start(struct station *s, struct device *dev, uint32_t freq, const struct station_config *cfg)
 {
+	struct rx *r;
 	memset(s, 0, sizeof(*s));
-	s->freq = freq;
-	s->dev = dev;
+	s->freq = s->home_freq = freq;
 	s->cfg = *cfg;
-	s->chunks = malloc((size_t) CHUNK_QUEUE * SOURCE_CHUNK_BYTES);
 	pthread_mutex_init(&s->qm, NULL);
 	pthread_cond_init(&s->qc, NULL);
 	pthread_mutex_init(&s->hm, NULL);
 	pthread_mutex_init(&s->cm, NULL);
+	s->out_gain = s->out_target = 1.0f;
 
 	if (cfg->dump_mpx) s->dump = fopen(cfg->dump_mpx, "wb");
-	s->if_auto = cfg->if_bw_khz == 0;
-	if (!dev->is_file)
-	{
-		dev->src.tune_offset = cfg->offset_tune ? SOURCE_RATE / 4 : 0;
-		dev->src.tuner_bw = (uint32_t) cfg->tuner_bw_khz * 1000u;
-	}
-	channel_init(&s->chan, s->if_auto ? chan_if_bandwidths[0] : cfg->if_bw_khz, dev->src.tune_offset != 0);
-	spectrum_init(&s->spec);
-	demod_init(&s->dem);
-	stereo_init(&s->st, cfg->deemphasis_us);
-	s->st.hiblend = !cfg->flat_blend;
-	s->st.force_mono = cfg->mono || s->chan.if_bw_khz <= 80;
-	s->st.use_62k = s->chan.if_bw_khz >= 150;
-	s->st.blend_enabled = cfg->blend;
-	s->rds = rds_create(MPX_RATE);
+	if (rx_alloc(s, &s->rx[0]) || rx_alloc(s, &s->rx[1])) { LOGE("station %u: out of resources", freq); return -1; }
 	s->enc = flacenc_create(cfg->flac_level, cfg->flac_blocksize, on_flac, s);
-	if (!s->chunks || !s->rds || !s->enc) { LOGE("station %u: out of resources", freq); return -1; }
+	if (!s->enc) { LOGE("station %u: out of resources", freq); return -1; }
 
-	agc_init(&s->agc, &dev->src, cfg->agc, cfg->gain_tenth_db, cfg->max_gain_tenth_db);
-	dev->src.ops->set_freq(&dev->src, freq);
+	r = &s->rx[0];
+	r->dev = dev;
+	dev->rx = r;
+	agc_init(&r->agc, &dev->src, cfg->agc, cfg->gain_tenth_db, cfg->max_gain_tenth_db, 0);
+	rx_tune(s, r, freq, 0);
+	r->skip = 0;								/* nothing in flight yet */
+	rx_reset_chain(s, r);
+	r->fresh = 0;
+	r->agc.hold = 0;							/* no retune to wait for */
+	af_init(s);
 	s->running = 1;
-	s->started_at = s->last_chunk_at = now_s();
+	s->started_at = r->last_chunk_at = now_s();
 	s->idle_since = s->started_at;
 	if (pthread_create(&s->thread, NULL, dsp_thread, s)) { s->running = 0; return -1; }
-	if (dev->src.ops->start(&dev->src, on_chunk, s)) { LOGE("station %u: source failed to start", freq); station_stop(s); return -1; }
+	if (dev->src.ops->start(&dev->src, station_on_chunk, dev)) { LOGE("station %u: source failed to start", freq); station_stop(s); return -1; }
 	s->was_running = 1;
-	LOGI("station %.1f MHz started on %s (IF %d kHz%s, %d us de-emphasis, FLAC level %d)", freq / 1e6, dev->name, s->chan.if_bw_khz, s->if_auto ? " auto" : "", cfg->deemphasis_us, cfg->flac_level);
+	LOGI("station %.1f MHz started on %s (IF %d kHz%s, %d us de-emphasis, FLAC level %d%s)", freq / 1e6, dev->name, r->chan.if_bw_khz, r->if_auto ? " auto" : "",
+			cfg->deemphasis_us, cfg->flac_level, cfg->af ? ", AF" : "");
 	return 0;
 }
 
 void station_stop(struct station *s)
 {
 	struct client *c;
-	if (s->was_running) s->dev->src.ops->stop(&s->dev->src);
+	struct device *close_these[4];
+	int nclose = 0, i;
+
+	/* stop every receiver first, so that no callback can come in any more */
+	for (i = 0; i < 2; i++)
+		if (s->rx[i].dev && s->was_running) s->rx[i].dev->src.ops->stop(&s->rx[i].dev->src);
+	for (i = 0; i < s->nrelease; i++) if (s->release[i]->src.ops) s->release[i]->src.ops->stop(&s->release[i]->src);
 	pthread_mutex_lock(&s->qm);
 	s->running = 0;
 	pthread_cond_broadcast(&s->qc);
 	pthread_mutex_unlock(&s->qm);
 	if (s->thread) pthread_join(s->thread, NULL);
+	/* the active receiver is the caller's; the probe's and the released ones are closed here */
+	for (i = 0; i < 2; i++)
+		if (s->rx[i].dev)
+		{
+			s->rx[i].dev->rx = NULL;
+			if (i != s->act) close_these[nclose++] = s->rx[i].dev;
+		}
+	for (i = 0; i < s->nrelease; i++) close_these[nclose++] = s->release[i];
+	for (i = 0; i < nclose; i++) device_release(close_these[i]);
 	if (s->dump) fclose(s->dump);
 	for (c = s->clients; c; c = c->next) c->station = NULL;
 	flacenc_destroy(s->enc);
-	rds_destroy(s->rds);
+	rx_free(&s->rx[0]);
+	rx_free(&s->rx[1]);
 	if (s->flac_header) sbuf_unref(s->flac_header);
-	free(s->chunks);
 	pthread_mutex_destroy(&s->qm);
 	pthread_cond_destroy(&s->qc);
 	pthread_mutex_destroy(&s->hm);
 	pthread_mutex_destroy(&s->cm);
-	LOGI("station %.1f MHz stopped (%u chunks, %u dropped)", s->freq / 1e6, s->chunks_done, s->chunk_drops);
+	if (s->home_freq != s->freq) LOGI("station %.1f MHz (on %.1f MHz) stopped (%u s, %d AF switch%s)", s->home_freq / 1e6, s->freq / 1e6, s->seconds,
+			s->af.switches, s->af.switches == 1 ? "" : "es");
+	else LOGI("station %.1f MHz stopped (%u s, %u chunks dropped)", s->freq / 1e6, s->seconds, s->rx[0].chunk_drops + s->rx[1].chunk_drops);
 	memset(s, 0, sizeof(*s));
 }
 
@@ -490,68 +759,78 @@ void station_remove_client(struct station *s, struct client *c)
 
 void station_icy_title(struct station *s, char *out, size_t size)
 {
-	struct rds_info info;
 	char *q;
-	rds_get(s->rds, &info);
-	if (info.ps[0] && info.rt[0]) snprintf(out, size, "%s - %s", info.ps, info.rt);
-	else if (info.rt[0]) snprintf(out, size, "%s", info.rt);
-	else if (info.ps[0]) snprintf(out, size, "%s", info.ps);
-	else snprintf(out, size, "FM %.1f MHz", s->freq / 1e6);
+	pthread_mutex_lock(&s->hm);
+	if (s->text_ps[0] && s->text_rt[0]) snprintf(out, size, "%s - %s", s->text_ps, s->text_rt);
+	else if (s->text_rt[0]) snprintf(out, size, "%s", s->text_rt);
+	else if (s->text_ps[0]) snprintf(out, size, "%s", s->text_ps);
+	else snprintf(out, size, "FM %.1f MHz", s->home_freq / 1e6);
+	pthread_mutex_unlock(&s->hm);
 	for (q = out; *q; q++) if (*q == '\'') *q = '`';
 }
 
 double station_latency_ms(struct station *s)
 {
-	double usb_ms = strncmp(s->dev->name, "rtlsdr", 6) == 0 ? 2 * 10.67 : 0;	/* transfers in flight */
-	return usb_ms + s->qcount * 10.67 + 1000.0 * s->cfg.flac_blocksize / 48000.0;
+	struct device *d = station_device(s);
+	double usb_ms = d && strncmp(d->name, "rtlsdr", 6) == 0 ? 2 * 10.67 : 0;	/* transfers in flight */
+	return usb_ms + station_rx(s)->qcount * 10.67 + 1000.0 * s->cfg.flac_blocksize / 48000.0;
 }
 
 void station_json(struct station *s, struct jbuf *j)
 {
 	struct rds_info info;
+	struct rx *r = station_rx(s);
+	struct device *d = r->dev;
 	char pi[16];
 	int i;
 	float glo, ghi;
 	double up = now_s() - s->started_at;
 	struct client *c;
 
-	rds_get(s->rds, &info);
+	rds_get(r->rds, &info);
 	jb_obj_begin(j);
 	jb_key(j, "frequency"); jb_int(j, s->freq);
-	jb_key(j, "device"); jb_str(j, s->dev->name);
+	jb_key(j, "home_frequency"); jb_int(j, s->home_freq);
+	jb_key(j, "device"); jb_str(j, d ? d->name : "");
 	jb_key(j, "listeners"); jb_int(j, s->nclients);
 	jb_key(j, "uptime_s"); jb_num(j, up);
-	jb_key(j, "gain_db"); jb_num(j, agc_gain(&s->agc) / 10.0);
-	jb_key(j, "agc"); jb_bool(j, s->agc.enabled);
-	jb_key(j, "if_bandwidth_khz"); jb_int(j, s->chan.if_bw_khz);
-	jb_key(j, "if_auto"); jb_bool(j, s->if_auto);
-	jb_key(j, "centre_tune"); jb_bool(j, s->dev->src.tune_offset == 0);
-	jb_key(j, "tuner_bw_khz"); jb_int(j, (int) (s->dev->src.tuner_bw / 1000));
-	jb_key(j, "mono"); jb_bool(j, s->st.force_mono);
-	jb_key(j, "if_level_db"); jb_num(j, s->if_level_db);
-	jb_key(j, "envelope_ripple_percent"); jb_num(j, s->ripple_percent);
-	jb_key(j, "multipath_percent"); jb_num(j, s->chan.if_bw_khz >= 150 ? s->multipath_percent : -1);
-	if (s->if_auto) { jb_key(j, "neighbour_khz"); jb_int(j, s->nb_khz); jb_key(j, "neighbour_db"); jb_num(j, s->nb_db); }
-	jb_key(j, "pilot_db"); jb_num(j, s->st.p19_db - s->st.n62_db);
-	jb_key(j, "noise_db"); jb_num(j, s->st.n62_db);
-	jb_key(j, "noise_62k_db"); jb_num(j, s->st.n62_raw_db);
-	jb_key(j, "noise_21k_db"); jb_num(j, s->st.n21_raw_db);
-	stereo_gains(&s->st, s->st.gain, &glo, &ghi);
-	jb_key(j, "stereo_percent"); jb_num(j, 100.0 * (s->st.hiblend ? s->st.gain : glo));	/* blend position; with the flat blend the L-R gain */
-	jb_key(j, "hiblend"); jb_bool(j, s->st.hiblend);
+	jb_key(j, "gain_db"); jb_num(j, agc_gain(&r->agc) / 10.0);
+	jb_key(j, "agc"); jb_bool(j, r->agc.enabled);
+	jb_key(j, "if_bandwidth_khz"); jb_int(j, r->chan.if_bw_khz);
+	jb_key(j, "if_auto"); jb_bool(j, r->if_auto);
+	jb_key(j, "centre_tune"); jb_bool(j, d && d->src.tune_offset == 0);
+	jb_key(j, "tuner_bw_khz"); jb_int(j, d ? (int) (d->src.tuner_bw / 1000) : 0);
+	jb_key(j, "mono"); jb_bool(j, r->st.force_mono);
+	jb_key(j, "if_level_db"); jb_num(j, r->if_level_db);
+	jb_key(j, "envelope_ripple_percent"); jb_num(j, r->ripple_percent);
+	jb_key(j, "multipath_percent"); jb_num(j, r->chan.if_bw_khz >= 150 ? r->multipath_percent : -1);
+	if (r->if_auto) { jb_key(j, "neighbour_khz"); jb_int(j, r->nb_khz); jb_key(j, "neighbour_db"); jb_num(j, r->nb_db); }
+	jb_key(j, "pilot_db"); jb_num(j, r->st.p19_db - r->st.n62_db);
+	jb_key(j, "noise_db"); jb_num(j, r->st.n62_db);
+	jb_key(j, "noise_62k_db"); jb_num(j, r->st.n62_raw_db);
+	jb_key(j, "noise_21k_db"); jb_num(j, r->st.n21_raw_db);
+	stereo_gains(&r->st, r->st.gain, &glo, &ghi);
+	jb_key(j, "stereo_percent"); jb_num(j, 100.0 * (r->st.hiblend ? r->st.gain : glo));	/* blend position; with the flat blend the L-R gain */
+	jb_key(j, "hiblend"); jb_bool(j, r->st.hiblend);
 	jb_key(j, "stereo_low_percent"); jb_num(j, 100.0 * glo);
 	jb_key(j, "stereo_high_percent"); jb_num(j, 100.0 * ghi);
 	jb_key(j, "dsp_cpu_percent"); jb_num(j, s->cpu_percent);
-	jb_key(j, "chunk_queue"); jb_int(j, s->qcount);
-	jb_key(j, "chunk_drops"); jb_int(j, s->chunk_drops);
+	jb_key(j, "chunk_queue"); jb_int(j, r->qcount);
+	jb_key(j, "chunk_drops"); jb_int(j, s->rx[0].chunk_drops + s->rx[1].chunk_drops);
 	jb_key(j, "latency_ms_estimate"); jb_num(j, station_latency_ms(s));
 	jb_key(j, "flac_kbps"); jb_num(j, up > 0 ? 8.0 * s->flac_bytes / up / 1000.0 : 0);
 	jb_key(j, "rds"); jb_obj_begin(j);
 	jb_key(j, "synced"); jb_bool(j, info.synced);
-	snprintf(pi, sizeof(pi), "%04X", info.pi);
-	jb_key(j, "pi"); jb_str(j, info.pi ? pi : "");
-	jb_key(j, "ps"); jb_str(j, info.ps);
-	jb_key(j, "radiotext"); jb_str(j, info.rt);
+	/* after a change of frequency the programme's PI and texts are shown until the new one has sent its own */
+	pthread_mutex_lock(&s->hm);
+	{
+		int same = !info.pi || info.pi == s->text_pi;
+		snprintf(pi, sizeof(pi), "%04X", info.pi ? info.pi : s->text_pi);
+		jb_key(j, "pi"); jb_str(j, info.pi || s->text_pi ? pi : "");
+		jb_key(j, "ps"); jb_str(j, info.ps[0] ? info.ps : (same ? s->text_ps : ""));
+		jb_key(j, "radiotext"); jb_str(j, info.rt[0] ? info.rt : (same ? s->text_rt : ""));
+	}
+	pthread_mutex_unlock(&s->hm);
 	jb_key(j, "pty"); jb_int(j, info.pty);
 	jb_key(j, "pty_name"); jb_str(j, rds_pty_name(info.pty));
 	jb_key(j, "tp"); jb_int(j, info.tp);
@@ -583,6 +862,7 @@ void station_json(struct station *s, struct jbuf *j)
 	}
 	jb_obj_end(j);
 	jb_obj_end(j);
+	jb_key(j, "af"); af_json(s, j);
 	jb_key(j, "clients"); jb_arr_begin(j);
 	pthread_mutex_lock(&s->cm);
 	for (c = s->clients; c; c = c->next)

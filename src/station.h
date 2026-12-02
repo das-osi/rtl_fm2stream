@@ -1,6 +1,12 @@
 /*
- * A station: one receiver tuned to one frequency, the DSP pipeline running in
- * its own thread, one FLAC encoder, any number of listening clients.
+ * A station: one programme, streamed as FLAC to any number of listeners. It is
+ * received by a receiver chain (struct rx: a stick tuned to one frequency, the
+ * DSP pipeline down to 48 kHz audio); with AF following (af.h) it may hold a
+ * second chain on a spare stick that checks the alternative frequencies and
+ * takes over the output, seamlessly, when one of them is clearly better.
+ *
+ * One DSP thread per station processes the chunks of both chains; the HTTP
+ * thread opens and closes the sticks (see the hand-over fields in struct af).
  */
 #ifndef STATION_H
 #define STATION_H
@@ -17,11 +23,15 @@
 #include "flacenc.h"
 #include "broadcast.h"
 #include "json.h"
+#include "af.h"
 
 #define CHUNK_QUEUE		16			/* source chunks buffered towards the DSP thread (170 ms) */
 #define MAX_STATIONS	MAX_DEVICES
 
 #define MP_BINS 16
+#define RX_RING_FRAMES	(4 * 48000)	/* audio kept per chain: the AF alignment looks 2.5 s back */
+#define RX_QHIST		24			/* per-block noise readings kept (2 s), for the median */
+#define CHUNK_FRAMES	(SOURCE_CHUNK_BYTES / 2 / CHAN_DECIM / MPX_DECIM / ST_DECIM)	/* 512 audio frames per chunk */
 
 struct station_config
 {
@@ -39,23 +49,29 @@ struct station_config
 	double idle_timeout_s;
 	int deemphasis_us;				/* 50 or 75 */
 	const char *dump_mpx;			/* debug: write the 192 kHz MPX (float32) to this file, NULL = off */
+	int af;							/* follow the RDS alternative frequencies */
+	double af_interval_s;			/* how often the AFs are checked on a spare receiver */
+	float af_poor_db;				/* noise reading above which reception counts as poor */
 };
 
-struct station
+struct station;
+
+/* a receiver chain: IQ chunks from one receiver -> audio frames in a ring */
+struct rx
 {
-	uint32_t freq;
-	struct device *dev;
-	struct station_config cfg;
-	FILE *dump;
-	pthread_t thread;
-	volatile int running;
-	/* chunks from the source thread */
+	struct station *owner;
+	struct device *dev;				/* the receiver, NULL = none attached; set under the station's qm */
+	uint32_t freq;					/* station frequency it is tuned to */
+	/* chunks from the source thread (under the station's qm) */
 	uint8_t *chunks;
 	size_t chunk_len[CHUNK_QUEUE];
 	int qr, qw, qcount;
-	pthread_mutex_t qm;
-	pthread_cond_t qc;
 	unsigned chunk_drops;
+	double last_chunk_at;			/* written by the source thread: the receiver watchdog looks at it */
+	/* retuning (DSP thread): chunks still in flight from the old frequency are replaced by silence,
+	 * then the pipeline starts afresh */
+	int skip;
+	int fresh;
 	/* pipeline */
 	struct channel chan;
 	struct spectrum spec;
@@ -73,16 +89,49 @@ struct station
 	struct stereo st;
 	struct agc agc;
 	struct rds_state *rds;
-	struct flacenc *enc;
 	float mpx[MPX_MAX_OUT];
 	float audio[2 * (MPX_MAX_OUT / ST_DECIM)];
-	int32_t pcm[2 * (MPX_MAX_OUT / ST_DECIM)];
+	/* audio out */
+	float *ring;					/* RX_RING_FRAMES frames, interleaved L,R */
+	uint64_t produced;				/* frames written so far */
+	uint64_t tuned_at;				/* first frame demodulated from the current frequency */
+	unsigned chunks_done;			/* chunks since the last tuning */
+	/* quality: per-block noise readings since the last tuning (see stereo.h block_db) */
+	unsigned blocks_seen;
+	float qhist[RX_QHIST];
+	int qn, qpos;
+	unsigned rails, bytes;			/* ADC samples at the rails / all, since the last tuning */
+};
+
+struct station
+{
+	uint32_t freq;					/* the frequency it is received on now */
+	uint32_t home_freq;				/* the frequency it was started for */
+	struct station_config cfg;
+	FILE *dump;
+	pthread_t thread;
+	volatile int running;
+	pthread_mutex_t qm;				/* chunk queues, rx[].dev, the AF hand-over */
+	pthread_cond_t qc;
+	struct rx rx[2];
+	int act;						/* rx[act] feeds the output; rx[!act] is the AF probe when it has a device */
+	struct device *release[2];		/* receivers the DSP thread is done with; the HTTP thread closes them */
+	int nrelease;
+	struct af af;
+	/* output: frames of rx[act]'s ring -> FLAC */
+	uint64_t out_pos;				/* next frame of rx[act]'s ring to encode */
+	float out_gain, out_target;		/* mute ramp (single-receiver AF search) */
+	struct { int active, from, to, len; int64_t k; uint64_t start; } xf;	/* cross-fade: frame i of rx[from] = frame i + k of rx[to] */
+	struct flacenc *enc;
+	int32_t pcm[2 * 1024];
+	/* the RDS texts of the programme, kept across a change of frequency until the new one has its own */
+	char text_ps[RDS_PS_LEN * 3 + 1], text_rt[RDS_RT_LEN * 3 + 1];
+	uint16_t text_pi;
 	/* encoder output */
 	struct sbuf *flac_header;		/* fLaC marker + metadata, sent to every new client */
 	pthread_mutex_t hm;
 	uint64_t flac_bytes, flac_frames;
 	double started_at;
-	double last_chunk_at;			/* written by the source thread: the receiver watchdog looks at it */
 	/* what the log has reported so far (DSP thread only) */
 	struct { int pilot; float gain; int blend_class; unsigned rds_seq; double blend_at, summary_at; uint64_t flac_bytes; int warm;
 			 uint16_t pi; char ps[RDS_PS_LEN * 3 + 1], rt[RDS_RT_LEN * 3 + 1]; } logged;
@@ -94,15 +143,28 @@ struct station
 	/* stats */
 	double cpu_s, wall_s;
 	double cpu_percent;
-	unsigned chunks_done;
+	unsigned seconds;
 	int was_running;
 };
 
+static inline struct rx *station_rx(struct station *s) { return &s->rx[s->act]; }
+static inline struct device *station_device(struct station *s) { return s->rx[s->act].dev; }
+
 int station_start(struct station *s, struct device *dev, uint32_t freq, const struct station_config *cfg);
+/* stops the DSP thread and every receiver; closes the probe's and the released ones, but not the
+ * active receiver: the caller releases or reuses station_device() (fetch it before) */
 void station_stop(struct station *s);
 void station_add_client(struct station *s, struct client *c);
 void station_remove_client(struct station *s, struct client *c);
 void station_icy_title(struct station *s, char *out, size_t size);
 void station_json(struct station *s, struct jbuf *j);
 double station_latency_ms(struct station *s);
+
+/* the sources' sample callback; ctx is the struct device (its rx says which chain gets the chunk) */
+void station_on_chunk(const uint8_t *iq, size_t len, void *ctx);
+
+/* for af.c (DSP thread) */
+void rx_tune(struct station *s, struct rx *r, uint32_t freq, int offset_tune);
+float rx_quality(const struct rx *r, int *n);		/* median of the per-block noise readings since tuning, dB */
+void station_release_rx(struct station *s, struct rx *r);	/* hand its receiver to the HTTP thread to close */
 #endif

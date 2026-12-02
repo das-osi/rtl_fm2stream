@@ -1,0 +1,117 @@
+/*
+ * AF following: the station moves to whichever of its RDS alternative
+ * frequencies (same PI) is received clearly better.
+ *
+ * With a spare receiver (a second stick nobody uses at the moment) it is done
+ * in the background: every af_interval_s the spare stick is opened, measures
+ * the current frequency and the AFs one after the other (the noise reading of
+ * the stereo decoder, same stick for all, so the numbers compare), and is
+ * closed again. When an AF beats the current frequency by AF_BETTER_DB twice
+ * in a row, the spare stick stays on it, the two audio streams are aligned by
+ * cross-correlation (transmitters of one programme are not in sync, and two
+ * sticks deliver with different delays) and cross-faded; the old stick is
+ * then closed. Nothing is lost or repeated: when the new frequency's audio
+ * runs late the stream pauses for that long (the players' buffers cover it),
+ * when it runs early that much more is sent at once.
+ *
+ * With one receiver only, the AFs can only be checked by retuning it, which
+ * interrupts the programme; that is done only when the reception has been
+ * poor (cfg.af_poor_db) for AF_BAD_S seconds: the audio is faded out, the AFs are measured, the
+ * best one is kept (or the old frequency, if nothing is better) and the audio
+ * fades in again.
+ */
+#ifndef AF_H
+#define AF_H
+#include <stdint.h>
+
+#define AF_MAX_FREQS		26		/* the programme's frequencies we know (RDS allows 25 AFs) */
+#define AF_PER_CYCLE		6		/* AFs measured in one check */
+
+enum af_state
+{
+	AF_OFF,				/* disabled for this station */
+	AF_WAIT,			/* until the next check */
+	AF_REQUEST,			/* asked the HTTP thread for a spare receiver */
+	AF_MEASURE,			/* the spare receiver measures the current frequency and the AFs */
+	AF_CONFIRM,			/* ... and the winner against the current frequency once more */
+	AF_ALIGN,			/* the spare receiver runs on the winner; waiting for audio to align */
+	AF_XFADE,			/* cross-fading to it */
+	AF_HUNT_FADE,		/* single receiver: fading out */
+	AF_HUNT,			/* single receiver: measuring the AFs */
+	AF_HUNT_SETTLE,		/* single receiver: on the chosen frequency, waiting before fading in */
+};
+
+struct af_freq
+{
+	uint32_t freq;
+	float q_db;			/* noise reading of the last measurement (lower is better), 0 = not measured */
+	uint16_t pi;		/* PI found there at the last measurement, 0 = none */
+	double at;			/* when measured */
+	int how;			/* 1 = by the spare receiver, 2 = by retuning the only one */
+};
+
+struct af_meas
+{
+	struct rx *r;
+	uint32_t freq;
+	int offset_tune;			/* tuned 384 kHz off (spare receiver: its DC estimate has not settled) */
+	int min_chunks, max_chunks;	/* after the retune */
+	int gain_downs;				/* gain steps taken back for clipping */
+	int done;
+	float q_db;
+	uint16_t pi;
+};
+
+struct af
+{
+	int state;
+	uint16_t pi;					/* the programme's PI */
+	int pi_other;					/* seconds the current frequency has sent another PI */
+	struct af_freq f[AF_MAX_FREQS];	/* frequencies of the programme: home, current and the AF lists heard */
+	int nf;
+	double next_at;					/* next check (DSP thread clock, now_s()) */
+	double state_at;
+	/* hand-over with the HTTP thread, under the station's qm */
+	int want_probe;					/* DSP -> HTTP: open a free receiver as rx[!act] */
+	int probe_result;				/* HTTP -> DSP: 1 = attached, -1 = none free */
+	int give_up;					/* HTTP -> DSP: the probe's receiver is wanted for a station */
+	/* the check in progress */
+	uint32_t plan[AF_PER_CYCLE + 1];
+	int nplan, iplan;
+	float cur_db;					/* the current frequency, measured by the probe in this check */
+	uint32_t best;					/* the winner of the first round */
+	float best_db;
+	struct af_meas m;
+	int probe_gain;					/* tenths of dB the probe measures with */
+	double align_until;
+	double align_try_at;
+	/* reception of the active receiver, for the single-receiver search */
+	int bad_s;						/* seconds of poor reception in a row */
+	int bad_seen;					/* a check has been brought forward for this spell */
+	double hunt_after;				/* no single-receiver search before this time */
+	uint32_t hunt_from;
+	float hunt_from_db;
+	/* history */
+	int switches;
+	struct { uint32_t from, to; float from_db, to_db, offset_ms, score; double at; int how; } last;	/* how: 1 = cross-fade, 2 = retune */
+};
+
+struct station;
+struct rx;
+struct jbuf;
+
+void af_init(struct station *s);
+void af_second(struct station *s);					/* DSP thread, once a second */
+void af_chunk(struct station *s, struct rx *r);		/* DSP thread, after each processed chunk of either chain */
+void af_events(struct station *s, int probe_result, int give_up);	/* DSP thread: the HTTP thread's answers (see struct af) */
+void af_xfade_done(struct station *s, int from);	/* DSP thread: the output has moved from rx[from] to rx[act] */
+void af_json(struct station *s, struct jbuf *j);
+const char *af_state_name(int state);
+/*
+ * Audio alignment of two chains (DSP thread): finds k such that frame i of a's ring holds the same
+ * programme as frame i + k of b's ring. Returns 0 and fills k, the normalised correlation and how
+ * far b's audio runs ahead of a's (ms, negative = behind); -1 = too quiet, -2 = no match, -3 = not
+ * enough audio yet.
+ */
+int af_align(const struct rx *a, const struct rx *b, int64_t *k, float *score, float *lead_ms);
+#endif

@@ -37,6 +37,7 @@ struct rds_info
 	char ptyn[RDS_PS_LEN * 3 + 1];	/* programme type name (group 10A), UTF-8 */
 	int af_count;				/* alternative frequencies (group 0A), kHz; 0 = none known */
 	int af_khz[RDS_MAX_AF];
+	int af_seen[RDS_MAX_AF];	/* how often each was received: one bad block can invent an AF */
 	int af_total;				/* number announced by the station, 0 = unknown */
 	int ct_valid;				/* clock time (group 4A) received */
 	int ct_year, ct_month, ct_day, ct_hour, ct_min, ct_offset_min;	/* as transmitted: local time and its UTC offset */

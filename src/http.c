@@ -112,21 +112,121 @@ static void end_timed_streams(void)
 
 /* --- stations --- */
 
-static struct station *station_find(uint32_t freq)
+/*
+ * The station for a request: the one on that frequency, or one that was started there and has
+ * moved to an AF since (it carries the same programme). With af=0 in the request only a station
+ * without AF following on exactly that frequency will do.
+ */
+static struct station *station_find(uint32_t freq, int no_af)
 {
 	int i;
 	for (i = 0; i < MAX_STATIONS; i++)
-		if (H.active[i] && H.stations[i].freq == freq) return &H.stations[i];
+	{
+		struct station *s = &H.stations[i];
+		if (!H.active[i]) continue;
+		if (no_af ? (s->freq == freq && !s->cfg.af) : (s->freq == freq || (s->cfg.af && s->home_freq == freq))) return s;
+	}
 	return NULL;
 }
 
 static void station_destroy(struct station *s)
 {
-	struct device *d = s->dev;
+	struct device *d = station_device(s);
 	int i = (int) (s - H.stations);
 	station_stop(s);
-	device_release(d);
+	if (d) device_release(d);
 	H.active[i] = 0;
+}
+
+/* --- AF: spare receivers for the stations' checks --- */
+
+/* close what the DSP threads are done with */
+static void af_close_released(struct station *s)
+{
+	struct device *rel[2];
+	int n, i;
+	pthread_mutex_lock(&s->qm);
+	n = s->nrelease;
+	for (i = 0; i < n; i++) rel[i] = s->release[i];
+	s->nrelease = 0;
+	pthread_mutex_unlock(&s->qm);
+	for (i = 0; i < n; i++)
+	{
+		rel[i]->src.ops->stop(&rel[i]->src);
+		device_release(rel[i]);
+		LOGD("%s released by the AF check of %.1f MHz", rel[i]->name, s->home_freq / 1e6);
+	}
+}
+
+/* every second and on wake-ups: answer the stations that want a spare receiver */
+static void af_broker(void)
+{
+	int i;
+	for (i = 0; i < MAX_STATIONS; i++)
+	{
+		struct station *s = &H.stations[i];
+		struct device *d;
+		struct rx *p;
+		int want, attached = 0;
+		if (!H.active[i]) continue;
+		af_close_released(s);
+		pthread_mutex_lock(&s->qm);
+		want = s->af.want_probe;
+		s->af.want_probe = 0;
+		pthread_mutex_unlock(&s->qm);
+		if (!want) continue;
+		d = device_try_acquire();
+		p = &s->rx[!s->act];
+		pthread_mutex_lock(&s->qm);
+		if (d && !p->dev)
+		{
+			p->dev = d;
+			d->rx = p;
+			p->qr = p->qw = p->qcount = 0;
+			p->last_chunk_at = now_s();
+			attached = 1;
+		}
+		s->af.probe_result = attached ? 1 : -1;
+		pthread_cond_signal(&s->qc);
+		pthread_mutex_unlock(&s->qm);
+		if (d && !attached) { device_release(d); continue; }
+		if (attached && d->src.ops->start(&d->src, station_on_chunk, d))
+		{
+			LOGE("%s: cannot start it for the AF check", d->name);
+			pthread_mutex_lock(&s->qm);
+			if (p->dev == d) { p->dev = NULL; d->rx = NULL; }
+			pthread_mutex_unlock(&s->qm);
+			device_release(d);
+		}
+	}
+}
+
+/* a receiver is wanted and none is free: take the one an AF check is using */
+static int af_reclaim(void)
+{
+	int i, tries;
+	for (i = 0; i < MAX_STATIONS; i++)
+	{
+		struct station *s = &H.stations[i];
+		int busy;
+		if (!H.active[i]) continue;
+		pthread_mutex_lock(&s->qm);
+		busy = s->rx[!s->act].dev != NULL && s->af.state != AF_XFADE;
+		if (busy) { s->af.give_up = 1; pthread_cond_signal(&s->qc); }
+		pthread_mutex_unlock(&s->qm);
+		if (!busy) continue;
+		for (tries = 0; tries < 60; tries++)		/* the DSP thread answers within a chunk or two */
+		{
+			int n;
+			struct timespec nap = { 0, 5000000 };
+			pthread_mutex_lock(&s->qm);
+			n = s->nrelease;
+			pthread_mutex_unlock(&s->qm);
+			if (n) { af_close_released(s); return 1; }
+			nanosleep(&nap, NULL);
+		}
+	}
+	return 0;
 }
 
 /* the station without listeners that has been idle longest, or NULL */
@@ -150,11 +250,16 @@ static struct station *station_create(uint32_t freq, const struct station_config
 		 * for a reconnect: a request for another station wins (quick station change on one stick);
 		 * the receiver is handed over without closing it */
 		struct station *idle = station_find_idle();
-		if (!idle) return NULL;
-		LOGI("station %.1f MHz has no listeners, giving %s to %.1f MHz", idle->freq / 1e6, idle->dev->name, freq / 1e6);
-		d = idle->dev;
-		station_stop(idle);
-		H.active[idle - H.stations] = 0;
+		if (idle)
+		{
+			d = station_device(idle);
+			LOGI("station %.1f MHz has no listeners, giving %s to %.1f MHz", idle->freq / 1e6, d->name, freq / 1e6);
+			station_stop(idle);
+			H.active[idle - H.stations] = 0;
+		}
+		/* or the spare receiver of an AF check: a station comes first */
+		else if (af_reclaim()) d = device_acquire();
+		if (!d) return NULL;
 	}
 	for (i = 0; i < MAX_STATIONS; i++) if (!H.active[i]) break;
 	if (i == MAX_STATIONS) { device_release(d); return NULL; }
@@ -175,15 +280,15 @@ static void reap_idle_stations(void)
 		if (!H.active[i]) continue;
 		if (s->nclients == 0 && now - s->idle_since > H.cfg.idle_timeout_s)
 		{
-			LOGI("station %.1f MHz idle for %.0f s, releasing %s", s->freq / 1e6, H.cfg.idle_timeout_s, s->dev->name);
+			LOGI("station %.1f MHz idle for %.0f s, releasing %s", s->freq / 1e6, H.cfg.idle_timeout_s, station_device(s)->name);
 			station_destroy(s);
 		}
-		else if (now - s->last_chunk_at > RECEIVER_TIMEOUT_S)
+		else if (now - station_rx(s)->last_chunk_at > RECEIVER_TIMEOUT_S)
 		{
 			/* the stick stopped delivering (unplugged, USB error): drop the listeners so their players
 			 * reconnect, and close the receiver so the next request opens it afresh */
 			struct client *c, *next;
-			LOGE("station %.1f MHz: no samples from %s for %.0f s, receiver failed", s->freq / 1e6, s->dev->name, RECEIVER_TIMEOUT_S);
+			LOGE("station %.1f MHz: no samples from %s for %.0f s, receiver failed", s->freq / 1e6, station_device(s)->name, RECEIVER_TIMEOUT_S);
 			for (c = H.clients; c; c = next) { next = c->gnext; if (c->station == s) client_close(c, "receiver failed"); }
 			station_destroy(s);
 		}
@@ -247,6 +352,7 @@ static void parse_stream_options(const char *path, struct station_config *cfg)
 			else if (klen == 6 && !strncmp(key, "centre", 6)) cfg->offset_tune = v == 0;
 			else if (klen == 4 && !strncmp(key, "gain", 4) && v >= 0 && v <= 50) { cfg->agc = 0; cfg->gain_tenth_db = (int) (v * 10 + 0.5); }
 			else if (klen == 3 && !strncmp(key, "agc", 3)) cfg->agc = v != 0;
+			else if (klen == 2 && !strncmp(key, "af", 2)) cfg->af = v != 0;
 		}
 		q = amp;
 	}
@@ -350,6 +456,7 @@ static void handle_request(struct client *c)
 		sp.from_hz = sp.from_hz / 100000 * 100000;
 		if (sp.to_hz <= sp.from_hz) { send_simple(c, 400, "Bad Request", "text/plain", "to must be above from\n"); return; }
 		r = scan_running() ? 0 : scan_start(&sp);
+		if (r == -2 && af_reclaim()) r = scan_start(&sp);
 		if (r == -2) { send_simple(c, 503, "Service Unavailable", "text/plain", "no free receiver for a scan\n"); return; }
 		c->state = CL_WAIT;				/* answered when the scan finishes */
 		c->waiting_scan = 1;
@@ -387,7 +494,7 @@ static void handle_request(struct client *c)
 				"  /api/record/stop     ends the recording with ?id=<id>\n\n"
 				"Options when a station is started, e.g. /stream/100.4.flac?if=150&blend=0&gain=28:\n"
 				"  if=auto|40|60|80|110|150|200|250  IF bandwidth   blend=0|1  stereo blend   mono=1  mono\n"
-				"  gain=DB  fixed tuner gain (disables the AGC)   agc=0|1\n\n"
+				"  gain=DB  fixed tuner gain (disables the AGC)   agc=0|1   af=0  no AF following\n\n"
 				"Recording: /stream/100.4.flac?rec=<id> is sent as a download (name=<file name> names it) that\n"
 				"  /api/record/stop?id=<id> ends; minutes=N ends any stream by itself after N minutes.\n\n"
 				"Send 'Icy-MetaData: 1' to get the station name and RadioText as stream titles.\n");
@@ -398,9 +505,9 @@ static void handle_request(struct client *c)
 	if (strcmp(method, "GET") && strcmp(method, "HEAD")) { send_simple(c, 405, "Method Not Allowed", "text/plain", "GET only\n"); return; }
 
 	{
-		struct station *s = station_find(freq);
-		char hdr[640], rec_id[sizeof(c->rec_id)], rec_name[100], minutes[16], disposition[160] = "";
-		int n, is_rec;
+		char hdr[640], rec_id[sizeof(c->rec_id)], rec_name[100], minutes[16], disposition[160] = "", afw[8];
+		int n, is_rec, no_af = query_word(path, "af", afw, sizeof(afw)) && atoi(afw) == 0;
+		struct station *s = station_find(freq, no_af);
 		if (!s)
 		{
 			struct station_config cfg = H.cfg;
@@ -411,9 +518,9 @@ static void handle_request(struct client *c)
 		{
 			struct station_config cfg = H.cfg;
 			parse_stream_options(path, &cfg);
-			if (cfg.if_bw_khz != s->cfg.if_bw_khz || cfg.blend != s->cfg.blend || cfg.mono != s->cfg.mono || cfg.agc != s->cfg.agc || cfg.gain_tenth_db != s->cfg.gain_tenth_db)
-				LOGI("%s: options in %s ignored, %.1f MHz is already running (IF %d kHz%s, %s, blend %s)", c->peer, path, freq / 1e6,
-						s->chan.if_bw_khz, s->if_auto ? " auto" : "", s->cfg.agc ? "AGC" : "fixed gain", s->cfg.blend ? "on" : "off");
+			if (cfg.if_bw_khz != s->cfg.if_bw_khz || cfg.blend != s->cfg.blend || cfg.mono != s->cfg.mono || cfg.agc != s->cfg.agc || cfg.gain_tenth_db != s->cfg.gain_tenth_db || cfg.af != s->cfg.af)
+				LOGI("%s: options in %s ignored, %.1f MHz is already running (IF %d kHz%s, %s, blend %s, AF %s)", c->peer, path, freq / 1e6,
+						station_rx(s)->chan.if_bw_khz, station_rx(s)->if_auto ? " auto" : "", s->cfg.agc ? "AGC" : "fixed gain", s->cfg.blend ? "on" : "off", s->cfg.af ? "on" : "off");
 		}
 		if (!s)
 		{
@@ -455,6 +562,8 @@ static void handle_request(struct client *c)
 		station_add_client(s, c);
 		if (is_rec) LOGI("%s: recording %.1f MHz as %s%s%s (%d listener%s)", c->peer, freq / 1e6, rec_name, c->end_at > 0 ? ", minutes: " : "",
 				c->end_at > 0 ? minutes : "", s->nclients, s->nclients == 1 ? "" : "s");
+		else if (s->freq != freq) LOGI("%s: listening to %.1f MHz, on %.1f MHz now%s (%d listener%s)", c->peer, freq / 1e6, s->freq / 1e6,
+				c->wants_icy ? " with ICY" : "", s->nclients, s->nclients == 1 ? "" : "s");
 		else LOGI("%s: listening to %.1f MHz%s (%d listener%s)", c->peer, freq / 1e6, c->wants_icy ? " with ICY" : "",
 				s->nclients, s->nclients == 1 ? "" : "s");
 	}
@@ -541,6 +650,7 @@ static void *http_thread(void *arg)
 		}
 		end_timed_streams();
 		reap_idle_stations();
+		af_broker();
 	}
 	return NULL;
 }

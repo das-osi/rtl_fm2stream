@@ -213,6 +213,7 @@ static void *scan_thread(void *arg)
 				struct rds_info info;
 				struct timespec ts, te;
 				cfg.dump_mpx = NULL;
+				cfg.af = 0;
 				if (st && station_start(st, dev, freq, &cfg) == 0)
 				{
 					clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -220,16 +221,16 @@ static void *scan_thread(void *arg)
 					{
 						struct timespec nap = { 0, 100000000 };
 						nanosleep(&nap, NULL);
-						rds_get(st->rds, &info);
+						rds_get(st->rx[0].rds, &info);
 						clock_gettime(CLOCK_MONOTONIC, &te);
 						if ((info.pi && info.ps[0]) || te.tv_sec - ts.tv_sec + (te.tv_nsec - ts.tv_nsec) * 1e-9 > IDENT_MAX_S) break;
 					}
-					jb_key(&j, "pilot_db"); jb_num(&j, st->st.p19_db - st->st.n62_db);
-					jb_key(&j, "noise_db"); jb_num(&j, st->st.n62_db);
-					jb_key(&j, "stereo"); jb_bool(&j, st->st.pilot);
-					jb_key(&j, "if_bandwidth_khz"); jb_int(&j, st->chan.if_bw_khz);
-					jb_key(&j, "neighbour_khz"); jb_int(&j, st->nb_khz);
-					jb_key(&j, "neighbour_db"); jb_num(&j, st->nb_db);
+					jb_key(&j, "pilot_db"); jb_num(&j, st->rx[0].st.p19_db - st->rx[0].st.n62_db);
+					jb_key(&j, "noise_db"); jb_num(&j, st->rx[0].st.n62_db);
+					jb_key(&j, "stereo"); jb_bool(&j, st->rx[0].st.pilot);
+					jb_key(&j, "if_bandwidth_khz"); jb_int(&j, st->rx[0].chan.if_bw_khz);
+					jb_key(&j, "neighbour_khz"); jb_int(&j, st->rx[0].nb_khz);
+					jb_key(&j, "neighbour_db"); jb_num(&j, st->rx[0].nb_db);
 					snprintf(tmp, sizeof(tmp), "%04X", info.pi);
 					jb_key(&j, "pi"); jb_str(&j, info.pi ? tmp : "");
 					jb_key(&j, "ps"); jb_str(&j, info.ps);

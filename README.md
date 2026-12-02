@@ -3,7 +3,9 @@
 FM broadcast receiver for RTL-SDR sticks that streams stations as FLAC over
 HTTP, built to behave like a real tuner: software AGC, a selectable IF filter,
 noise-controlled stereo blend, an RDS decoder with the station name and
-RadioText delivered as ICY stream titles, and low latency.
+RadioText delivered as ICY stream titles, AF following (the station moves,
+seamlessly, to whichever of its alternative frequencies is received best),
+and low latency.
 
 Several sticks are supported, and they are shared with other programs: a
 stick is opened only when a station needs it and closed again a few seconds
@@ -72,10 +74,14 @@ A receiver is released a few seconds after its last listener leaves
       --tuner-bw KHZ    experimental: analog IF filter of the tuner (R820T: 350, 450, 550, 700, ...)
       --deemphasis US   de-emphasis time constant: 50 (Europe, default) or 75 (Americas, Korea)
       --idle S          release a receiver after S seconds without listeners (default 5)
+      --no-af           do not follow the RDS alternative frequencies
+      --af-interval S   check the AFs on a spare stick every S seconds (default 30)
+      --af-poor DB      noise reading above which reception counts as poor (default -33)
   -d, --device LIST     RTL-SDR sticks to use, by index or serial, comma separated (default: all)
       --max-sticks N    use at most N RTL-SDR sticks
       --file PATH       replay an rtl_sdr recording (1.536 MS/s u8 IQ) instead of a stick;
-                        may be given several times, one virtual receiver each
+                        may be given several times, one virtual receiver each;
+                        PATH@MHZ: the recordings form a band that --max-sticks receivers tune in
       --dump-mpx FILE   debug: write the demodulated MPX (float32, 192 kHz) to FILE
   -v, --verbose         debug logging
 ```
@@ -86,7 +92,8 @@ is): `/stream/100.4.flac?if=150&blend=0&gain=28` with
 `if=auto|40|60|80|110|150|200|250`, `blend=0|1`, `hiblend=0` (equal instead
 of frequency-dependent blend), `mono=1` (force mono, a DX listener's first
 move), `gain=DB` (fixed gain, disables the AGC), `agc=0|1`, `centre=0`
-(tune 384 kHz above the station) and `tbw=KHZ` (tuner filter, experimental).
+(tune 384 kHz above the station), `tbw=KHZ` (tuner filter, experimental) and
+`af=0` (no AF following: stay on this frequency).
 
 ### Status page, status JSON, band scan
 
@@ -134,6 +141,7 @@ their listeners:
     "frequency": 100400000, "device": "rtlsdr:0:00000001", "listeners": 1, "uptime_s": 7.0,
     "gain_db": 28.0, "agc": true, "if_bandwidth_khz": 250, "if_auto": true, "neighbour_khz": 200, "neighbour_db": -18.3,
     "pilot_db": 37.4, "noise_db": -56.3, "stereo_percent": 100.0,
+    "home_frequency": 100400000,
     "dsp_cpu_percent": 3.2, "chunk_queue": 0, "chunk_drops": 0,
     "latency_ms_estimate": 64.0, "flac_kbps": 897.8,
     "rds": { "synced": true, "pi": "D123", "ps": "EXAMPLE",
@@ -142,6 +150,9 @@ their listeners:
              "ecc": "E0", "country": "DE", "ptyn": "", "af_mhz": [100.4, 98.1, 103.3],
              "clock": "2026-12-01T13:05+01:00", "clock_age_s": 12.4,
              "groups": { "0A": 163, "1A": 11, "2A": 123, "4A": 1 } },
+    "af": { "enabled": true, "state": "waiting", "pi": "D123", "probe": "", "next_check_s": 12.0, "switches": 0,
+            "frequencies": [ { "mhz": 100.4, "current": true, "noise_db": -47.9, "pi": "D123", "age_s": 18.0, "by": "spare receiver" },
+                             { "mhz": 98.1, "noise_db": -41.2, "pi": "D123", "age_s": 16.0, "by": "spare receiver" } ] },
     "clients": [ { "peer": "192.168.0.10:45854", "icy": true, "queued_bytes": 0,
                    "sent_bytes": 786258, "connected_s": 7.0 } ]
   } ]
@@ -189,6 +200,59 @@ narrower filter's skirts do the same thing to the envelope). `if_level_db` is th
 signal level after the IF filter relative to full scale. `neighbour_khz`/`neighbour_db`
 is the strongest signal beyond +-75 kHz and its level relative to the wanted
 station (below -10 dB it is just the station's own sidebands).
+
+### AF following
+
+Like a car radio with RDS, a station follows its alternative frequencies:
+the RDS AF lists (method A, as received from the station, an AF counting once
+it has come in twice) name the other transmitters of the programme, and the
+station moves to one that is received clearly better.
+
+With a second stick that nobody uses at the moment, this happens in the
+background and without a gap. Every 30 s (`--af-interval`) the spare stick
+is opened, measures the current frequency and up to six AFs for about two
+seconds each (the stereo decoder's noise reading, all on the same stick, so
+the numbers compare; an AF that sends another PI is skipped, and left alone
+for ten minutes) and is closed again. An AF that is 3 dB better is measured
+once more against the current frequency; if it wins again, the spare stick
+stays on it, the two audio streams are aligned by cross-correlation and
+cross-faded over 85 ms, and the old stick is closed: the stations' roles have
+swapped. Transmitters of one programme are not in step (tens of ms are
+common), so the switch neither skips nor repeats anything: when the new
+frequency's audio runs late, the stream pauses for that long (the players'
+buffers cover it), when it runs early, that much more is sent at once (the
+players then lag the air by that much more). Up to 0.75 s either way is
+handled; beyond that, or in silence, it is not switched.
+
+The spare stick is only held for the check itself (about 2 s per frequency,
+the current one included) and given up at once when a station request or a band scan needs it, so
+it stays usable for other programs most of the time (a DAB decoder that
+opens it while it is free keeps it, and AF checks then wait). A longer
+`--af-interval` leaves it free for longer.
+
+With one stick only, checking an AF means retuning the stick that plays the
+programme. That is done only when the reception has been poor (noise reading
+above `--af-poor`, -33 dB, i.e. fully blended to mono with hiss) for 10 s,
+not more often than every two minutes: the audio fades out, each AF is
+measured for about a second, the best one is kept (or the old frequency, if
+nothing is 3 dB better) and the audio fades in again: about 1 s of silence
+per AF.
+
+The stream keeps its URL: `/stream/100.4.flac` stays the station after it
+has moved to 98.1, a new request for 98.1 joins it too, and the status shows
+both (`frequency`, `home_frequency`). The RDS texts and the ICY title stay
+as they were across the move. `?af=0` in the URL (or `--no-af`) keeps a
+station on its frequency; with `af=0` a request for 98.1 also gets a station
+of its own rather than the one that moved there.
+
+The `af` object of a station in the status: `state` (`waiting`,
+`measuring`, `confirming`, `aligning`, `cross-fading`; with one stick
+`fading out`, `searching`, `settling`), the PI followed, the stick used
+for the check (`probe`), every known frequency of the programme with its last
+measurement (`noise_db`, lower is better; `pi`; `by`: spare receiver or
+retune) and the `last_switch` (from, to, both noise readings, how, and for a
+cross-fade the audio offset and the correlation found). The log has a line
+for every switch; `-v` adds every measurement.
 
 ### Log
 
@@ -321,6 +385,23 @@ one arrives, so titles do not flicker between RadioText rotations.
 loop as a virtual receiver, so everything except the tuner can be tested on
 any machine. `tools/` has the synthetic signal generator and the measurement
 script used for the table above.
+
+For AF following, recordings given as `--file PATH@MHZ` form a band: each
+stands for the transmitter on that frequency, and `--max-sticks` virtual
+receivers (default: one per file) tune between them, all in step with one
+clock, with receiver noise where nothing was recorded. `tools/synth_af.py`
+makes transmitters of one programme with RDS (PI, PS, RadioText, AF list),
+each with its own noise and audio delay, and `tools/af_check.py` checks a
+captured stream for skips, repeats and breaks against that programme:
+
+```
+python3 tools/synth_af.py home.bin --af 100.4 98.1 103.3 --noise 0.3 --ref ref.f32
+python3 tools/synth_af.py af.bin --af 100.4 98.1 103.3 --noise 0.05 --delay-ms 40
+python3 tools/synth_af.py other.bin --pi D3C2 --ps OTHER --af 103.3 --programme 2
+rtl_fm2stream --max-sticks 2 --af-interval 10 --file home.bin@100.4 --file af.bin@98.1 --file other.bin@103.3 &
+curl -s -m 40 -o cap.flac http://localhost:2346/stream/100.4.flac
+flac -d cap.flac && python3 tools/af_check.py cap.wav ref.f32
+```
 
 ## License
 
