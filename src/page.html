@@ -211,10 +211,12 @@ function afInfo(s) {
   if (a.checking_mhz) st += ' ' + f1(a.checking_mhz);
   if (a.probe) st += ' on ' + esc(a.probe);
   const others = (a.frequencies || []).filter(f => !f.current), held = others.filter(f => f.hold_s);
-  if (a.state === 'waiting' && a.candidates === 0 && !others.length)
+  if (a.state === 'waiting' && a.candidates === 0 && !others.length) {
+    const rdsOff = !(s.rds && s.rds.synced);
     st = '<span title="The station\'s RDS has not sent a list of alternative frequencies (group 0A) since it was tuned in'
-      + (s.if_bandwidth_khz <= 80 ? '; at ' + s.if_bandwidth_khz + ' kHz IF there is no RDS at all (the filter cuts the 57 kHz subcarrier), so none can come in until the IF widens' : '') + '.">AF: no alternative frequencies known'
-      + (s.if_bandwidth_khz <= 80 ? ' (no RDS at ' + s.if_bandwidth_khz + ' kHz IF)' : ' yet') + '</span>';
+      + (rdsOff ? '; RDS is not being received at the moment' + (s.if_bandwidth_khz <= 110 ? ' (the ' + s.if_bandwidth_khz + ' kHz IF cuts into it)' : '') : '; some stations send none') + '.">AF: no alternative frequencies known'
+      + (rdsOff ? ' (no RDS reception)' : ' yet') + '</span>';
+  }
   else if (a.state === 'waiting' && a.candidates === 0 && held.length)
     st = 'AF: nothing to check, every AF on hold (next free in ' + Math.ceil(Math.min(...held.map(f => f.hold_s)) / 60) + ' min)';
   else if (a.state === 'waiting' && a.spare === false)

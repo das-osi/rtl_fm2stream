@@ -143,7 +143,7 @@ static void meas_start(struct station *s, struct rx *r, uint32_t freq, int offse
 	m->q_db = 0;
 	m->pi = 0;
 	m->narrowed = m->phase = 0;
-	r->if_floor = 150;			/* the PI is wanted: no RDS at 80 kHz and below (a neighbour 100 kHz away would get 60) */
+	r->if_floor = 150;			/* the PI is wanted: narrower filters cut into RDS (a weak AF: none at 80 kHz; a neighbour 100 kHz away would get 60) */
 	rx_tune(s, r, freq, offset_tune);
 }
 

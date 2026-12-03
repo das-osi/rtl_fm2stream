@@ -244,9 +244,10 @@ background and without a gap. From time to time the spare stick is opened,
 measures the current frequency and up to six AFs for about two seconds each
 (the stereo decoder's noise reading, all on the same stick, so the numbers
 compare) and is closed again. Each frequency is read in two steps: first
-the PI, with the IF at 150 kHz or wider (at 80 kHz and below there is no
-RDS, so an AF with a strong neighbour 100 kHz away, which gets 60 kHz,
-would always count as "nothing there"), then the noise at the width the
+the PI, with the IF at 150 kHz or wider (narrower filters cut into RDS: on
+a weak AF it no longer decodes at 80 kHz, and an AF with a strong neighbour
+100 kHz away, which gets 60 kHz, would mostly count as "nothing there"),
+then the noise at the width the
 station would get on that frequency (the noise reading itself is the same
 at any width, but through 150 kHz such a neighbour would make the AF read
 -32 dB where it plays at -45). How often depends on the reception: every 30 s
@@ -446,8 +447,12 @@ noise probe above -27 dB for five seconds) gets 110 kHz; above the threshold
 the IF width does not change the noise, so it is not narrowed for that.
 Narrowing happens at once, widening after five clean seconds with
 6 dB of hysteresis; the filters are cross-faded so the switch is silent. At 80 kHz and below the stereo subcarrier's sidebands are cut, so those
-settings play mono (like a real tuner's narrow mode); RDS at 57 kHz is lost
-too. The choice and the neighbour are logged and shown in the status.
+settings play mono (like a real tuner's narrow mode). RDS at 57 kHz suffers
+too, how much depends on the signal: on the synthetic test signal (blocks
+decoded in 10 s) a strong station decodes perfectly at 110 and 80 kHz and
+not at 60, a weak one (noise -33 dB) about half as well at 110 kHz as at
+250 and not at 80; a real station at 60 kHz still delivered its PI and AF
+list. The choice and the neighbour are logged and shown in the status.
 
 With a speech-like neighbour 20 dB stronger (`tools/synth_mpx.py --neighbour
 100 20`): 250 kHz locks onto the neighbour, 60 kHz gives the wanted station

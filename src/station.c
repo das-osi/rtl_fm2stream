@@ -180,7 +180,7 @@ static void auto_if_update(struct rx *s)
 		else if (s->st.n21_db < s->weak_ref_db - WEAK_RECOVER_DB) s->weak_ref_db = 0;	/* better now: let the other rules widen it */
 		else if (wide > 110) wide = 110;
 	}
-	/* an AF measurement needs the PI: RDS decodes about half as well at 110 kHz and not at all at 80 and below
+	/* an AF measurement needs the PI: on a weak signal RDS decodes about half as well at 110 kHz and not at 80
 	   (the noise reading itself is the same at any width) */
 	s->if_natural = narrow < current ? narrow : current;
 	if (narrow < s->if_floor) narrow = s->if_floor;

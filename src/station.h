@@ -79,7 +79,7 @@ struct rx
 	struct channel chan;
 	struct spectrum spec;
 	int if_auto;
-	int if_floor;					/* AF measurements: no narrower than this (below 150 kHz RDS suffers, at 80 and less it is gone) */
+	int if_floor;					/* AF measurements: no narrower than this (below 150 kHz RDS suffers, on a weak signal badly) */
 	int if_natural;					/* the width the rules would choose without the floor (0 = not decided yet) */
 	int if_wider_count;				/* consecutive evaluations that allowed a wider IF */
 	int nb_khz;						/* strongest adjacent station: offset and level relative to the wanted signal */
