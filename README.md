@@ -371,6 +371,24 @@ it further (table in `station.c`, measured with `tools/synth_mpx.py
 | up to 125 kHz        | +5 dB or more                 | 40 kHz  |
 | 126..165 kHz         | +5 dB or more                 | 110 kHz |
 | 126..165 kHz         | +15 dB or more                | 60 kHz  |
+| about 200 kHz        | about +5 dB or more           | 200 kHz |
+| about 200 kHz        | about +22 dB or more          | 150 kHz |
+
+A neighbour 200 kHz away has its carrier just outside the spectrum, so only
+its near sideband is seen, at about +-177 kHz and 4 dB below its real level
+(plus its carrier folded to the other side, about -+187 kHz, which is
+harmless); how much of it shows depends on its programme. So its strongest
+reading is held, decaying by 0.5 dB a second, and the thresholds above apply
+to its real level. Against a stereo station, the neighbour carrying
+speech-like programme (THD+N, `tools/synth_mpx.py --neighbour 200 N`):
+
+| neighbour  | 250 kHz | 200 kHz | 150 kHz | 110 kHz | automatic        |
+|-----------:|--------:|--------:|--------:|--------:|------------------|
+| 0 dB       | -53 dB  | -55 dB  | -48 dB  | -46 dB  | 250 kHz, -53 dB  |
+| +10 dB     | -22 dB  | -53 dB  | -48 dB  | -46 dB  | 200 kHz, -53 dB  |
+| +19 dB     | -11 dB  | -49 dB  | -47 dB  | -46 dB  | 200 kHz, -49 dB  |
+| +25 dB     | -6 dB   | -31 dB  | -44 dB  | -46 dB  | 150 kHz, -44 dB  |
+
 
 A station close to the FM threshold (62 kHz
 noise probe above -27 dB for five seconds) gets 110 kHz; above the threshold

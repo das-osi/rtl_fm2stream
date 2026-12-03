@@ -93,6 +93,23 @@ static int if_cap_for_neighbour(int nb_khz, float nb_db, float thresh_db, int sl
 	return 250;
 }
 
+/*
+ * A neighbour on the next channel (200 kHz, the usual spacing): its carrier lies outside the
+ * +-192 kHz the spectrum shows, so what is seen is its near sideband (read at about +-177 kHz,
+ * some 4 dB below its real level) and its carrier folded back to the other side by the
+ * decimation (about -+187 kHz, 9 dB low; harmless, the IF filters end at 125 kHz). How much of
+ * the sideband shows depends on how loud the neighbour's programme is, so the strongest
+ * reading is held and decays slowly (far_db); otherwise its quiet moments open the filter
+ * and its loud ones crackle through (250 kHz against a neighbour 19 dB stronger: THD+N
+ * -11 dB; 200 kHz -48 dB; with it 25 dB stronger 200 kHz -31 dB, 150 kHz -44 dB).
+ */
+static int if_cap_for_far(float far_db, float thresh_db)
+{
+	if (far_db >= thresh_db + 18) return 150;
+	if (far_db >= thresh_db + 1) return 200;
+	return 250;
+}
+
 static void set_if(struct rx *s, int bw)
 {
 	channel_set_if_bandwidth(&s->chan, bw);
@@ -114,9 +131,15 @@ static void auto_if_update(struct rx *s)
 	narrow = channel_auto_if(power, AUTO_IF_MARGIN_DB, &s->nb_khz, &s->nb_db);
 	wide = channel_auto_if(power, AUTO_IF_MARGIN_DB + AUTO_IF_WIDEN_EXTRA_DB, NULL, NULL);
 	snprintf(nbtxt, sizeof(nbtxt), "neighbour at %+d kHz, %+.0f dB", s->nb_khz, s->nb_db);
+	s->far_db -= 0.5f;								/* once a second */
+	if (abs(s->nb_khz) > 165 && s->nb_db > s->far_db) s->far_db = s->nb_db;
 	cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, 0.0f, 0);
 	if (cap < narrow) { narrow = cap; why = nbtxt; }
+	cap = if_cap_for_far(s->far_db, 0.0f);
+	if (cap < narrow) { narrow = cap; snprintf(nbtxt, sizeof(nbtxt), "neighbour 200 kHz away, %+.0f dB", s->far_db); why = nbtxt; }
 	cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, -6.0f, 10);		/* 6 dB and 10 kHz of hysteresis before widening */
+	if (cap < wide) wide = cap;
+	cap = if_cap_for_far(s->far_db, -6.0f);
 	if (cap < wide) wide = cap;
 	/*
 	 * A weak station is mono anyway, and a narrower IF lets less noise through the discriminator.
@@ -278,7 +301,7 @@ static void rx_reset_chain(struct station *s, struct rx *r)
 	r->multipath_percent = 0;
 	r->if_wider_count = r->weak_count = 0;
 	r->weak_ref_db = 0;
-	r->nb_khz = 0; r->nb_db = -99;
+	r->nb_khz = 0; r->nb_db = -99; r->far_db = -99;
 	r->if_level_db = -60; r->ripple_percent = 0;
 	r->blocks_seen = 0;
 	r->qn = r->qpos = 0;
