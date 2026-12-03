@@ -106,6 +106,7 @@ struct rx
 	float qhist[RX_QHIST];
 	int qn, qpos;
 	unsigned rails, bytes;			/* ADC samples at the rails / all, since the last tuning */
+	int peak;						/* the largest ADC sample (of 128) since the last tuning */
 	/* what the stick sees around the station, once a second (for the status page; see wide_update) */
 	float wide_pow[WIDE_N];			/* smoothed power per 3 kHz bin, tuner centre at WIDE_N / 2 */
 	int8_t wide_db[WIDE_SHOW];		/* 6 kHz bins, dB relative to the station's own peak level */

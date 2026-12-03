@@ -332,6 +332,7 @@ static void rx_reset_chain(struct station *s, struct rx *r)
 	r->blocks_seen = 0;
 	r->qn = r->qpos = 0;
 	r->rails = r->bytes = 0;
+	r->peak = 0;
 	r->chunks_done = 0;
 	r->tuned_at = r->produced;
 	agc_retuned(&r->agc);
@@ -417,7 +418,17 @@ static void rx_process(struct station *s, struct rx *r, const uint8_t *chunk, si
 		return;
 	}
 	if (r->fresh) { rx_reset_chain(s, r); r->fresh = 0; }
-	for (i = 0; i < len; i++) r->rails += chunk[i] == 0 || chunk[i] == 255;
+	{
+		int lo = 255, hi = 0;
+		for (i = 0; i < len; i++)
+		{
+			r->rails += chunk[i] == 0 || chunk[i] == 255;
+			if (chunk[i] < lo) lo = chunk[i];
+			if (chunk[i] > hi) hi = chunk[i];
+		}
+		if (hi - 127 > r->peak) r->peak = hi - 127;
+		if (128 - lo > r->peak) r->peak = 128 - lo;
+	}
 	r->bytes += (unsigned) len;
 	if (r->chunks_done == 13 || (r->chunks_done > 13 && (r->chunks_done - 13) % 94 == 0)) wide_update(r, chunk, len);	/* once a second, just before the IF decision */
 	agc_process(&r->agc, chunk, len);

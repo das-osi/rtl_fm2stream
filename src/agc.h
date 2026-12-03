@@ -21,6 +21,7 @@ struct agc
 	float noise_ref;		/* reading when the last step up was made */
 	int check_in;			/* seconds until that step is judged, 0 = none pending */
 	int up_blocked;			/* seconds during which no further step up is tried */
+	int quiet_log;			/* gain changes at debug level (an AF check's spare stick) */
 };
 
 void agc_init(struct agc *a, struct source *src, int enabled, int start_tenth_db, int max_tenth_db, int quiet);

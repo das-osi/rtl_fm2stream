@@ -16,7 +16,8 @@ static void apply(struct agc *a, int index, const char *why)
 	if (index >= a->src->gain_count) index = a->src->gain_count - 1;
 	while (index > 0 && a->src->gains[index] > a->max_gain) index--;
 	if (index == a->index) return;
-	LOGI("%s: gain %.1f -> %.1f dB (%s)", a->src->name, a->src->gains[a->index] / 10.0, a->src->gains[index] / 10.0, why);
+	if (a->quiet_log) LOGD("%s: gain %.1f -> %.1f dB (%s)", a->src->name, a->src->gains[a->index] / 10.0, a->src->gains[index] / 10.0, why);
+	else LOGI("%s: gain %.1f -> %.1f dB (%s)", a->src->name, a->src->gains[a->index] / 10.0, a->src->gains[index] / 10.0, why);
 	a->index = index;
 	a->src->ops->set_gain(a->src, a->src->gains[index]);
 	a->hold = HOLD_CHUNKS;
@@ -29,6 +30,7 @@ void agc_init(struct agc *a, struct source *src, int enabled, int start_tenth_db
 	memset(a, 0, sizeof(*a));
 	a->src = src;
 	a->max_gain = max_tenth_db;
+	a->quiet_log = quiet;
 	if (src->gain_count < 1) return;
 	for (i = 0; i < src->gain_count; i++)
 		if (abs(src->gains[i] - start_tenth_db) < abs(src->gains[best] - start_tenth_db)) best = i;

@@ -38,6 +38,8 @@ extern void http_wake(void);
 #define MEAS_NARROW_MIN		47		/* ... then at least 0.5 s of readings (5 blocks) */
 #define CLIP_CHECK_CHUNKS	24		/* the spare receiver checks the ADC for clipping after 0.25 s */
 #define CLIP_LIMIT			0.0005
+#define MEAS_PEAK_UP		64		/* the spare receiver: below this peak (of 128), more gain for a weak AF, */
+#define MEAS_UP_MAX_DB		12.0	/* up to this much more than the station runs at, in one go */
 #define ALIGN_TIMEOUT_S		12.0
 #define XF_FRAMES			4096	/* cross-fade, 85 ms */
 
@@ -291,7 +293,9 @@ static void meas_start(struct station *s, struct rx *r, uint32_t freq, int offse
 	m->min_chunks = min_chunks;
 	m->max_chunks = max_chunks;
 	m->done = 0;
-	m->gain_downs = 0;
+	m->gain_downs = m->gain_ups = 0;
+	/* every frequency starts at the station's gain (the last one may have stepped it) */
+	if (r != station_rx(s) && r->dev && r->dev->src.gain_count) agc_init(&r->agc, &r->dev->src, 0, s->af.probe_gain, s->cfg.max_gain_tenth_db, 1);
 	m->q_db = 0;
 	m->pi = 0;
 	m->narrowed = m->phase = 0;
@@ -320,6 +324,27 @@ static void meas_step(struct station *s, struct rx *r)
 		r->if_floor = 150;
 		rx_tune(s, r, m->freq, m->offset_tune);		/* and measure again */
 		return;
+	}
+	/* and a weak one gets more gain than the station runs at, as it would once it plays there (that gain is
+	   often held down by strong neighbours of the current frequency, and at low gain the tuner's own
+	   noise hides a weak AF): up to MEAS_UP_MAX_DB, keeping 6 dB of headroom like the AGC */
+	if (r != station_rx(s) && r->chunks_done == CLIP_CHECK_CHUNKS && !m->gain_ups && !m->gain_downs && r->peak > 0 && r->peak < MEAS_PEAK_UP
+			&& r->agc.src && r->agc.src->gain_count > 1)
+	{
+		double room = 20.0 * log10((double) MEAS_PEAK_UP / r->peak);
+		int target = agc_gain(&r->agc) + (int) lrint(10.0 * (room < MEAS_UP_MAX_DB ? room : MEAS_UP_MAX_DB)), j, steps = 0;
+		for (j = r->agc.index + 1; j < r->agc.src->gain_count && r->agc.src->gains[j] <= target; j++) steps++;
+		if (steps)
+		{
+			char why[80];
+			snprintf(why, sizeof(why), "AF check, peak %d/128 on %.1f MHz", r->peak, mhz(m->freq));
+			agc_step(&r->agc, steps, why);
+			m->gain_ups++;
+			m->narrowed = m->phase = 0;
+			r->if_floor = 150;
+			rx_tune(s, r, m->freq, m->offset_tune);
+			return;
+		}
 	}
 	/*
 	 * Two things are read: the PI, which needs RDS and so an IF of 150 kHz or more (if_floor), and the

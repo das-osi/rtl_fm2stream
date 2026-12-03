@@ -61,6 +61,7 @@ struct af_meas
 	int narrowed;				/* chunk count when the IF was narrowed to the station's own width, 0 = not */
 	int phase;					/* 0: PI (at 150 kHz or wider), 1: noise (at the width the station would use)*/
 	int gain_downs;				/* gain steps taken back for clipping */
+	int gain_ups;				/* steps up for headroom (once) */
 	int done;
 	float q_db;
 	uint16_t pi;
