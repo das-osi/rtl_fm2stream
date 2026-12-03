@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#include <time.h>
 #include <rtl-sdr.h>
 #include "source.h"
 #include "log.h"
@@ -15,6 +16,9 @@ struct rtl_priv
 	pthread_t thread;
 	pthread_mutex_t tuner_m;
 	volatile int running;
+	volatile int stopping;		/* rtl_stop() wants the stream ended */
+	volatile int finished;		/* rtlsdr_read_async() has returned */
+	int started;				/* the thread exists and has to be joined */
 	iq_callback_t cb;
 	void *ctx;
 	uint32_t applied_bw;
@@ -24,6 +28,7 @@ static void rtl_cb(unsigned char *buf, uint32_t len, void *ctx)
 {
 	struct source *s = ctx;
 	struct rtl_priv *p = s->priv;
+	if (p->stopping) { rtlsdr_cancel_async(p->dev); return; }	/* from inside the stream: always heard */
 	if (p->running) p->cb(buf, len, p->ctx);
 }
 
@@ -32,9 +37,10 @@ static void *rtl_thread(void *arg)
 	struct source *s = arg;
 	struct rtl_priv *p = s->priv;
 	rtlsdr_reset_buffer(p->dev);
-	rtlsdr_read_async(p->dev, rtl_cb, s, USB_BUFFERS, SOURCE_CHUNK_BYTES);
-	if (p->running) LOGE("%s: USB stream ended unexpectedly", s->name);
+	if (!p->stopping) rtlsdr_read_async(p->dev, rtl_cb, s, USB_BUFFERS, SOURCE_CHUNK_BYTES);
+	if (p->running && !p->stopping) LOGE("%s: USB stream ended unexpectedly", s->name);
 	p->running = 0;
+	p->finished = 1;
 	return NULL;
 }
 
@@ -43,17 +49,34 @@ static int rtl_start(struct source *s, iq_callback_t cb, void *ctx)
 	struct rtl_priv *p = s->priv;
 	p->cb = cb;
 	p->ctx = ctx;
+	p->stopping = p->finished = 0;
 	p->running = 1;
-	return pthread_create(&p->thread, NULL, rtl_thread, s) ? -1 : 0;
+	if (pthread_create(&p->thread, NULL, rtl_thread, s)) { p->running = 0; return -1; }
+	p->started = 1;
+	return 0;
 }
 
+/*
+ * rtlsdr_cancel_async() is ignored while the stream is still starting up, and a stream started
+ * after that runs until the next cancel: so cancel until the reader has returned (the callback
+ * cancels too, from inside the stream, as soon as the first transfer arrives).
+ */
 static void rtl_stop(struct source *s)
 {
 	struct rtl_priv *p = s->priv;
-	if (!p->running) return;
+	int i;
+	if (!p->started) return;
 	p->running = 0;
-	rtlsdr_cancel_async(p->dev);
+	p->stopping = 1;
+	for (i = 0; !p->finished; i++)
+	{
+		struct timespec nap = { 0, 10000000 };
+		rtlsdr_cancel_async(p->dev);
+		nanosleep(&nap, NULL);
+		if (i == 300) LOGE("%s: the USB stream does not stop", s->name);
+	}
 	pthread_join(p->thread, NULL);
+	p->started = 0;
 }
 
 static int rtl_set_freq(struct source *s, uint32_t hz)

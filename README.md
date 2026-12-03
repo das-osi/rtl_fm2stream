@@ -108,7 +108,11 @@ station down or up, like a car radio: a free stick measures from the current
 frequency onwards, only as far as the next channel that stands out (the band
 scan's rule), wrapping at the band edges, while the station keeps playing;
 that takes well under a second (`/api/seek?from=MHZ&dir=1|-1`). With no free
-stick it steps through the last band scan's stations instead. The last scan's
+stick the page stops its playback, the station's own stick seeks (a seek may
+take the stick of a station without listeners, like a new station may) and the
+page plays what it found, or the old station again; only when even that stick
+is wanted elsewhere (another listener, a recording) does it step through the
+last band scan's stations. The last scan's
 result is kept by the server (`/api/scan/last`), so it is there again after a
 reload or on another device. A running scan shows its progress
 (captures while it measures the band, then station by station with the time

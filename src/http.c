@@ -448,6 +448,17 @@ static void handle_request(struct client *c)
 		sp.start_hz = (uint32_t) (from * 10 + 0.5) * 100000u;
 		r = scan_start(&sp);
 		if (r == -2 && af_reclaim()) r = scan_start(&sp);
+		if (r == -2)
+		{
+			/* a station nobody listens to any more (the page stops its own playback to seek with its stick) */
+			struct station *idle = station_find_idle();
+			if (idle)
+			{
+				LOGI("station %.1f MHz has no listeners, seeking with %s", idle->freq / 1e6, station_device(idle)->name);
+				station_destroy(idle);
+				r = scan_start(&sp);
+			}
+		}
 		if (r == -2) { send_simple(c, 503, "Service Unavailable", "text/plain", "no free receiver to seek with\n"); return; }
 		if (r == -1) { send_simple(c, 409, "Conflict", "text/plain", "a band scan is running\n"); return; }
 		c->state = CL_WAIT;

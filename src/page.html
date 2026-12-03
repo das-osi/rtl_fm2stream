@@ -107,27 +107,33 @@ function nowShow() {
   const ps = (live && live.rds && live.rds.ps || sc && sc.ps || '').trim();
   $('nowname').textContent = ps + (live && live.frequency !== live.home_frequency ? ' (on ' + f1(live.frequency / 1e6) + ')' : '');
 }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function seekUrl(cur, dir) { return '/api/seek?from=' + f1(cur) + '&dir=' + dir; }
 async function seek(dir) {
-  const cur = playing ?? parseFloat($('mhz').value), btns = document.querySelectorAll('#player button');
+  const cur = playing ?? parseFloat($('mhz').value), btns = document.querySelectorAll('#player button'), a = $('audio');
   btns.forEach(b => b.disabled = true);
   $('seekmsg').textContent = 'seeking ' + (dir > 0 ? 'up' : 'down') + '…';
   try {
-    /* measured now, on a free stick, while this station keeps playing */
-    const r = await fetch('/api/seek?from=' + f1(cur) + '&dir=' + dir, {cache: 'no-store'});
+    /* with a free stick: measured now while this station keeps playing */
+    let r = await fetch(seekUrl(cur, dir), {cache: 'no-store'});
+    if (r.status === 503) {
+      /* none free: stop playing, so that this station's stick can seek, then play what it found */
+      a.pause(); a.removeAttribute('src'); a.load();
+      for (let i = 0; i < 12 && r.status === 503; i++) { await sleep(250); r = await fetch(seekUrl(cur, dir), {cache: 'no-store'}); }
+    }
     if (r.ok) {
       const d = await r.json();
       if (d.mhz) { $('seekmsg').textContent = ''; play(d.mhz); }
-      else $('seekmsg').textContent = 'no other station found';
+      else { $('seekmsg').textContent = 'no other station found'; if (!a.getAttribute('src')) play(cur); }
       return;
     }
-    /* no free stick (or a band scan runs): the stations of the last scan */
+    /* still no stick (another listener or a recording keeps it, or a band scan runs): the last scan's stations */
     const why = (await r.text()).trim();
-    const fs = [...new Set(scanStations.map(s => Math.round(s.mhz * 10) / 10))].sort((a, b) => a - b);
-    if (!fs.length) { $('seekmsg').textContent = 'cannot seek: ' + why; return; }
-    const next = dir > 0 ? (fs.find(f => f > cur + 0.05) ?? fs[0]) : ([...fs].reverse().find(f => f < cur - 0.05) ?? fs[fs.length - 1]);
-    play(next);
+    const fs = [...new Set(scanStations.map(s => Math.round(s.mhz * 10) / 10))].sort((x, y) => x - y);
+    if (!fs.length) { $('seekmsg').textContent = 'cannot seek: ' + why; if (!a.getAttribute('src')) play(cur); return; }
+    play(dir > 0 ? (fs.find(f => f > cur + 0.05) ?? fs[0]) : ([...fs].reverse().find(f => f < cur - 0.05) ?? fs[fs.length - 1]));
     $('seekmsg').textContent = 'from the last scan (' + why + ')';
-  } catch (e) { $('seekmsg').textContent = 'seek failed: ' + e.message; }
+  } catch (e) { $('seekmsg').textContent = 'seek failed: ' + e.message; if (!a.getAttribute('src')) play(cur); }
   finally { btns.forEach(b => b.disabled = false); }
 }
 /* recording: a second stream of the station that the browser saves as a download, so it goes to the

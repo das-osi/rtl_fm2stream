@@ -457,6 +457,7 @@ void af_second(struct station *s)
 	{
 	case AF_WAIT:
 		if (!a->pi) break;
+		if (!s->nclients) break;		/* kept warm for a reconnect only: no check (its stick may go any moment) */
 		if (a->bad_s >= AF_BAD_S && !a->bad_seen)
 		{
 			/* poor for a while: check now rather than at the next turn */
