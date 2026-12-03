@@ -50,6 +50,8 @@ static void usage(const char *prog)
 		"      --af-poor DB      noise reading above which reception counts as poor (default -33):\n"
 		"                        after 10 s of it the AFs are checked at once, and with no spare\n"
 		"                        stick the only one searches them (the audio pauses meanwhile)\n"
+		"      --af-reg          follow only the exact PI (a car radio's REG on); by default a\n"
+		"                        regional variant of the programme counts too (REG off)\n"
 		"  -d, --device LIST     RTL-SDR sticks to use, by index or serial, comma separated (default: all)\n"
 		"      --max-sticks N    use at most N RTL-SDR sticks\n"
 		"      --file PATH       replay an rtl_sdr recording (1.536 MS/s u8 IQ) instead of a stick;\n"
@@ -66,9 +68,9 @@ int main(int argc, char **argv)
 	static const struct option opts[] = {
 		{ "port", 1, 0, 'p' }, { "bind", 1, 0, 'b' }, { "gain", 1, 0, 'g' }, { "max-gain", 1, 0, 'G' },
 		{ "if-bw", 1, 0, 'I' }, { "flac-level", 1, 0, 'L' }, { "flac-block", 1, 0, 'B' }, { "no-blend", 0, 0, 'N' }, { "mono", 0, 0, 'm' }, { "flat-blend", 0, 0, 1001 }, { "tuner-bw", 1, 0, 1002 }, { "offset-tune", 0, 0, 1003 }, { "deemphasis", 1, 0, 'E' },
-		{ "idle", 1, 0, 'T' }, { "max-sticks", 1, 0, 'M' }, { "device", 1, 0, 'd' }, { "file", 1, 0, 'F' }, { "dump-mpx", 1, 0, 'D' }, { "verbose", 0, 0, 'v' }, { "no-af", 0, 0, 1004 }, { "af-interval", 1, 0, 1005 }, { "af-poor", 1, 0, 1006 },
+		{ "idle", 1, 0, 'T' }, { "max-sticks", 1, 0, 'M' }, { "device", 1, 0, 'd' }, { "file", 1, 0, 'F' }, { "dump-mpx", 1, 0, 'D' }, { "verbose", 0, 0, 'v' }, { "no-af", 0, 0, 1004 }, { "af-interval", 1, 0, 1005 }, { "af-poor", 1, 0, 1006 }, { "af-reg", 0, 0, 1007 },
 		{ "help", 0, 0, 'h' }, { 0, 0, 0, 0 } };
-	struct station_config cfg = { 1, 280, 402, 0, 2, 2048, 1, 0, 0, 0, 0, 5.0, 50, NULL, 1, 30.0, -33.0f };
+	struct station_config cfg = { 1, 280, 402, 0, 2, 2048, 1, 0, 0, 0, 0, 5.0, 50, NULL, 1, 30.0, -33.0f, 0 };
 	const char *bind_addr = "0.0.0.0";
 	const char *files[MAX_DEVICES];
 	int n_files = 0, port = 2346, max_sticks = 0, c;
@@ -95,6 +97,7 @@ int main(int argc, char **argv)
 		case 1004: cfg.af = 0; break;
 		case 1005: cfg.af_interval_s = atof(optarg); break;
 		case 1006: cfg.af_poor_db = (float) atof(optarg); break;
+		case 1007: cfg.af_reg = 1; break;
 		case 'E': cfg.deemphasis_us = atoi(optarg); break;
 		case 'T': cfg.idle_timeout_s = atof(optarg); break;
 		case 'D': cfg.dump_mpx = optarg; break;

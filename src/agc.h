@@ -26,6 +26,7 @@ struct agc
 
 void agc_init(struct agc *a, struct source *src, int enabled, int start_tenth_db, int max_tenth_db, int quiet);
 void agc_step(struct agc *a, int steps, const char *why);		/* change the gain by whole steps, e.g. -3 */
+void agc_set(struct agc *a, int index, const char *why);		/* to an entry of the gain table */
 void agc_retuned(struct agc *a);
 void agc_process(struct agc *a, const uint8_t *iq, size_t len);
 int agc_gain(const struct agc *a);		/* tenths of dB */

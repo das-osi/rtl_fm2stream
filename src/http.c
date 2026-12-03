@@ -155,7 +155,7 @@ static void af_close_released(struct station *s)
 	{
 		rel[i]->src.ops->stop(&rel[i]->src);
 		device_release(rel[i]);
-		LOGD("%s released by the AF check of %.1f MHz", rel[i]->name, s->home_freq / 1e6);
+		LOGD("%s closed (AF following of %.1f MHz)", rel[i]->name, s->home_freq / 1e6);
 	}
 }
 

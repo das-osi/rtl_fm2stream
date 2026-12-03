@@ -48,6 +48,7 @@ struct af_freq
 	uint16_t pi;		/* PI found there at the last measurement, 0 = none */
 	double at;			/* when measured */
 	int how;			/* 1 = by the spare receiver, 2 = by retuning the only one */
+	float level_db;		/* the channel against the band's floor (wide view) at that measurement */
 	int fails;			/* checks in a row that found nothing usable there (no PI, or another) */
 	double hold_until;	/* not checked again before this (10 min, doubling per failure, up to 2 h) */
 };
@@ -59,6 +60,7 @@ struct af_meas
 	int offset_tune;			/* tuned 384 kHz off (spare receiver: its DC estimate has not settled) */
 	int min_chunks, max_chunks;	/* after the retune: the readings, the wait for the PI */
 	int narrowed;				/* chunk count when the IF was narrowed to the station's own width, 0 = not */
+	int screened;				/* the quick look (anything there at all?) is done */
 	int phase;					/* 0: PI (at 150 kHz or wider), 1: noise (at the width the station would use)*/
 	int gain_downs;				/* gain steps taken back for clipping */
 	int gain_ups;				/* steps up for headroom (once) */
@@ -100,7 +102,12 @@ struct af
 	int no_spare;					/* the last check found no free stick: shown as such, retried when one is given back */
 	unsigned released_seen;			/* devices_released() at that time */
 	double hunt_after;				/* no single-receiver search before this time */
+	double hunt_gap;				/* ... after the next one that finds nothing better: doubles each time */
 	double hunt_started;
+	int hunt_agc, hunt_gain;		/* the station's AGC on/off and gain (table index), kept during the search */
+	int plan_gain[AF_PER_CYCLE + 1];	/* the gain (index) each frequency of the search was measured at */
+	int foreign;					/* moved to an AF, and that frequency now sends another programme's PI */
+	int cut;						/* switch without aligning the audio (back from another programme) */
 	uint32_t hunt_from;
 	float hunt_from_db;
 	/* history */

@@ -16,7 +16,11 @@ extern void http_wake(void);
 #define AF_DROP_DB			6.0f	/* reception this much worse than at the last check, */
 #define AF_DROP_S			5		/* for this long: check now */
 #define AF_HUNT_FIRST_S		30.0	/* no single-receiver search during the first seconds */
-#define AF_HUNT_GAP_S		120.0	/* nor more often than this */
+#define AF_HUNT_GAP_S		120.0	/* nor more often than this, */
+#define AF_HUNT_GAP_MAX_S	1800.0	/* doubling after each search that found nothing better, up to this */
+#define AF_FOREIGN_S		3		/* moved to an AF that sends another programme's PI this long: look for the programme */
+#define AF_SCREEN_CHUNKS	14		/* the quick look: the wide view has seen the channel once (chunk 13) */
+#define AF_SCREEN_DB		6.0f	/* below this over the band's floor there is no station worth waiting for a PI */
 #ifndef AF_HOLD_S
 #define AF_HOLD_S			600.0	/* an AF where a check found nothing usable is left alone this long, */
 #endif
@@ -43,6 +47,18 @@ extern void http_wake(void);
 
 static struct rx *probe(struct station *s) { return &s->rx[!s->act]; }
 static double mhz(uint32_t f) { return f / 1e6; }
+
+/*
+ * The programme's PI, or with REG off (the default) a regional variant of it: same country and
+ * programme number, both with a regional area code (R1..R12, the second hex digit 4..F), as the
+ * MDR Sachsen windows D4C1 (Dresden) and D7C1 (Bautzen).
+ */
+static int same_programme(const struct station *s, uint16_t x, uint16_t y)
+{
+	if (!x || !y) return 0;
+	if (x == y) return 1;
+	return !s->cfg.af_reg && (x & 0xF0FF) == (y & 0xF0FF) && ((x >> 8) & 0xF) >= 4 && ((y >> 8) & 0xF) >= 4;
+}
 
 const char *af_state_name(int state)
 {
@@ -71,6 +87,7 @@ void af_init(struct station *s)
 	a->next_at = a->first_at = now + AF_FIRST_S;
 	a->state_at = now;
 	a->hunt_after = now + AF_HUNT_FIRST_S;
+	a->hunt_gap = AF_HUNT_GAP_S;
 }
 
 /*
@@ -138,8 +155,10 @@ static void meas_start(struct station *s, struct rx *r, uint32_t freq, int offse
 	m->max_chunks = max_chunks;
 	m->done = 0;
 	m->gain_downs = m->gain_ups = 0;
+	m->screened = 0;
 	/* every frequency starts at the station's gain (the last one may have stepped it) */
 	if (r != station_rx(s) && r->dev && r->dev->src.gain_count) agc_init(&r->agc, &r->dev->src, 0, s->af.probe_gain, s->cfg.max_gain_tenth_db, 1);
+	else if (r == station_rx(s) && r->agc.src && r->agc.index != s->af.hunt_gain) agc_set(&r->agc, s->af.hunt_gain, "AF search, the station's gain");
 	m->q_db = 0;
 	m->pi = 0;
 	m->narrowed = m->phase = 0;
@@ -147,17 +166,19 @@ static void meas_start(struct station *s, struct rx *r, uint32_t freq, int offse
 	rx_tune(s, r, freq, offset_tune);
 }
 
+static void meas_done(struct station *s, struct rx *r, int n);
+
 static void meas_step(struct station *s, struct rx *r)
 {
 	struct af *a = &s->af;
 	struct af_meas *m = &a->m;
 	struct rds_info info;
-	struct af_freq *f;
 	float q;
 	int n;
 	if (m->r != r || m->done || r->skip || r->fresh) return;
 	/* a strong AF overloads the spare receiver at the gain that suits a weak current frequency */
-	if (r != station_rx(s) && r->chunks_done == CLIP_CHECK_CHUNKS && r->bytes && (double) r->rails / r->bytes > CLIP_LIMIT
+	/* (also in the single-stick search, where a strong AF is the one that matters; the station's gain comes back after it) */
+	if (r->chunks_done == CLIP_CHECK_CHUNKS && r->bytes && (double) r->rails / r->bytes > CLIP_LIMIT
 			&& m->gain_downs < 4 && r->agc.src && r->agc.src->gain_count > 1 && r->agc.index > 0)
 	{
 		char why[80];
@@ -196,12 +217,35 @@ static void meas_step(struct station *s, struct rx *r)
 	 * and through 150 kHz it would make the frequency read as bad as -32 dB where it plays at -45.
 	 * So once the PI is in (or not coming), the IF goes to that width and the noise is read afresh.
 	 */
+	/*
+	 * First a quick look whether there is a station at all (the wide view, 0.15 s after the retune): an
+	 * empty channel is not worth 2.5 s of waiting for a PI that cannot come (in the single-stick search
+	 * that is 2.5 s more of silence). Not for the current frequency: that one is measured whatever it is.
+	 */
+	if (!m->screened && (int) r->chunks_done >= AF_SCREEN_CHUNKS && r->wide_ok)
+	{
+		m->screened = 1;
+		if (m->freq != s->freq && r->wide_station_db < AF_SCREEN_DB)
+		{
+			m->q_db = 0;
+			m->pi = 0;
+			meas_done(s, r, 0);
+			return;
+		}
+	}
 	rds_get(r->rds, &info);
 	if (info.pi) m->pi = info.pi;
 	if (m->phase == 0)
 	{
 		if ((int) r->chunks_done < MEAS_PI_MIN_CHUNKS || (!m->pi && (int) r->chunks_done < m->max_chunks)) return;
 		m->phase = 1;
+		if (!m->pi && m->freq != s->freq)
+		{
+			/* no PI: not the programme, whatever the noise; that reading would only cost time */
+			m->q_db = 0;
+			meas_done(s, r, 0);
+			return;
+		}
 		if (r->if_natural && r->if_natural < r->chan.if_bw_khz)
 		{
 			r->if_floor = 0;
@@ -219,6 +263,15 @@ static void meas_step(struct station *s, struct rx *r)
 	else if ((int) r->chunks_done < m->min_chunks) return;
 	q = rx_quality(r, &n);
 	m->q_db = n >= 3 ? q : 0;
+	meas_done(s, r, n);
+}
+
+/* the measurement is over: into the frequency's record, with a hold where there was nothing usable */
+static void meas_done(struct station *s, struct rx *r, int n)
+{
+	struct af *a = &s->af;
+	struct af_meas *m = &a->m;
+	struct af_freq *f;
 	m->done = 1;
 	if ((f = find_freq(a, m->freq, 0)) != NULL)
 	{
@@ -228,7 +281,7 @@ static void meas_step(struct station *s, struct rx *r)
 		f->how = r == station_rx(s) ? 2 : 1;
 		if (m->freq != s->freq)
 		{
-			if (a->pi && m->pi == a->pi) { f->fails = 0; f->hold_until = 0; }
+			if (same_programme(s, m->pi, a->pi)) { f->fails = 0; f->hold_until = 0; }
 			else
 			{
 				/* not receivable, or another programme: try again later, later each time */
@@ -238,8 +291,9 @@ static void meas_step(struct station *s, struct rx *r)
 			}
 		}
 	}
-	LOGD("%.1f MHz: AF %.1f MHz: noise %.1f dB at %d kHz IF, PI %04X (%d readings, gain %.1f dB, %.2f%% clipping)", mhz(s->home_freq), mhz(m->freq), m->q_db,
-			r->chan.if_bw_khz, m->pi, n, agc_gain(&r->agc) / 10.0, r->bytes ? 100.0 * r->rails / r->bytes : 0.0);
+	if (f) f->level_db = r->wide_station_db;
+	LOGD("%.1f MHz: AF %.1f MHz: noise %.1f dB at %d kHz IF, PI %04X (%d readings, gain %.1f dB, %.2f%% clipping, %.0f dB over the floor)", mhz(s->home_freq),
+			mhz(m->freq), m->q_db, r->chan.if_bw_khz, m->pi, n, agc_gain(&r->agc) / 10.0, r->bytes ? 100.0 * r->rails / r->bytes : 0.0, r->wide_station_db);
 }
 
 /* --- the check on a spare receiver --- */
@@ -249,6 +303,7 @@ static void end_check(struct station *s)
 	struct af *a = &s->af;
 	if (probe(s)->dev) station_release_rx(s, probe(s));
 	a->m.r = NULL;
+	a->cut = 0;
 	a->q_ref = 0;					/* taken afresh from the next readings (af_second) */
 	a->drop_s = a->drop_seen = 0;
 	a->state = AF_WAIT;
@@ -265,6 +320,7 @@ static void start_check(struct station *s)
 	if (!p->dev) { a->state = AF_WAIT; a->next_at = now_s() + af_interval(s); return; }
 	a->plan[0] = s->freq;
 	a->nplan = 1 + pick(s, a->plan + 1, AF_PER_CYCLE, 0);
+	if (a->nplan < 2 && a->foreign && s->freq != s->home_freq) a->plan[a->nplan++] = s->home_freq;	/* at least the way back */
 	if (a->nplan < 2) { end_check(s); return; }
 	/* the probe measures at the gain the station runs at (stepped down if that clips) */
 	a->probe_gain = r->agc.src && r->agc.src->gain_count ? agc_gain(&r->agc) : s->cfg.gain_tenth_db;
@@ -284,11 +340,15 @@ static void begin_align(struct station *s, float q)
 	struct rx *p = probe(s);
 	double now = now_s();
 	a->best_db = q;
-	LOGI("%.1f MHz: AF %.1f MHz is better (noise %.1f dB against %.1f dB, measured twice), switching over",
-			mhz(s->freq), mhz(a->best), q, a->cur_db);
+	if (a->foreign && q != 0)
+		LOGI("%.1f MHz: the programme is on %.1f MHz (noise %.1f dB), switching over", mhz(s->freq), mhz(a->best), q);
+	else if (!a->foreign)
+		LOGI("%.1f MHz: AF %.1f MHz is better (noise %.1f dB against %.1f dB, measured twice), switching over",
+				mhz(s->freq), mhz(a->best), q, a->cur_db);
 	p->if_floor = 0;
 	rx_tune(s, p, a->best, 0);				/* as the station is configured: it is going to carry the programme */
 	p->agc.enabled = s->cfg.agc && p->agc.src && p->agc.src->gain_count >= 2;
+	p->agc.quiet_log = 0;					/* it plays now: its gain steps are worth the log again */
 	a->m.r = NULL;
 	a->state = AF_ALIGN;
 	a->state_at = now;
@@ -300,7 +360,9 @@ static void probe_next(struct station *s)
 {
 	struct af *a = &s->af;
 	struct rx *p = probe(s);
-	if (a->iplan == 0) a->cur_db = a->m.q_db;		/* 0 = no reading at all: anything measurable beats it */
+	/* 0 = no reading at all: anything measurable beats it; so does anything of the programme when the
+	   current frequency carries another one now */
+	if (a->iplan == 0) a->cur_db = a->foreign ? 0 : a->m.q_db;
 	if (++a->iplan < a->nplan)
 	{
 		meas_start(s, p, a->plan[a->iplan], 1, MEAS_MIN_CHUNKS, MEAS_MAX_CHUNKS);
@@ -317,11 +379,20 @@ static void probe_next(struct station *s)
 		{
 			const struct af_freq *f = find_freq(a, a->plan[i], 0);
 			if (!f) continue;
-			snprintf(txt + strlen(txt), sizeof(txt) - strlen(txt), ", %.1f: %.1f%s", mhz(f->freq), f->q_db, f->pi == a->pi ? "" : (f->pi ? " (other PI)" : " (no PI)"));
-			if (f->pi == a->pi && f->q_db != 0 && (!best || f->q_db < bq)) { best = f->freq; bq = f->q_db; }
+			snprintf(txt + strlen(txt), sizeof(txt) - strlen(txt), ", %.1f: %.1f%s", mhz(f->freq), f->q_db,
+					same_programme(s, f->pi, a->pi) ? "" : (f->pi ? " (other PI)" : " (no PI)"));
+			if (same_programme(s, f->pi, a->pi) && f->q_db != 0 && (!best || f->q_db < bq)) { best = f->freq; bq = f->q_db; }
 		}
 		LOGD("%.1f MHz: AF check, noise in dB: %s", mhz(s->freq), txt);
-		if (best && bq <= a->cur_db - AF_BETTER_DB)
+		if (!best && a->foreign && s->freq != s->home_freq)
+		{
+			/* the programme is nowhere to be found: back to the frequency the listener chose */
+			LOGI("%.1f MHz: no AF carries the programme, back to %.1f MHz", mhz(s->freq), mhz(s->home_freq));
+			a->best = s->home_freq;
+			a->cut = 1;
+			begin_align(s, 0);
+		}
+		else if (best && bq <= a->cur_db - AF_BETTER_DB)
 		{
 			/* once more, both, before anything is done */
 			a->best = best;
@@ -336,7 +407,7 @@ static void probe_next(struct station *s)
 		return;
 	}
 	/* AF_CONFIRM: the winner measured last, so the probe is on it already */
-	if (a->m.pi == a->pi && a->m.q_db != 0 && a->m.q_db <= a->cur_db - AF_BETTER_DB) begin_align(s, a->m.q_db);
+	if (same_programme(s, a->m.pi, a->pi) && a->m.q_db != 0 && a->m.q_db <= a->cur_db - AF_BETTER_DB) { a->cut = a->foreign; begin_align(s, a->m.q_db); }
 	else
 	{
 		LOGD("%.1f MHz: AF %.1f MHz not confirmed (noise %.1f dB against %.1f dB)", mhz(s->freq), mhz(a->best), a->m.q_db, a->cur_db);
@@ -353,7 +424,19 @@ static void try_align(struct station *s)
 	float score, lead;
 	int rc;
 	if (p->skip || p->fresh || now < a->align_try_at) return;
-	rc = af_align(station_rx(s), p, &k, &score, &lead);
+	if (a->cut)
+	{
+		/* another programme plays now, nothing to line up: the new one from as far back as the old one
+		   is buffered, once that much of it is there */
+		struct rx *r = station_rx(s);
+		int64_t backlog = (int64_t) (r->produced - s->out_pos);
+		if ((int64_t) (p->produced - p->tuned_at) < backlog + 9600) return;
+		k = (int64_t) p->produced - (int64_t) r->produced;
+		score = 0;
+		lead = 0;
+		rc = 0;
+	}
+	else rc = af_align(station_rx(s), p, &k, &score, &lead);
 	if (rc == 0)
 	{
 		s->xf.from = s->act;
@@ -366,8 +449,9 @@ static void try_align(struct station *s)
 		a->last.score = score;
 		a->state = AF_XFADE;
 		a->state_at = now;
-		LOGI("%.1f MHz: audio of %.1f MHz aligned, it runs %.0f ms %s (correlation %.2f); cross-fading", mhz(s->freq), mhz(p->freq),
-				fabs(lead), lead >= 0 ? "ahead" : "behind", score);
+		if (a->cut) LOGI("%.1f MHz: cross-fading to %.1f MHz", mhz(s->freq), mhz(p->freq));
+		else LOGI("%.1f MHz: audio of %.1f MHz aligned, it runs %.0f ms %s (correlation %.2f); cross-fading", mhz(s->freq), mhz(p->freq),
+					fabs(lead), lead >= 0 ? "ahead" : "behind", score);
 		return;
 	}
 	a->align_try_at = now + (rc == -3 ? 0.1 : 0.5);
@@ -389,8 +473,10 @@ void af_xfade_done(struct station *s, int from)
 	a->last.from_db = a->cur_db;
 	a->last.to_db = a->best_db;
 	a->last.at = now;
-	a->last.how = 1;
+	a->last.how = a->cut ? 3 : 1;
 	a->switches++;
+	a->foreign = a->cut = 0;
+	a->pi_other = 0;
 	s->freq = r->freq;
 	s->logged.warm = 0;
 	LOGI("%.1f MHz: now on %.1f MHz (AF switch %d, %s)", mhz(s->home_freq), mhz(s->freq), a->switches, r->dev ? r->dev->name : "");
@@ -409,15 +495,23 @@ static void start_hunt(struct station *s)
 {
 	struct af *a = &s->af;
 	int n = pick(s, a->plan, AF_PER_CYCLE, 1);
+	if (!n && a->foreign && s->freq != s->home_freq) a->plan[n++] = s->home_freq;		/* at least the way back */
 	if (!n) return;
+	struct rx *r = station_rx(s);
 	a->nplan = n;
 	a->iplan = 0;
 	a->hunt_from = s->freq;
-	a->hunt_from_db = rx_quality(station_rx(s), NULL);
+	a->hunt_from_db = a->foreign ? 0 : rx_quality(r, NULL);		/* another programme there: anything of ours beats it */
+	/* the station's gain stays as it is: the AGC is off during the search, every AF starts at that gain
+	   (a clipping one is stepped down), and it comes back afterwards */
+	a->hunt_agc = r->agc.enabled;
+	a->hunt_gain = r->agc.index;
+	r->agc.enabled = 0;
 	a->state = AF_HUNT_FADE;
 	a->state_at = a->hunt_started = now_s();
 	s->out_target = 0;
-	LOGI("%.1f MHz: reception poor (noise %.1f dB) and no spare receiver: pausing the audio to check %d AF%s", mhz(s->freq), a->hunt_from_db, n, n == 1 ? "" : "s");
+	if (a->foreign) LOGI("%.1f MHz: another programme there and no spare receiver: pausing the audio to look for ours on %d AF%s", mhz(s->freq), n, n == 1 ? "" : "s");
+	else LOGI("%.1f MHz: reception poor (noise %.1f dB) and no spare receiver: pausing the audio to check %d AF%s", mhz(s->freq), a->hunt_from_db, n, n == 1 ? "" : "s");
 }
 
 static void hunt_next(struct station *s)
@@ -426,8 +520,9 @@ static void hunt_next(struct station *s)
 	struct rx *r = station_rx(s);
 	uint32_t best = 0;
 	float bq = 0;
-	int i;
+	int i, bi = -1, moved = 0;
 	double now = now_s();
+	a->plan_gain[a->iplan] = r->agc.index;
 	if (++a->iplan < a->nplan)
 	{
 		meas_start(s, r, a->plan[a->iplan], 0, HUNT_MIN_CHUNKS, HUNT_MAX_CHUNKS);
@@ -436,11 +531,13 @@ static void hunt_next(struct station *s)
 	for (i = 0; i < a->nplan; i++)
 	{
 		const struct af_freq *f = find_freq(a, a->plan[i], 0);
-		if (f && f->pi == a->pi && f->q_db != 0 && (!best || f->q_db < bq)) { best = f->freq; bq = f->q_db; }
+		if (f && same_programme(s, f->pi, a->pi) && f->q_db != 0 && (!best || f->q_db < bq)) { best = f->freq; bq = f->q_db; bi = i; }
 	}
 	r->if_floor = 0;							/* the programme again */
 	if (best && bq <= a->hunt_from_db - AF_BETTER_DB)
 	{
+		if (r->agc.src && r->agc.index != a->plan_gain[bi]) agc_set(&r->agc, a->plan_gain[bi], "AF search: the gain it was measured at");
+		r->agc.enabled = a->hunt_agc;
 		rx_tune(s, r, best, 0);
 		a->last.from = a->hunt_from;
 		a->last.to = best;
@@ -454,17 +551,48 @@ static void hunt_next(struct station *s)
 		a->switches++;
 		s->freq = best;
 		s->logged.warm = 0;
-		LOGI("%.1f MHz: now on %.1f MHz (noise %.1f dB against %.1f dB; AF switch %d)", mhz(s->home_freq), mhz(best), bq, a->hunt_from_db, a->switches);
+		moved = 1;
+		if (a->foreign) LOGI("%.1f MHz: now on %.1f MHz (the programme, noise %.1f dB; AF switch %d)", mhz(s->home_freq), mhz(best), bq, a->switches);
+		else LOGI("%.1f MHz: now on %.1f MHz (noise %.1f dB against %.1f dB; AF switch %d)", mhz(s->home_freq), mhz(best), bq, a->hunt_from_db, a->switches);
+		a->foreign = 0;
+		a->pi_other = 0;
 	}
 	else
 	{
-		rx_tune(s, r, a->hunt_from, 0);
-		LOGI("%.1f MHz: no AF is better, back", mhz(a->hunt_from));
+		uint32_t to = a->hunt_from;
+		if (r->agc.src && r->agc.index != a->hunt_gain) agc_set(&r->agc, a->hunt_gain, "AF search over, the station's gain again");
+		r->agc.enabled = a->hunt_agc;
+		if (a->foreign && s->freq != s->home_freq)
+		{
+			/* another programme here and ours on no AF: back to the frequency the listener chose */
+			to = s->home_freq;
+			a->last.from = s->freq;
+			a->last.to = to;
+			a->last.from_db = a->last.to_db = 0;
+			a->last.offset_ms = a->last.score = 0;
+			a->last.at = now;
+			a->last.how = 3;
+			a->last.gap_s = 0;
+			a->switches++;
+			a->foreign = 0;
+			a->pi_other = 0;
+			s->freq = to;
+			s->logged.warm = 0;
+			moved = 1;
+			LOGI("%.1f MHz: no AF carries the programme, back to %.1f MHz", mhz(a->hunt_from), mhz(to));
+		}
+		else
+		{
+			LOGI("%.1f MHz: no AF is better, back (next search in %.0f min at the earliest)", mhz(a->hunt_from), a->hunt_gap / 60);
+		}
+		rx_tune(s, r, to, 0);
 	}
 	a->m.r = NULL;
 	a->state = AF_HUNT_SETTLE;
 	a->state_at = now;
-	a->hunt_after = now + AF_HUNT_GAP_S;
+	if (moved) a->hunt_gap = AF_HUNT_GAP_S;
+	a->hunt_after = now + a->hunt_gap;
+	if (!moved) a->hunt_gap = a->hunt_gap * 2 < AF_HUNT_GAP_MAX_S ? a->hunt_gap * 2 : AF_HUNT_GAP_MAX_S;	/* found nothing better: wait longer next time */
 	a->bad_s = 0;
 }
 
@@ -555,13 +683,34 @@ void af_second(struct station *s)
 	if (info.pi && !r->skip && !r->fresh && a->state != AF_XFADE)
 	{
 		if (!a->pi) a->pi = info.pi;
-		if (info.pi == a->pi)
+		if (same_programme(s, info.pi, a->pi))
 		{
 			for (i = 0; i < info.af_count; i++)
 				if (info.af_seen[i] >= 2) find_freq(a, (uint32_t) info.af_khz[i] * 1000u, 1);		/* heard once may be a bit error */
 			a->pi_other = 0;
+			if (a->foreign) LOGI("%.1f MHz: the programme is back here", mhz(s->freq));
+			a->foreign = 0;
 		}
-		else if (++a->pi_other >= 10)
+		else if (s->freq != s->home_freq && a->state < AF_HUNT_FADE)
+		{
+			/*
+			 * Moved to an AF, and it sends another programme now (another transmitter coming in, a split):
+			 * that is not ours to adopt. Look for the programme at once, the frequency the listener chose
+			 * included, and go back there if no AF has it.
+			 */
+			if (++a->pi_other >= AF_FOREIGN_S && !a->foreign)
+			{
+				struct af_freq *f = find_freq(a, s->freq, 0);
+				LOGI("%.1f MHz: PI %04X here now instead of %04X: looking for the programme", mhz(s->freq), info.pi, a->pi);
+				a->foreign = 1;
+				if (f) f->pi = info.pi;
+				if (a->state == AF_WAIT) a->next_at = now;
+				a->bad_s = AF_BAD_S;
+				a->hunt_after = now;
+				a->hunt_gap = AF_HUNT_GAP_S;
+			}
+		}
+		else if (s->freq == s->home_freq && ++a->pi_other >= 10)
 		{
 			LOGI("%.1f MHz: PI is %04X now instead of %04X, AF list cleared", mhz(s->freq), info.pi, a->pi);
 			a->pi = info.pi;
@@ -573,7 +722,7 @@ void af_second(struct station *s)
 	find_freq(a, s->freq, 1);
 
 	q = rx_quality(r, &n);
-	if (n >= 8 && q > s->cfg.af_poor_db) a->bad_s++;
+	if (a->foreign || (n >= 8 && q > s->cfg.af_poor_db)) a->bad_s++;
 	else { a->bad_s = 0; a->bad_seen = 0; }
 
 	switch (a->state)
@@ -605,6 +754,8 @@ void af_second(struct station *s)
 				{
 					LOGI("%.1f MHz: reception dropped (noise %.1f dB, was %.1f dB): checking the AFs now", mhz(s->freq), q, a->q_ref);
 					a->next_at = now;
+					a->hunt_gap = AF_HUNT_GAP_S;		/* the single-stick search too, its wait starts over */
+					a->hunt_after = now;
 				}
 			}
 		}
@@ -629,7 +780,7 @@ void af_second(struct station *s)
 			uint32_t tmp[AF_PER_CYCLE];
 			/* nothing to check (no AF known, or all on hold): look again in a while; state_at moves too, or
 			   the pull above would bring the next look back to now every second */
-			if (!pick(s, tmp, AF_PER_CYCLE, 0)) { a->state_at = now; a->next_at = now + af_interval(s); break; }
+			if (!pick(s, tmp, AF_PER_CYCLE, 0) && !(a->foreign && s->freq != s->home_freq)) { a->state_at = now; a->next_at = now + af_interval(s); break; }
 		}
 		a->state = AF_REQUEST;
 		a->state_at = now;
@@ -682,6 +833,8 @@ void af_json(struct station *s, struct jbuf *j)
 		jb_key(j, "candidates"); jb_int(j, pick(s, tmp, AF_MAX_FREQS, 0));		/* AFs a check would look at now */
 	}
 	jb_key(j, "poor_db"); jb_num(j, s->cfg.af_poor_db);
+	jb_key(j, "reg"); jb_bool(j, s->cfg.af_reg);
+	if (a->foreign) { jb_key(j, "foreign"); jb_bool(j, 1); }
 	if (a->state != AF_OFF) { jb_key(j, "interval_s"); jb_num(j, af_interval(s)); }
 	if (a->m.r && !a->m.done) { jb_key(j, "checking_mhz"); jb_num(j, a->m.freq / 1e6); }
 	jb_key(j, "switches"); jb_int(j, a->switches);
@@ -697,6 +850,8 @@ void af_json(struct station *s, struct jbuf *j)
 			if (f->q_db != 0) { jb_key(j, "noise_db"); jb_num(j, f->q_db); }
 			snprintf(pi, sizeof(pi), "%04X", f->pi);
 			jb_key(j, "pi"); jb_str(j, f->pi ? pi : "");
+			if (f->pi && !same_programme(s, f->pi, a->pi)) { jb_key(j, "other"); jb_bool(j, 1); }
+			if (f->level_db > -99) { jb_key(j, "level_db"); jb_num(j, f->level_db); }
 			jb_key(j, "age_s"); jb_num(j, now - f->at);
 			jb_key(j, "by"); jb_str(j, f->how == 2 ? "retune" : "spare receiver");
 			if (f->hold_until > now) { jb_key(j, "hold_s"); jb_num(j, f->hold_until - now); }
@@ -711,7 +866,7 @@ void af_json(struct station *s, struct jbuf *j)
 		jb_key(j, "to_mhz"); jb_num(j, a->last.to / 1e6);
 		jb_key(j, "from_noise_db"); jb_num(j, a->last.from_db);
 		jb_key(j, "to_noise_db"); jb_num(j, a->last.to_db);
-		jb_key(j, "how"); jb_str(j, a->last.how == 1 ? "cross-fade" : "retune");
+		jb_key(j, "how"); jb_str(j, a->last.how == 1 ? "cross-fade" : (a->last.how == 3 ? "cut" : "retune"));
 		if (a->last.how == 1) { jb_key(j, "offset_ms"); jb_num(j, a->last.offset_ms); jb_key(j, "correlation"); jb_num(j, a->last.score); }
 		if (a->last.how == 2 && a->last.gap_s > 0) { jb_key(j, "gap_s"); jb_num(j, a->last.gap_s); }
 		jb_key(j, "ago_s"); jb_num(j, now - a->last.at);

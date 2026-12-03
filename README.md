@@ -237,20 +237,28 @@ and the ones further out at all; the automatic IF goes by them (see below).
 Like a car radio with RDS, a station follows its alternative frequencies:
 the RDS AF lists (method A, as received from the station, an AF counting once
 it has come in twice) name the other transmitters of the programme, and the
-station moves to one that is received clearly better.
+station moves to one that is received clearly better. Like a car radio with
+REG off, a regional variant of the programme counts too (same country and
+programme number, both with a regional area code, e.g. MDR Sachsen's
+D4C1 Dresden and D7C1 Bautzen: the regional windows then come from the
+other region; outside them the audio is the same). `--af-reg` keeps a
+station to its exact PI (REG on).
 
 With a second stick that nobody uses at the moment, this happens in the
 background and without a gap. From time to time the spare stick is opened,
 measures the current frequency and up to six AFs for about two seconds each
 (the stereo decoder's noise reading, all on the same stick, so the numbers
-compare) and is closed again. Each frequency is read in two steps: first
-the PI, with the IF at 150 kHz or wider (narrower filters cut into RDS: on
+compare) and is closed again. Each frequency gets a quick look first (0.15
+s: the channel against the floor of the 1.5 MHz the stick sees); an empty
+one, less than 6 dB over the floor, is done with at once instead of
+waiting 2.5 s for a PI that cannot come. Then two steps: first the PI, with the IF at 150 kHz or wider (narrower filters cut into RDS: on
 a weak AF it no longer decodes at 80 kHz, and an AF with a strong neighbour
 100 kHz away, which gets 60 kHz, would mostly count as "nothing there"),
 then the noise at the width the
 station would get on that frequency (the noise reading itself is the same
 at any width, but through 150 kHz such a neighbour would make the AF read
--32 dB where it plays at -45). How often depends on the reception: every 30 s
+-32 dB where it plays at -45); an AF that gives no PI is not the programme,
+and its noise is not read at all. How often depends on the reception: every 30 s
 (`--af-interval`) while it is poor, every minute when it is fair (noise
 reading -38 dB or lower), every 2 minutes when it is good (-45 dB or lower,
 mostly stereo), always going by the reception as it is at the moment. A
@@ -282,14 +290,27 @@ opens it while it is free keeps it, and AF checks then wait). A longer
 
 With one stick only, checking an AF means retuning the stick that plays the
 programme. That is done only when the reception has been poor (noise reading
-above `--af-poor`, -33 dB, i.e. fully blended to mono with hiss) for 10 s,
-not more often than every two minutes: the audio fades out, each AF is
-measured for about a second, the best one is kept (or the old frequency, if
-nothing is 3 dB better) and the audio fades in again: about 1 s of silence
-per AF (up to 1.7 s when it has to narrow the IF for a neighbour). Only AFs
-worth the pause are searched this way: an AF that had nothing twice in a
-row (10 minutes apart, see the holds above) is left to the background check
-on a spare stick.
+above `--af-poor`, -33 dB, i.e. fully blended to mono with hiss) for 10 s:
+the audio fades out, each AF is measured, the best one is kept (or the old
+frequency, if nothing is 3 dB better) and the audio fades in again. An
+empty AF costs about 0.2 s of the pause (the quick look), one with a
+station about 1 s (up to 1.7 s when it has to narrow the IF for a
+neighbour). The station's gain stays as it is during the search (a clipping
+AF is stepped down, then it comes back), so the playing station does not
+start over with a gain the AGC has to find again. After a search that found
+nothing better, the next one waits twice as long: 2, 4, 8, 16, then every
+30 minutes while the reception stays poor; a switch or a sudden drop starts
+over at 2 minutes. Only AFs worth the pause are searched this way: an AF
+that had nothing twice in a row (10 minutes apart, see the holds above) is
+left to the background check on a spare stick.
+
+When the frequency a station has moved to starts sending another
+programme's PI (another transmitter coming in, a split), that programme is
+not taken over: after 3 s the AFs are checked at once, the station's own
+frequency included, the station moves to one that carries its programme,
+and if none does it goes back to its own frequency (cross-faded without
+lining up the audio, or retuned with one stick). Only on its own frequency
+does a new PI (for 10 s) become the station's programme.
 
 The stream keeps its URL: `/stream/100.4.flac` stays the station after it
 has moved to 98.1, a new request for 98.1 joins it too, and the status shows
@@ -306,11 +327,14 @@ found every stick in use: the status page then says "no free stick for
 checks" instead of counting down, and the check is tried again as soon as a
 stick is given back), `candidates` (how many AFs a check would look at
 now; 0 when none is known yet or all are on hold, and the page says which),
-every known frequency of the programme with its last
-measurement (`noise_db`, lower is better; `pi`; `by`: spare receiver or
-retune) and the `last_switch` (from, to, both noise readings, how, and for a
-cross-fade the audio offset and the correlation found, for a retune the
-length of the pause, `gap_s`). The log has a line for every switch; `-v`
+`reg` (`--af-reg` given), `foreign` (the frequency it moved to sends another
+programme now), every known frequency of the programme with its last
+measurement (`noise_db`, lower is better; `pi`; `other`: another
+programme's; `level_db`: the channel over the band's floor at the quick look;
+`by`: spare receiver or retune) and the `last_switch` (from, to, both noise
+readings, how: `cross-fade`, `retune` or `cut` (back from another
+programme, not lined up), and for a cross-fade the audio offset and the
+correlation found, for a retune the length of the pause, `gap_s`). The log has a line for every switch; `-v`
 adds every measurement.
 
 ### Log

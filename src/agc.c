@@ -42,6 +42,7 @@ void agc_init(struct agc *a, struct source *src, int enabled, int start_tenth_db
 }
 
 void agc_step(struct agc *a, int steps, const char *why) { if (a->src->gain_count) apply(a, a->index + steps, why); }
+void agc_set(struct agc *a, int index, const char *why) { if (a->src->gain_count) apply(a, index, why); }
 
 void agc_retuned(struct agc *a) { a->hold = HOLD_CHUNKS / 2; a->quiet = 0; }
 

@@ -327,7 +327,7 @@ static void rx_reset_chain(struct station *s, struct rx *r)
 	r->if_wider_count = r->weak_count = 0;
 	r->weak_ref_db = 0;
 	r->nb_khz = 0; r->nb_db = -99;
-	r->wide_ok = 0; r->nb_count = 0;
+	r->wide_ok = 0; r->nb_count = 0; r->wide_station_db = -99;
 	r->if_level_db = -60; r->ripple_percent = 0;
 	r->blocks_seen = 0;
 	r->qn = r->qpos = 0;
@@ -509,6 +509,7 @@ static void wide_update(struct rx *r, const uint8_t *chunk, size_t len)
 	   from this station); the points next to it are filled by its own sidebands (-15..-25 dB, about
 	   alike on both sides), so a neighbour there counts from -10 dB and 6 dB over the other side */
 	r->nb_count = 0;
+	r->wide_station_db = wpos[7] > 0 && floor_p > 0 ? (float) (10.0 * log10(wpos[7] / (33.0 * floor_p))) : -99;
 	if (wpos[7] > 0)
 	{
 		int cand[14], nc = 0, i2, j2;

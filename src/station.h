@@ -55,6 +55,7 @@ struct station_config
 	int af;							/* follow the RDS alternative frequencies */
 	double af_interval_s;			/* how often the AFs are checked on a spare receiver */
 	float af_poor_db;				/* noise reading above which reception counts as poor */
+	int af_reg;						/* 1 = only the exact PI (a car radio's REG on); 0 = regional variants too */
 };
 
 struct station;
@@ -81,6 +82,7 @@ struct rx
 	int if_auto;
 	int if_floor;					/* AF measurements: no narrower than this (below 150 kHz RDS suffers, on a weak signal badly) */
 	int if_natural;					/* the width the rules would choose without the floor (0 = not decided yet) */
+	float wide_station_db;			/* the wide view: the channel itself (+-48 kHz) against the band's floor, dB */
 	int if_wider_count;				/* consecutive evaluations that allowed a wider IF */
 	int nb_khz;						/* strongest adjacent station: offset and level relative to the wanted signal */
 	float nb_db;

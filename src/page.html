@@ -224,17 +224,21 @@ function afInfo(s) {
       + Math.round(a.poor_db) + ' dB for 10 s, the audio pauses briefly while this station\'s own stick looks at the AFs.">AF: no free stick for checks</span>';
   else if (a.state === 'waiting' && a.next_check_s !== undefined) st = 'AF: next check in ' + Math.ceil(a.next_check_s) + ' s';
   else if (/fading out|searching|settling/.test(a.state)) st += ' (audio paused)';
+  if (a.foreign) st = '<b>AF: another programme on this frequency now, looking for ours</b> · ' + st;
   x.push(st);
-  const fs = (a.frequencies || []).filter(f => f.noise_db !== undefined || f.current);
+  /* every frequency measured so far: faded while on hold, struck through when another programme is there */
+  const fs = (a.frequencies || []).filter(f => f.age_s !== undefined || f.current);
   if (fs.length > 1) x.push(fs.map(f => '<span class="tag mono"'
-    + (f.hold_s ? ' style="opacity:.45' + (f.pi && a.pi && f.pi !== a.pi ? ';text-decoration:line-through' : '') + '" title="' + (f.pi && a.pi && f.pi !== a.pi ? 'another programme (PI ' + esc(f.pi) + ')' : 'nothing receivable') + ', not checked again for ' + Math.ceil(f.hold_s / 60) + ' min"'
-      : (f.pi && a.pi && f.pi !== a.pi ? ' title="other PI ' + esc(f.pi) + '" style="text-decoration:line-through"' : '')) + '>'
+    + (f.hold_s ? ' style="opacity:.45' + (f.other ? ';text-decoration:line-through' : '') + '" title="' + (f.other ? 'another programme (PI ' + esc(f.pi) + ')' : 'nothing receivable') + ', not checked again for ' + Math.ceil(f.hold_s / 60) + ' min"'
+      : (f.other ? ' title="other PI ' + esc(f.pi) + '" style="text-decoration:line-through"' : (f.pi && a.pi && f.pi !== a.pi ? ' title="regional variant (PI ' + esc(f.pi) + ')"' : ''))) + '>'
     + (f.current ? '<b>' + f1(f.mhz) + '</b>' : f1(f.mhz)) + (f.noise_db !== undefined ? ' ' + Math.round(f.noise_db) + ' dB' : '') + '</span>').join(''));
   if (a.last_switch) {
     const l = a.last_switch, ago = l.ago_s < 120 ? Math.round(l.ago_s) + ' s' : Math.round(l.ago_s / 60) + ' min';
-    x.push('moved ' + f1(l.from_mhz) + ' → ' + f1(l.to_mhz) + ' ' + ago + ' ago (' + Math.round(l.from_noise_db) + ' → ' + Math.round(l.to_noise_db) + ' dB, '
-      + (l.how === 'cross-fade' ? 'cross-fade, ' + Math.abs(Math.round(l.offset_ms)) + ' ms ' + (l.offset_ms >= 0 ? 'ahead' : 'behind')
-        : 'retuned' + (l.gap_s ? ' with a ' + l.gap_s.toFixed(1) + ' s pause' : '')) + ')');
+    x.push('moved ' + f1(l.from_mhz) + ' → ' + f1(l.to_mhz) + ' ' + ago + ' ago ('
+      + (l.how === 'cut' ? 'another programme had come onto ' + f1(l.from_mhz)
+        : Math.round(l.from_noise_db) + ' → ' + Math.round(l.to_noise_db) + ' dB, '
+          + (l.how === 'cross-fade' ? 'cross-fade, ' + Math.abs(Math.round(l.offset_ms)) + ' ms ' + (l.offset_ms >= 0 ? 'ahead' : 'behind')
+            : 'retuned' + (l.gap_s ? ' with a ' + l.gap_s.toFixed(1) + ' s pause' : ''))) + ')');
   }
   return '<div class="dim">' + x.join(' · ') + '</div>';
 }
