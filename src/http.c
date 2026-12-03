@@ -409,6 +409,7 @@ static void status_json(struct jbuf *j)
 	jb_key(j, "stations"); jb_arr_begin(j);
 	for (i = 0; i < MAX_STATIONS; i++) if (H.active[i]) station_json(&H.stations[i], j);
 	jb_arr_end(j);
+	jb_key(j, "scan"); scan_progress_json(j);
 	jb_obj_end(j);
 }
 
@@ -428,6 +429,14 @@ static void handle_request(struct client *c)
 		status_json(&j);
 		send_simple(c, 200, "OK", "application/json", j.p);
 		jb_free(&j);
+		return;
+	}
+	if (!strcmp(path, "/api/scan/last"))
+	{
+		char *last = scan_last();
+		if (last) send_simple(c, 200, "OK", "application/json", last);
+		else send_simple(c, 404, "Not Found", "application/json", "{\"error\":\"no scan yet\"}\n");
+		free(last);
 		return;
 	}
 	if (!strncmp(path, "/api/scan", 9) && (path[9] == 0 || path[9] == '?' || path[9] == '/'))
@@ -491,6 +500,7 @@ static void handle_request(struct client *c)
 				"  /stream/<MHz>.flac   FLAC audio of that station (e.g. /stream/100.4.flac)\n"
 				"  /api/status          JSON: receivers, stations, listeners, RDS\n"
 				"  /api/scan            JSON: band scan on a free receiver (?from=87.5&to=108&rds=1 to identify)\n"
+				"  /api/scan/last       JSON: the result of the last scan (progress of a running one: \"scan\" in /api/status)\n"
 				"  /api/record/stop     ends the recording with ?id=<id>\n\n"
 				"Options when a station is started, e.g. /stream/100.4.flac?if=150&blend=0&gain=28:\n"
 				"  if=auto|40|60|80|110|150|200|250  IF bandwidth   blend=0|1  stereo blend   mono=1  mono\n"

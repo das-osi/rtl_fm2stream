@@ -99,8 +99,20 @@ move), `gain=DB` (fixed gain, disables the AGC), `agc=0|1`, `centre=0`
 
 `http://host:2346/` is a small status page: receivers, the running stations
 with gain, IF, stereo blend, noise readings and RDS, a box to play a station
-in the browser (Chrome and Firefox play FLAC), a record button, and a band
-scan with play buttons on the results. It polls `/api/status` once a second.
+in the browser (Chrome and Firefox play FLAC) with seek buttons, a record
+button, and a band scan with play buttons on the results. It polls
+`/api/status` once a second.
+
+While a station plays in the page, "◀◀ seek" and "seek ▶▶" step to the
+previous or next station of the band scan (wrapping around the band); with no
+scan yet, the first seek runs a quick one (a few seconds, on a free stick). The
+last scan's result is kept by the server (`/api/scan/last`), so it is there
+again after a reload or on another device. A running scan shows its progress
+(captures while it measures the band, then station by station with the time
+left when it identifies them), also on every other device that has the page
+open: the status has it as `"scan": { "running", "phase", "done", "total",
+"mhz", "elapsed_s", ... }`. While anything is being recorded a red light
+blinks next to the title (and in the tab title).
 
 Recording is a download: the record button starts a second stream of the
 station that the browser saves into its downloads, so the file lands on the

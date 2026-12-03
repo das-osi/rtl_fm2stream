@@ -25,4 +25,7 @@ struct scan_params
 int scan_start(const struct scan_params *p);		/* 0 started, -1 already running, -2 no free receiver */
 int scan_running(void);
 char *scan_take_result(void);						/* malloc'd JSON once finished, else NULL; the caller frees it */
+char *scan_last(void);								/* malloc'd copy of the last finished scan's JSON, NULL = none yet */
+struct jbuf;
+void scan_progress_json(struct jbuf *j);			/* {running, phase, done, total, mhz, ...} for the status */
 #endif

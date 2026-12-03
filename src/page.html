@@ -31,8 +31,16 @@ td.num, th.num { text-align:right; font-family:var(--mono); white-space:nowrap }
 .bar { width:60px }
 .tag { display:inline-block; padding:0 6px; border-radius:4px; background:var(--line); font-size:12px; margin-right:4px }
 .err { color:var(--warn) }
-.rec { color:var(--warn); font-weight:bold; animation:blink 1.2s steps(2) infinite }
-@keyframes blink { to { opacity:.3 } }
+.rec { color:#e0201b; font-weight:bold; letter-spacing:.04em }
+/* the recording light: a red LED that blinks once a second */
+.led { display:inline-block; width:11px; height:11px; border-radius:50%; background:#ff2a1f; box-shadow:0 0 4px 2px rgba(255,42,31,.75); vertical-align:-1px; margin-right:5px; animation:led 1s steps(1) infinite }
+@keyframes led { 50% { background:#5a1512; box-shadow:none } }
+#recled { font-size:13px; font-weight:bold; color:#e0201b; letter-spacing:.04em }
+.prog { height:8px; max-width:440px; background:var(--line); border-radius:4px; overflow:hidden; margin:10px 0 4px }
+.prog i { display:block; height:100%; background:var(--acc); transition:width .9s linear }
+#player { margin-top:10px; gap:8px }
+#player .now { min-width:11em; text-align:center }
+#player .now b { font-family:var(--mono); font-size:16px }
 audio { width:100%; margin-top:8px }
 #scanres table { width:auto; min-width:50% }
 #scanres td { white-space:nowrap; padding-right:18px }
@@ -41,7 +49,7 @@ a { color:var(--acc) }
 </style>
 </head>
 <body>
-<h1>rtl_fm2stream <small id="hdr">…</small></h1>
+<h1>rtl_fm2stream <span id="recled"></span> <small id="hdr">…</small></h1>
 
 <div class="card">
   <div class="row">
@@ -53,6 +61,12 @@ a { color:var(--acc) }
   </div>
   <div id="recmsg" class="err"></div>
   <div id="recs"></div>
+  <div id="player" class="row" style="display:none">
+    <button onclick="seek(-1)" title="previous station of the band scan">◀◀ seek</button>
+    <span class="now"><b id="nowmhz"></b> <span id="nowname" class="dim"></span></span>
+    <button onclick="seek(1)" title="next station of the band scan">seek ▶▶</button>
+    <span id="seekmsg" class="dim"></span>
+  </div>
   <audio id="audio" controls preload="none" style="display:none"></audio>
 </div>
 
@@ -66,6 +80,7 @@ a { color:var(--acc) }
     <label><input type="checkbox" id="scanrds"> identify stations (RDS, ~2 s each)</label>
     <span id="scanmsg" class="dim"></span>
   </div>
+  <div id="scanprog"></div>
   <div id="scanres"></div>
 </div>
 
@@ -79,6 +94,30 @@ $('mhz').addEventListener('input', setUrl); setUrl();
 function play(m) {
   if (m !== undefined) { $('mhz').value = f1(m); setUrl(); }
   const a = $('audio'); a.style.display = ''; a.src = url($('mhz').value); a.play().catch(() => {});
+  playing = parseFloat($('mhz').value);
+  $('player').style.display = ''; $('seekmsg').textContent = ''; nowShow();
+}
+/* seek: to the next or previous station of the band scan (a quick scan first when there is none yet) */
+let playing = null;
+function nowShow() {
+  if (playing === null) return;
+  $('nowmhz').textContent = f1(playing);
+  const live = (lastStatus && lastStatus.stations || []).find(s => Math.abs((s.home_frequency || s.frequency) / 1e6 - playing) < 0.01);
+  const sc = scanStations.find(s => Math.abs(s.mhz - playing) < 0.01);
+  const ps = (live && live.rds && live.rds.ps || sc && sc.ps || '').trim();
+  $('nowname').textContent = ps + (live && live.frequency !== live.home_frequency ? ' (on ' + f1(live.frequency / 1e6) + ')' : '');
+}
+async function seek(dir) {
+  if (!scanStations.length) {
+    $('seekmsg').textContent = 'no station list yet, scanning the band…';
+    try { await runScan(false); } catch (e) { $('seekmsg').textContent = 'seek needs a band scan: ' + e.message; return; }
+    if (!scanStations.length) { $('seekmsg').textContent = 'the scan found no stations'; return; }
+  }
+  const fs = [...new Set(scanStations.map(s => Math.round(s.mhz * 10) / 10))].sort((a, b) => a - b);
+  const cur = playing ?? parseFloat($('mhz').value);
+  const next = dir > 0 ? (fs.find(f => f > cur + 0.05) ?? fs[0]) : ([...fs].reverse().find(f => f < cur - 0.05) ?? fs[fs.length - 1]);
+  $('seekmsg').textContent = '';
+  play(next);
 }
 /* recording: a second stream of the station that the browser saves as a download, so it goes to the
    disk of the device this page is open on and nothing is written on the server. The server ends the
@@ -114,7 +153,7 @@ function recRows(d) {
   const p = n => String(n).padStart(2, '0'), rows = [];
   for (const s of d.stations) for (const c of s.clients) if (c.rec) {
     const t = Math.floor(c.connected_s);
-    rows.push('<div class="row" style="margin-top:8px"><span class="rec">● REC</span> <b>' + f1((s.home_frequency || s.frequency) / 1e6) + ' MHz</b> <span class="mono">'
+    rows.push('<div class="row" style="margin-top:8px"><span class="rec"><span class="led"></span>REC</span> <b>' + f1((s.home_frequency || s.frequency) / 1e6) + ' MHz</b> <span class="mono">'
       + p(Math.floor(t / 60)) + ':' + p(t % 60) + '  ' + (c.sent_bytes / 1048576).toFixed(1) + ' MB</span>'
       + (c.ends_in_s !== undefined ? ' <span class="dim">stops in ' + Math.max(1, Math.ceil(c.ends_in_s / 60)) + ' min</span>' : '')
       + ' <button onclick="stopRec(\'' + esc(c.rec) + '\')">Stop &amp; save</button>'
@@ -170,6 +209,11 @@ async function refresh() {
     const d = await (await fetch('/api/status', {cache: 'no-store'})).json();
     lastStatus = d;
     $('recs').innerHTML = recRows(d);
+    const nrec = d.stations.reduce((n, s) => n + s.clients.filter(c => c.rec).length, 0);
+    $('recled').innerHTML = nrec ? '<span class="led"></span>REC' + (nrec > 1 ? ' ×' + nrec : '') : '';
+    document.title = (nrec ? '● ' : '') + 'rtl_fm2stream';
+    scanProgress(d.scan);
+    nowShow();
     $('hdr').innerHTML = d.devices.map(x => '<span class="tag' + (x.in_use ? '' : ' dim') + '">' + esc(x.name) + (x.in_use ? ' · in use' : ' · free') + '</span>').join('');
     if (!d.stations.length) { $('stations').innerHTML = '<span class="dim">no station running</span>'; return; }
     let h = '<table><tr><th>MHz</th><th>listeners</th><th>gain</th><th>IF</th><th>stereo</th><th class="num">pilot</th><th class="num">noise</th><th>RDS</th><th class="num">dsp</th><th class="num">kbit/s</th><th></th></tr>';
@@ -205,27 +249,62 @@ function download(name, text) {
 }
 function plAll() { download('fm_stations.m3u8', m3u8(scanStations)); }
 function plOne(i) { const s = scanStations[i]; download(fileName(f1(s.mhz) + '_' + plName(s)) + '.m3u8', m3u8([s])); }
-async function scan() {
-  const b = $('scanbtn'), withRds = $('scanrds').checked;
-  b.disabled = true; $('scanmsg').textContent = withRds ? 'scanning and identifying, a minute or two…' : 'scanning, a few seconds…';
+function mmss(t) { t = Math.max(0, Math.round(t)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); }
+/* progress of a running scan, from the status (also for a scan started on another device) */
+let scanWasRunning = false, scanOwn = false;
+function scanProgress(p) {
+  const el = $('scanprog');
+  if (!p || !p.running) {
+    el.innerHTML = '';
+    if (scanWasRunning && !scanOwn) loadLastScan();
+    scanWasRunning = false; $('scanbtn').disabled = scanOwn;
+    return;
+  }
+  scanWasRunning = true; $('scanbtn').disabled = true;
+  /* measuring the band is quick (seconds), identifying takes 2..3 s per station: weigh them so */
+  let frac, txt, left = '';
+  if (p.phase === 'measuring') {
+    frac = p.total ? p.done / p.total : 0;
+    if (p.identify) frac *= 0.08;
+    txt = 'measuring the band, capture ' + Math.min(p.done + 1, p.total || 1) + (p.total ? ' of ' + p.total : '') + ' · ' + f1(p.mhz) + ' MHz';
+  } else {
+    frac = 0.08 + 0.92 * (p.total ? p.done / p.total : 0);
+    txt = 'identifying station ' + Math.min(p.done + 1, p.total) + ' of ' + p.total + ' · ' + f1(p.mhz) + ' MHz';
+    if (p.done > 0) left = ' · about ' + mmss(p.phase_elapsed_s / p.done * (p.total - p.done)) + ' left';
+  }
+  el.innerHTML = '<div class="prog"><i style="width:' + (100 * frac).toFixed(1) + '%"></i></div><span class="dim">' + txt + left + ' · ' + mmss(p.elapsed_s) + ' so far</span>';
+}
+function showScan(d, label) {
+  const withRds = d.stations.some(s => 'pi' in s);
+  $('scanmsg').textContent = (label ? label + ': ' : '') + d.stations.length + ' stations, ' + d.captures + ' captures, ' + f1(d.duration_s) + ' s, gain ' + f1(d.gain_db) + ' dB, floor ' + f1(d.noise_floor_db) + ' dB';
+  let h = '<table><tr><th>MHz</th><th class="num">level</th><th class="num">above floor</th>' + (withRds ? '<th>RDS</th><th class="num">pilot</th><th class="num">noise</th><th>stereo</th><th>IF</th>' : '') + '<th></th></tr>';
+  for (const s of d.stations) {
+    h += '<tr><td class="mono"><b>' + f1(s.mhz) + '</b></td><td class="num">' + f1(s.level_db) + ' dB</td><td class="num">' + f1(s.above_floor_db) + ' dB</td>';
+    if (withRds) h += '<td>' + rds(s) + '</td><td class="num">' + (s.pilot_db > 0 ? '+' : '') + f1(s.pilot_db) + '</td><td class="num">' + f1(s.noise_db) + '</td><td>' + (s.stereo ? 'yes' : '<span class="dim">no</span>') + '</td><td>' + s.if_bandwidth_khz + (s.neighbour_db > -10 ? '<span class="dim"> nb ' + (s.neighbour_khz > 0 ? '+' : '') + s.neighbour_khz + ' kHz ' + Math.round(s.neighbour_db) + ' dB</span>' : '') + '</td>';
+    h += '<td><button onclick="play(' + s.mhz + ')">play</button> <button onclick="plOne(' + d.stations.indexOf(s) + ')" title="playlist with this station">m3u8</button></td></tr>';
+  }
+  scanStations = d.stations;
+  $('scanres').innerHTML = (d.stations.length ? '<div class="row" style="margin:8px 0"><button onclick="plAll()">Download playlist (.m3u8, ' + d.stations.length + ' stations)</button>'
+    + (withRds ? '' : '<span class="dim">names come with "identify stations"; without, they are "FM … MHz"</span>') + '</div>' : '') + h + '</table>';
+  nowShow();
+}
+async function loadLastScan() {
+  try { const r = await fetch('/api/scan/last', {cache: 'no-store'}); if (r.ok) showScan(await r.json(), 'last scan'); } catch (e) {}
+}
+/* runs a scan and shows it; throws with the server's message when it cannot */
+async function runScan(withRds) {
+  scanOwn = true; $('scanbtn').disabled = true;
+  $('scanmsg').textContent = withRds ? 'scanning and identifying, a minute or two…' : 'scanning, a few seconds…';
   try {
     const r = await fetch('/api/scan' + (withRds ? '?rds=1' : ''), {cache: 'no-store'});
-    if (!r.ok) { $('scanmsg').textContent = await r.text(); return; }
-    const d = await r.json();
-    $('scanmsg').textContent = d.stations.length + ' stations, ' + d.captures + ' captures, ' + f1(d.duration_s) + ' s, gain ' + f1(d.gain_db) + ' dB, floor ' + f1(d.noise_floor_db) + ' dB';
-    let h = '<table><tr><th>MHz</th><th class="num">level</th><th class="num">above floor</th>' + (withRds ? '<th>RDS</th><th class="num">pilot</th><th class="num">noise</th><th>stereo</th><th>IF</th>' : '') + '<th></th></tr>';
-    for (const s of d.stations) {
-      h += '<tr><td class="mono"><b>' + f1(s.mhz) + '</b></td><td class="num">' + f1(s.level_db) + ' dB</td><td class="num">' + f1(s.above_floor_db) + ' dB</td>';
-      if (withRds) h += '<td>' + rds(s) + '</td><td class="num">' + (s.pilot_db > 0 ? '+' : '') + f1(s.pilot_db) + '</td><td class="num">' + f1(s.noise_db) + '</td><td>' + (s.stereo ? 'yes' : '<span class="dim">no</span>') + '</td><td>' + s.if_bandwidth_khz + (s.neighbour_db > -10 ? '<span class="dim"> nb ' + (s.neighbour_khz > 0 ? '+' : '') + s.neighbour_khz + ' kHz ' + Math.round(s.neighbour_db) + ' dB</span>' : '') + '</td>';
-      h += '<td><button onclick="play(' + s.mhz + ')">play</button> <button onclick="plOne(' + d.stations.indexOf(s) + ')" title="playlist with this station">m3u8</button></td></tr>';
-    }
-    scanStations = d.stations;
-    $('scanres').innerHTML = (d.stations.length ? '<div class="row" style="margin:8px 0"><button onclick="plAll()">Download playlist (.m3u8, ' + d.stations.length + ' stations)</button>'
-      + (withRds ? '' : '<span class="dim">names come with "identify stations"; without, they are "FM … MHz"</span>') + '</div>' : '') + h + '</table>';
-  } catch (e) { $('scanmsg').textContent = 'scan failed: ' + e.message; }
-  finally { b.disabled = false; }
+    if (!r.ok) { const t = (await r.text()).trim(); $('scanmsg').textContent = t; throw new Error(t); }
+    showScan(await r.json());
+  } finally { scanOwn = false; $('scanbtn').disabled = false; $('scanprog').innerHTML = ''; }
 }
-refresh(); setInterval(refresh, 1000);
+async function scan() {
+  try { await runScan($('scanrds').checked); } catch (e) { if (!$('scanmsg').textContent) $('scanmsg').textContent = 'scan failed: ' + e.message; }
+}
+refresh(); setInterval(refresh, 1000); loadLastScan();
 </script>
 </body>
 </html>

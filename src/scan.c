@@ -29,7 +29,13 @@ static struct
 	pthread_cond_t cv;
 	int running;
 	char *result;
+	char *last;					/* the last finished scan's JSON, kept for /api/scan/last */
 	struct scan_params p;
+	/* progress, for the status */
+	int phase;					/* 1 = measuring the band, 2 = identifying the stations */
+	int done, total;
+	uint32_t cur_hz;
+	double started, phase_started;
 	/* chunk hand-over from the source thread */
 	uint8_t *chunk;
 	unsigned seq;				/* chunks received since start */
@@ -38,6 +44,15 @@ static struct
 	float win[FFT_N], tw_re[FFT_N / 2], tw_im[FFT_N / 2];
 	unsigned short rev[FFT_N];
 } S = { .m = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
+
+static double mono_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
+static void progress(int phase, int done, int total, uint32_t hz)
+{
+	pthread_mutex_lock(&S.m);
+	if (phase != S.phase) S.phase_started = mono_s();
+	S.phase = phase; S.done = done; S.total = total; S.cur_hz = hz;
+	pthread_mutex_unlock(&S.m);
+}
 
 static void fft_init(void)
 {
@@ -137,8 +152,11 @@ static void *scan_thread(void *arg)
 	src->ops->set_freq(src, p.from_hz + USABLE_HZ - 384000);		/* the source adds its +384 kHz offset: centre the tuner itself */
 	if (src->ops->start(src, on_chunk, NULL) == 0)
 	{
+		int ncap = 0;
+		for (fc = p.from_hz + 550000; fc - 550000 <= p.to_hz; fc += CAPTURE_STEP) ncap++;
 		for (fc = p.from_hz + 550000; fc - 550000 <= p.to_hz; fc += CAPTURE_STEP)
 		{
+			progress(1, captures, ncap, fc);
 			src->ops->set_freq(src, fc - 384000);
 			for (k = 0; k < SKIP_CHUNKS; k++) if (!next_chunk(chunk)) break;
 			memset(acc, 0, sizeof(acc));
@@ -196,10 +214,11 @@ static void *scan_thread(void *arg)
 		jb_key(&j, "captures"); jb_int(&j, captures);
 		jb_key(&j, "noise_floor_db"); jb_num(&j, floor_db);
 		jb_key(&j, "stations"); jb_arr_begin(&j);
-		for (i = 0; i < nchan; i++)
+		for (i = 0, k = 0; i < nchan; i++)
 		{
 			uint32_t freq = p.from_hz + (uint32_t) i * 100000u;
 			if (!is_station[i]) continue;
+			if (p.identify) progress(2, k++, nst, freq);
 			jb_obj_begin(&j);
 			jb_key(&j, "frequency"); jb_int(&j, (int) freq);
 			snprintf(tmp, sizeof(tmp), "%.1f", freq / 1e6); jb_key(&j, "mhz"); jb_raw(&j, tmp); j.need_comma = 1;
@@ -254,7 +273,10 @@ static void *scan_thread(void *arg)
 
 	pthread_mutex_lock(&S.m);
 	S.result = j.p;				/* handed to the HTTP thread, which frees it */
+	free(S.last);
+	S.last = j.p ? strdup(j.p) : NULL;
 	S.running = 0;
+	S.phase = 0;
 	pthread_mutex_unlock(&S.m);
 	free(chunk); free(level); free(dist); free(is_station);
 	http_wake();
@@ -272,6 +294,8 @@ int scan_start(const struct scan_params *p)
 	if (!S.chunk) S.chunk = malloc(SOURCE_CHUNK_BYTES);
 	S.p = *p;
 	S.running = 1;
+	S.phase = 1; S.done = 0; S.total = 0; S.cur_hz = p->from_hz;
+	S.started = S.phase_started = mono_s();
 	LOGI("scan %.1f-%.1f MHz on %s%s", p->from_hz / 1e6, p->to_hz / 1e6, dev->name, p->identify ? ", identifying stations" : "");
 	if (pthread_create(&S.thread, NULL, scan_thread, dev))
 	{
@@ -298,6 +322,36 @@ char *scan_take_result(void)
 	pthread_mutex_lock(&S.m);
 	r = S.result;
 	S.result = NULL;
+	pthread_mutex_unlock(&S.m);
+	return r;
+}
+
+void scan_progress_json(struct jbuf *j)
+{
+	double now = mono_s();
+	pthread_mutex_lock(&S.m);
+	jb_obj_begin(j);
+	jb_key(j, "running"); jb_bool(j, S.running);
+	if (S.running)
+	{
+		jb_key(j, "phase"); jb_str(j, S.phase == 2 ? "identifying" : "measuring");
+		jb_key(j, "done"); jb_int(j, S.done);
+		jb_key(j, "total"); jb_int(j, S.total);
+		jb_key(j, "mhz"); jb_num(j, S.cur_hz / 1e6);
+		jb_key(j, "identify"); jb_bool(j, S.p.identify);
+		jb_key(j, "elapsed_s"); jb_num(j, now - S.started);
+		jb_key(j, "phase_elapsed_s"); jb_num(j, now - S.phase_started);
+	}
+	jb_key(j, "last_available"); jb_bool(j, S.last != NULL);
+	jb_obj_end(j);
+	pthread_mutex_unlock(&S.m);
+}
+
+char *scan_last(void)
+{
+	char *r;
+	pthread_mutex_lock(&S.m);
+	r = S.last ? strdup(S.last) : NULL;
 	pthread_mutex_unlock(&S.m);
 	return r;
 }
