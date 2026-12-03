@@ -62,9 +62,9 @@ a { color:var(--acc) }
   <div id="recmsg" class="err"></div>
   <div id="recs"></div>
   <div id="player" class="row" style="display:none">
-    <button onclick="seek(-1)" title="previous station of the band scan">◀◀ seek</button>
+    <button onclick="seek(-1)" title="next station down">◀◀ seek</button>
     <span class="now"><b id="nowmhz"></b> <span id="nowname" class="dim"></span></span>
-    <button onclick="seek(1)" title="next station of the band scan">seek ▶▶</button>
+    <button onclick="seek(1)" title="next station up">seek ▶▶</button>
     <span id="seekmsg" class="dim"></span>
   </div>
   <audio id="audio" controls preload="none" style="display:none"></audio>
@@ -97,7 +97,7 @@ function play(m) {
   playing = parseFloat($('mhz').value);
   $('player').style.display = ''; $('seekmsg').textContent = ''; nowShow();
 }
-/* seek: to the next or previous station of the band scan (a quick scan first when there is none yet) */
+/* seek: to the next station up or down, like a car radio's */
 let playing = null;
 function nowShow() {
   if (playing === null) return;
@@ -108,16 +108,27 @@ function nowShow() {
   $('nowname').textContent = ps + (live && live.frequency !== live.home_frequency ? ' (on ' + f1(live.frequency / 1e6) + ')' : '');
 }
 async function seek(dir) {
-  if (!scanStations.length) {
-    $('seekmsg').textContent = 'no station list yet, scanning the band…';
-    try { await runScan(false); } catch (e) { $('seekmsg').textContent = 'seek needs a band scan: ' + e.message; return; }
-    if (!scanStations.length) { $('seekmsg').textContent = 'the scan found no stations'; return; }
-  }
-  const fs = [...new Set(scanStations.map(s => Math.round(s.mhz * 10) / 10))].sort((a, b) => a - b);
-  const cur = playing ?? parseFloat($('mhz').value);
-  const next = dir > 0 ? (fs.find(f => f > cur + 0.05) ?? fs[0]) : ([...fs].reverse().find(f => f < cur - 0.05) ?? fs[fs.length - 1]);
-  $('seekmsg').textContent = '';
-  play(next);
+  const cur = playing ?? parseFloat($('mhz').value), btns = document.querySelectorAll('#player button');
+  btns.forEach(b => b.disabled = true);
+  $('seekmsg').textContent = 'seeking ' + (dir > 0 ? 'up' : 'down') + '…';
+  try {
+    /* measured now, on a free stick, while this station keeps playing */
+    const r = await fetch('/api/seek?from=' + f1(cur) + '&dir=' + dir, {cache: 'no-store'});
+    if (r.ok) {
+      const d = await r.json();
+      if (d.mhz) { $('seekmsg').textContent = ''; play(d.mhz); }
+      else $('seekmsg').textContent = 'no other station found';
+      return;
+    }
+    /* no free stick (or a band scan runs): the stations of the last scan */
+    const why = (await r.text()).trim();
+    const fs = [...new Set(scanStations.map(s => Math.round(s.mhz * 10) / 10))].sort((a, b) => a - b);
+    if (!fs.length) { $('seekmsg').textContent = 'cannot seek: ' + why; return; }
+    const next = dir > 0 ? (fs.find(f => f > cur + 0.05) ?? fs[0]) : ([...fs].reverse().find(f => f < cur - 0.05) ?? fs[fs.length - 1]);
+    play(next);
+    $('seekmsg').textContent = 'from the last scan (' + why + ')';
+  } catch (e) { $('seekmsg').textContent = 'seek failed: ' + e.message; }
+  finally { btns.forEach(b => b.disabled = false); }
 }
 /* recording: a second stream of the station that the browser saves as a download, so it goes to the
    disk of the device this page is open on and nothing is written on the server. The server ends the
@@ -254,6 +265,7 @@ function mmss(t) { t = Math.max(0, Math.round(t)); return Math.floor(t / 60) + '
 let scanWasRunning = false, scanOwn = false;
 function scanProgress(p) {
   const el = $('scanprog');
+  if (p && p.running && p.phase === 'seeking') { $('scanbtn').disabled = true; return; }   /* a seek: no bar */
   if (!p || !p.running) {
     el.innerHTML = '';
     if (scanWasRunning && !scanOwn) loadLastScan();

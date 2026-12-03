@@ -431,6 +431,29 @@ static void handle_request(struct client *c)
 		jb_free(&j);
 		return;
 	}
+	if (!strncmp(path, "/api/seek", 9) && (path[9] == 0 || path[9] == '?'))
+	{
+		/* next station up (dir=1) or down (dir=-1) from 'from' MHz, on a free receiver; answered when found */
+		struct scan_params sp;
+		char w[16];
+		double from = query_word(path, "from", w, sizeof(w)) ? atof(w) : 0;
+		int dir = query_word(path, "dir", w, sizeof(w)) && (atoi(w) < 0 || !strcmp(w, "down")) ? -1 : 1, r;
+		if (from < 87.5 || from > 108) { send_simple(c, 400, "Bad Request", "text/plain", "from=MHz (87.5..108) needed\n"); return; }
+		if (scan_running()) { send_simple(c, 409, "Conflict", "text/plain", "a band scan is running\n"); return; }
+		memset(&sp, 0, sizeof(sp));
+		sp.from_hz = 87500000; sp.to_hz = 108000000;
+		sp.gain_tenth_db = H.cfg.agc ? 280 : H.cfg.gain_tenth_db;
+		sp.cfg = H.cfg;
+		sp.seek_dir = dir;
+		sp.start_hz = (uint32_t) (from * 10 + 0.5) * 100000u;
+		r = scan_start(&sp);
+		if (r == -2 && af_reclaim()) r = scan_start(&sp);
+		if (r == -2) { send_simple(c, 503, "Service Unavailable", "text/plain", "no free receiver to seek with\n"); return; }
+		if (r == -1) { send_simple(c, 409, "Conflict", "text/plain", "a band scan is running\n"); return; }
+		c->state = CL_WAIT;
+		c->waiting_scan = 1;
+		return;
+	}
 	if (!strcmp(path, "/api/scan/last"))
 	{
 		char *last = scan_last();
@@ -464,6 +487,7 @@ static void handle_request(struct client *c)
 		}
 		sp.from_hz = sp.from_hz / 100000 * 100000;
 		if (sp.to_hz <= sp.from_hz) { send_simple(c, 400, "Bad Request", "text/plain", "to must be above from\n"); return; }
+		if (scan_running() == 2) { send_simple(c, 409, "Conflict", "text/plain", "a seek is running, try again in a moment\n"); return; }
 		r = scan_running() ? 0 : scan_start(&sp);
 		if (r == -2 && af_reclaim()) r = scan_start(&sp);
 		if (r == -2) { send_simple(c, 503, "Service Unavailable", "text/plain", "no free receiver for a scan\n"); return; }
@@ -500,6 +524,7 @@ static void handle_request(struct client *c)
 				"  /stream/<MHz>.flac   FLAC audio of that station (e.g. /stream/100.4.flac)\n"
 				"  /api/status          JSON: receivers, stations, listeners, RDS\n"
 				"  /api/scan            JSON: band scan on a free receiver (?from=87.5&to=108&rds=1 to identify)\n"
+				"  /api/seek?from=MHZ&dir=1|-1  JSON: the next station up or down, measured now on a free receiver\n"
 				"  /api/scan/last       JSON: the result of the last scan (progress of a running one: \"scan\" in /api/status)\n"
 				"  /api/record/stop     ends the recording with ?id=<id>\n\n"
 				"Options when a station is started, e.g. /stream/100.4.flac?if=150&blend=0&gain=28:\n"

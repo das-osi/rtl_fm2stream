@@ -103,11 +103,14 @@ in the browser (Chrome and Firefox play FLAC) with seek buttons, a record
 button, and a band scan with play buttons on the results. It polls
 `/api/status` once a second.
 
-While a station plays in the page, "◀◀ seek" and "seek ▶▶" step to the
-previous or next station of the band scan (wrapping around the band); with no
-scan yet, the first seek runs a quick one (a few seconds, on a free stick). The
-last scan's result is kept by the server (`/api/scan/last`), so it is there
-again after a reload or on another device. A running scan shows its progress
+While a station plays in the page, "◀◀ seek" and "seek ▶▶" go to the next
+station down or up, like a car radio: a free stick measures from the current
+frequency onwards, only as far as the next channel that stands out (the band
+scan's rule), wrapping at the band edges, while the station keeps playing;
+that takes well under a second (`/api/seek?from=MHZ&dir=1|-1`). With no free
+stick it steps through the last band scan's stations instead. The last scan's
+result is kept by the server (`/api/scan/last`), so it is there again after a
+reload or on another device. A running scan shows its progress
 (captures while it measures the band, then station by station with the time
 left when it identifies them), also on every other device that has the page
 open: the status has it as `"scan": { "running", "phase", "done", "total",
