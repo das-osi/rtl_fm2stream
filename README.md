@@ -223,7 +223,13 @@ modulation to see anything and a 150 kHz or wider IF (-1 otherwise: a
 narrower filter's skirts do the same thing to the envelope). `if_level_db` is the
 signal level after the IF filter relative to full scale. `neighbour_khz`/`neighbour_db`
 is the strongest signal beyond +-75 kHz and its level relative to the wanted
-station (below -10 dB it is just the station's own sidebands).
+station (below -10 dB it is just the station's own sidebands). `neighbours` lists the stations around this one as the whole 1.5 MHz
+the stick delivers shows them (100 kHz raster, out to +-700 kHz, strongest
+first, dB against this station), and `spectrum` is that view in 6 kHz bins
+(dB against the station's peak), drawn on the status page under the IF with
+the filter shaded. Unlike `neighbour_*`, which come from the +-192 kHz the
+automatic IF looks at, they show a neighbour 200 kHz away once and at its
+real level, and the ones further out at all.
 
 ### AF following
 

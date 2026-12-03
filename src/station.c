@@ -4,6 +4,7 @@
 #include <time.h>
 #include <math.h>
 #include "station.h"
+#include "fft.h"
 #include "log.h"
 
 extern void http_wake(void);	/* ask the HTTP thread to flush queues / close released receivers */
@@ -302,6 +303,7 @@ static void rx_reset_chain(struct station *s, struct rx *r)
 	r->if_wider_count = r->weak_count = 0;
 	r->weak_ref_db = 0;
 	r->nb_khz = 0; r->nb_db = -99; r->far_db = -99;
+	r->wide_ok = 0; r->nb_count = 0;
 	r->if_level_db = -60; r->ripple_percent = 0;
 	r->blocks_seen = 0;
 	r->qn = r->qpos = 0;
@@ -413,6 +415,88 @@ static void rx_process(struct station *s, struct rx *r, const uint8_t *chunk, si
 		}
 	}
 	r->chunks_done++;
+}
+
+/*
+ * The wide view: the whole 1.536 MHz the stick delivers, 16 averaged 512-point FFTs of one chunk
+ * a second (about 0.1 % of a core), smoothed over a few seconds. Unlike the IF spectrum that the
+ * automatic IF uses (+-192 kHz after decimation, where a neighbour 200 kHz away shows half and
+ * folded), it shows the neighbours where they are, out to +-700 kHz: the list of stations on the
+ * 100 kHz raster around this one (power within +-40 kHz of each raster point, local maxima,
+ * 10 dB above the floor) and a coarse spectrum for the status page.
+ */
+static void wide_update(struct station *s, struct rx *r, const uint8_t *chunk, size_t len)
+{
+	static float win[WIDE_N];
+	float re[WIDE_N], im[WIDE_N], acc[WIDE_N] = { 0 }, sorted[WIDE_N], floor_p, peak = 0;
+	int k, n, b, nfft = 0, toff = r->dev ? (int) r->dev->src.tune_offset : 0;
+	double wpos[15];
+	if (!win[1]) for (k = 0; k < WIDE_N; k++) win[k] = 0.5f - 0.5f * cosf(2.0f * (float) M_PI * k / WIDE_N);
+	for (n = 0; n + 2 * WIDE_N <= (int) len && nfft < 16; n += 2 * WIDE_N, nfft++)
+	{
+		for (k = 0; k < WIDE_N; k++) { re[k] = (chunk[n + 2 * k] - 127.5f) * win[k]; im[k] = (chunk[n + 2 * k + 1] - 127.5f) * win[k]; }
+		fft(re, im, WIDE_N, 0);
+		for (k = 0; k < WIDE_N; k++) acc[(k + WIDE_N / 2) % WIDE_N] += re[k] * re[k] + im[k] * im[k];	/* centre in the middle */
+	}
+	if (!nfft) return;
+	for (k = 0; k < WIDE_N; k++)
+	{
+		float p = acc[k] / nfft / (127.5f * 127.5f * WIDE_N * WIDE_N * 0.25f);			/* full-scale tone = 1 */
+		r->wide_pow[k] = r->wide_ok ? 0.6f * r->wide_pow[k] + 0.4f * p : p;
+	}
+	r->wide_ok = 1;
+	/* the converter's DC spike (centre bin and its neighbours) is not a signal */
+	r->wide_pow[WIDE_N / 2] = 0.5f * (r->wide_pow[WIDE_N / 2 - 3] + r->wide_pow[WIDE_N / 2 + 3]);
+	r->wide_pow[WIDE_N / 2 - 1] = r->wide_pow[WIDE_N / 2 - 2]; r->wide_pow[WIDE_N / 2 + 1] = r->wide_pow[WIDE_N / 2 + 2];
+	memcpy(sorted, r->wide_pow, sizeof(sorted));
+	for (k = 1; k < WIDE_N; k++) { float t = sorted[k]; int j = k; while (j > 0 && sorted[j - 1] > t) { sorted[j] = sorted[j - 1]; j--; } sorted[j] = t; }
+	floor_p = sorted[WIDE_N / 5];
+	/* power around each 100 kHz raster point from -700 to +700 kHz of the station (k = -7..7) */
+	for (k = -7; k <= 7; k++)
+	{
+		double sum = 0;
+		int c = WIDE_N / 2 + (int) lrint((k * 100000.0 - toff) / 3000.0), m = 0;
+		for (b = c - 16; b <= c + 16; b++)
+			if (b >= WIDE_N / 2 - 233 && b <= WIDE_N / 2 + 233) { sum += r->wide_pow[b]; m++; }
+		wpos[k + 7] = m == 33 ? sum : -1;		/* only where the whole window (+-48 kHz) is in view */
+	}
+	/* stations: raster points 10 dB over the floor that are local maxima along the raster (looking away
+	   from this station); the points next to it are filled by its own sidebands (-15..-25 dB, about
+	   alike on both sides), so a neighbour there counts from -10 dB and 6 dB over the other side */
+	r->nb_count = 0;
+	if (wpos[7] > 0)
+	{
+		int cand[14], nc = 0, i2, j2;
+		for (k = -7; k <= 7; k++)
+		{
+			double p = wpos[k + 7], inner = (k > 1 || k < -1) ? wpos[k + 7 + (k > 0 ? -1 : 1)] : 0, outer = (k < 7 && k > -7) ? wpos[k + 7 + (k > 0 ? 1 : -1)] : 0;
+			if (k == 0 || p <= 0 || p < 330.0 * floor_p || p < inner || p < outer) continue;
+			if ((k == 1 || k == -1) && (p < 0.1 * wpos[7] || p < 4.0 * wpos[7 - k])) continue;	/* and 6 dB over the other side */
+			cand[nc++] = k;
+		}
+		for (i2 = 1; i2 < nc; i2++) for (j2 = i2; j2 > 0 && wpos[cand[j2 - 1] + 7] < wpos[cand[j2] + 7]; j2--) { int t = cand[j2]; cand[j2] = cand[j2 - 1]; cand[j2 - 1] = t; }
+		for (i2 = 0; i2 < nc && i2 < WIDE_NB; i2++)
+		{
+			r->nb_list[i2].khz = cand[i2] * 100;
+			r->nb_list[i2].db = (float) (10.0 * log10(wpos[cand[i2] + 7] / wpos[7]));
+		}
+		r->nb_count = nc < WIDE_NB ? nc : WIDE_NB;
+	}
+	/* the picture: 6 kHz bins (pairs), dB against the strongest bin near the station */
+	for (b = WIDE_N / 2 - 13; b <= WIDE_N / 2 + 13; b++)
+	{
+		int c = b - (int) lrint(toff / 3000.0);		/* the station's own bins */
+		if (c >= 0 && c < WIDE_N && r->wide_pow[c] > peak) peak = r->wide_pow[c];
+	}
+	if (peak <= 0) peak = 1e-12f;
+	for (k = 0; k < WIDE_SHOW; k++)
+	{
+		int c = WIDE_N / 2 - 234 + 2 * k;
+		float v = 10.0f * log10f((r->wide_pow[c] + r->wide_pow[c + 1]) * 0.5f / peak + 1e-12f);
+		r->wide_db[k] = (int8_t) (v < -99 ? -99 : (v > 30 ? 30 : lrintf(v)));
+	}
+	r->wide_from_khz = (-234 * 3000 + toff) / 1000;
+	(void) s;
 }
 
 /* --- output: the active chain's audio (or the cross-fade between two) -> FLAC --- */
@@ -548,6 +632,7 @@ static void *dsp_thread(void *arg)
 		if (!r) continue;
 
 		rx_process(s, r, chunk, len);
+		if (r == station_rx(s) && active_chunks % 94 == 47 && !r->skip) wide_update(s, r, chunk, len);	/* once a second */
 		af_chunk(s, r);
 		output_pump(s);
 
@@ -828,6 +913,27 @@ void station_json(struct station *s, struct jbuf *j)
 	jb_key(j, "envelope_ripple_percent"); jb_num(j, r->ripple_percent);
 	jb_key(j, "multipath_percent"); jb_num(j, r->chan.if_bw_khz >= 150 ? r->multipath_percent : -1);
 	if (r->if_auto) { jb_key(j, "neighbour_khz"); jb_int(j, r->nb_khz); jb_key(j, "neighbour_db"); jb_num(j, r->nb_db); }
+	/* neighbours as the whole 1.5 MHz shows them, and a coarse picture of it */
+	jb_key(j, "neighbours"); jb_arr_begin(j);
+	for (i = 0; i < r->nb_count && i < WIDE_NB; i++)
+	{
+		jb_obj_begin(j);
+		jb_key(j, "mhz"); jb_num(j, (s->freq + r->nb_list[i].khz * 1000.0) / 1e6);
+		jb_key(j, "khz"); jb_int(j, r->nb_list[i].khz);
+		jb_key(j, "db"); jb_num(j, r->nb_list[i].db);
+		jb_obj_end(j);
+	}
+	jb_arr_end(j);
+	if (r->wide_ok)
+	{
+		jb_key(j, "spectrum"); jb_obj_begin(j);
+		jb_key(j, "from_khz"); jb_int(j, r->wide_from_khz);
+		jb_key(j, "step_khz"); jb_int(j, 6);
+		jb_key(j, "db"); jb_arr_begin(j);
+		for (i = 0; i < WIDE_SHOW; i++) jb_int(j, r->wide_db[i]);
+		jb_arr_end(j);
+		jb_obj_end(j);
+	}
 	jb_key(j, "pilot_db"); jb_num(j, r->st.p19_db - r->st.n62_db);
 	jb_key(j, "noise_db"); jb_num(j, r->st.n62_db);
 	jb_key(j, "noise_62k_db"); jb_num(j, r->st.n62_raw_db);

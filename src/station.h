@@ -31,6 +31,9 @@
 #define MP_BINS 16
 #define RX_RING_FRAMES	(4 * 48000)	/* audio kept per chain: the AF alignment looks 2.5 s back */
 #define RX_QHIST		24			/* per-block noise readings kept (2 s), for the median */
+#define WIDE_N			512			/* wide spectrum: 3 kHz bins over the stick's 1.536 MHz */
+#define WIDE_SHOW		235			/* shown: 6 kHz bins over +-702 kHz around the tuner (its edges roll off) */
+#define WIDE_NB			4			/* neighbours listed */
 #define CHUNK_FRAMES	(SOURCE_CHUNK_BYTES / 2 / CHAN_DECIM / MPX_DECIM / ST_DECIM)	/* 512 audio frames per chunk */
 
 struct station_config
@@ -102,6 +105,13 @@ struct rx
 	float qhist[RX_QHIST];
 	int qn, qpos;
 	unsigned rails, bytes;			/* ADC samples at the rails / all, since the last tuning */
+	/* what the stick sees around the station, once a second (for the status page; see wide_update) */
+	float wide_pow[WIDE_N];			/* smoothed power per 3 kHz bin, tuner centre at WIDE_N / 2 */
+	int8_t wide_db[WIDE_SHOW];		/* 6 kHz bins, dB relative to the station's own peak level */
+	int wide_from_khz;				/* offset of the first shown bin from the station */
+	int wide_ok;
+	struct { int khz; float db; } nb_list[WIDE_NB];	/* stations on the 100 kHz raster, strongest first, dB against this one */
+	int nb_count;
 };
 
 struct station
