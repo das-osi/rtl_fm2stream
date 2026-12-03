@@ -628,6 +628,7 @@ static void *dsp_thread(void *arg)
 			r->qcount--;
 		}
 		pthread_mutex_unlock(&s->qm);
+		s->dsp_beat++;
 		if (probe_result || give_up) af_events(s, probe_result, give_up);
 		if (!r) continue;
 

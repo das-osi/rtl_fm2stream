@@ -18,6 +18,7 @@
 #include <arpa/inet.h>
 #include "http.h"
 #include "scan.h"
+#include "watchdog.h"
 #include "log.h"
 #include "page.h"
 
@@ -658,6 +659,35 @@ static void on_accept(void)
 	}
 }
 
+/*
+ * For the systemd watchdog: this thread is turning (it calls this), and every station's DSP thread
+ * is getting through its chunks while its receiver delivers them. A receiver that stops is the
+ * receiver watchdog's business (reap_idle_stations), not a hang.
+ */
+static int stations_alive(void)
+{
+	double now = now_s();
+	int i, ok = 1;
+	for (i = 0; i < MAX_STATIONS; i++)
+	{
+		struct station *s = &H.stations[i];
+		if (!H.active[i]) continue;
+		if (s->dsp_beat != s->beat_seen || s->beat_at == 0 || now - station_rx(s)->last_chunk_at > 2.0)
+		{
+			s->beat_seen = s->dsp_beat;
+			s->beat_at = now;
+			s->beat_reported = 0;
+		}
+		else if (now - s->beat_at > 10.0)
+		{
+			if (!s->beat_reported) LOGE("station %.1f MHz: its DSP thread has not moved for %.0f s although samples come in", s->freq / 1e6, now - s->beat_at);
+			s->beat_reported = 1;
+			ok = 0;
+		}
+	}
+	return ok;
+}
+
 static void *http_thread(void *arg)
 {
 	struct epoll_event events[MAX_EVENTS];
@@ -697,6 +727,7 @@ static void *http_thread(void *arg)
 		end_timed_streams();
 		reap_idle_stations();
 		af_broker();
+		if (stations_alive()) watchdog_kick();
 	}
 	return NULL;
 }
@@ -730,6 +761,7 @@ int http_start(const char *bind_addr, int port, const struct station_config *cfg
 	H.running = 1;
 	if (pthread_create(&H.thread, NULL, http_thread, NULL)) return -1;
 	LOGI("listening on %s:%d", bind_addr, port);
+	watchdog_init();
 	return 0;
 }
 

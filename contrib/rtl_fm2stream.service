@@ -8,6 +8,11 @@ User=pi
 ExecStart=/usr/local/bin/rtl_fm2stream -p 2346
 Restart=on-failure
 RestartSec=3
+# the server sends a heartbeat while it and its stations' DSP threads are alive; without it for
+# 20 s systemd restarts the service, and a stop that hangs is cut short after 10 s
+WatchdogSec=20
+NotifyAccess=main
+TimeoutStopSec=10
 Nice=-5
 
 [Install]

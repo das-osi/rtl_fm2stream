@@ -151,6 +151,11 @@ struct station
 	int nclients;
 	pthread_mutex_t cm;
 	double idle_since;
+	/* liveness, for the systemd watchdog: the DSP thread counts, the HTTP thread watches */
+	volatile unsigned dsp_beat;
+	unsigned beat_seen;
+	double beat_at;
+	int beat_reported;
 	/* stats */
 	double cpu_s, wall_s;
 	double cpu_percent;
