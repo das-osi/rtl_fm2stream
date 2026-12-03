@@ -38,7 +38,7 @@ extern void http_wake(void);
 #define MEAS_PI_MIN_CHUNKS	20		/* the IF rules have had their first look (chunk 14) */
 #define MEAS_NARROW_SKIP	12		/* after narrowing for the noise reading: the filters cross-fade */
 #define MEAS_NARROW_MIN		47		/* ... then at least 0.5 s of readings (5 blocks) */
-#define CLIP_CHECK_CHUNKS	24		/* the spare receiver checks the ADC for clipping after 0.25 s */
+#define CLIP_CHECK_CHUNKS	12		/* the ADC is checked for clipping after 0.13 s (before the quick look: clipping spreads over the band and hides a station) */
 #define CLIP_LIMIT			0.0005
 #define MEAS_PEAK_UP		64		/* the spare receiver: below this peak (of 128), more gain for a weak AF, */
 #define MEAS_UP_MAX_DB		12.0	/* up to this much more than the station runs at, in one go */
@@ -225,7 +225,9 @@ static void meas_step(struct station *s, struct rx *r)
 	if (!m->screened && (int) r->chunks_done >= AF_SCREEN_CHUNKS && r->wide_ok)
 	{
 		m->screened = 1;
-		if (m->freq != s->freq && r->wide_station_db < AF_SCREEN_DB)
+		/* (not while the ADC still clips, at the lowest gain or after four steps down: the splatter of
+		   clipping fills the band, and a strong station there would look like nothing) */
+		if (m->freq != s->freq && r->wide_station_db < AF_SCREEN_DB && !(r->bytes && (double) r->rails / r->bytes > CLIP_LIMIT))
 		{
 			m->q_db = 0;
 			m->pi = 0;
