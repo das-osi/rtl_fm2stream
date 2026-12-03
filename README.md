@@ -75,7 +75,8 @@ A receiver is released a few seconds after its last listener leaves
       --deemphasis US   de-emphasis time constant: 50 (Europe, default) or 75 (Americas, Korea)
       --idle S          release a receiver after S seconds without listeners (default 5)
       --no-af           do not follow the RDS alternative frequencies
-      --af-interval S   check the AFs on a spare stick every S seconds (default 30)
+      --af-interval S   check the AFs on a spare stick every S seconds while reception is
+                        poor (default 30); fair: twice, good: four times as far apart
       --af-poor DB      noise reading above which reception counts as poor (default -33)
   -d, --device LIST     RTL-SDR sticks to use, by index or serial, comma separated (default: all)
       --max-sticks N    use at most N RTL-SDR sticks
@@ -239,11 +240,21 @@ it has come in twice) name the other transmitters of the programme, and the
 station moves to one that is received clearly better.
 
 With a second stick that nobody uses at the moment, this happens in the
-background and without a gap. Every 30 s (`--af-interval`) the spare stick
-is opened, measures the current frequency and up to six AFs for about two
-seconds each (the stereo decoder's noise reading, all on the same stick, so
-the numbers compare; an AF that sends another PI is skipped, and left alone
-for ten minutes) and is closed again. An AF that is 3 dB better is measured
+background and without a gap. From time to time the spare stick is opened,
+measures the current frequency and up to six AFs for about two seconds each
+(the stereo decoder's noise reading, all on the same stick, so the numbers
+compare) and is closed again. How often depends on the reception: every 30 s
+(`--af-interval`) while it is poor, every minute when it is fair (noise
+reading -38 dB or lower), every 2 minutes when it is good (-45 dB or lower,
+mostly stereo); poor reception for 10 s brings a check forward. Tuning in
+starts with a sweep: the first check 10 s after the start (or after the first
+listener comes back to a station kept warm), then one every 5 s until every
+AF the station has named has been measured once. An AF where
+a check finds nothing usable (no PI: not receivable here; or another
+programme's PI) is left alone for 10 minutes, then 20, 40, 80, at most 2
+hours, so a station with a long list of AFs that cannot be received here
+soon has nothing left to check, and the second stick stays closed. The
+status shows these as `hold_s`, the page fades them. An AF that is 3 dB better is measured
 once more against the current frequency; if it wins again, the spare stick
 stays on it, the two audio streams are aligned by cross-correlation and
 cross-faded over 85 ms, and the old stick is closed: the stations' roles have

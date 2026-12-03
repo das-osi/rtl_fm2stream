@@ -851,6 +851,7 @@ void station_add_client(struct station *s, struct client *c)
 	c->next = s->clients;
 	s->clients = c;
 	s->nclients++;
+	if (s->nclients == 1 && s->seconds > 2) s->af.kick = 1;		/* tuned in again: an AF check soon (af_second) */
 	pthread_mutex_unlock(&s->cm);
 }
 

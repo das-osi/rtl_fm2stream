@@ -48,6 +48,8 @@ struct af_freq
 	uint16_t pi;		/* PI found there at the last measurement, 0 = none */
 	double at;			/* when measured */
 	int how;			/* 1 = by the spare receiver, 2 = by retuning the only one */
+	int fails;			/* checks in a row that found nothing usable there (no PI, or another) */
+	double hold_until;	/* not checked again before this (10 min, doubling per failure, up to 2 h) */
 };
 
 struct af_meas
@@ -70,11 +72,13 @@ struct af
 	struct af_freq f[AF_MAX_FREQS];	/* frequencies of the programme: home, current and the AF lists heard */
 	int nf;
 	double next_at;					/* next check (DSP thread clock, now_s()) */
+	double first_at;				/* the first check: AF_FIRST_S after the start */
 	double state_at;
 	/* hand-over with the HTTP thread, under the station's qm */
 	int want_probe;					/* DSP -> HTTP: open a free receiver as rx[!act] */
 	int probe_result;				/* HTTP -> DSP: 1 = attached, -1 = none free */
 	int give_up;					/* HTTP -> DSP: the probe's receiver is wanted for a station */
+	int kick;						/* HTTP -> DSP: a listener came to a station that had none: check soon */
 	/* the check in progress */
 	uint32_t plan[AF_PER_CYCLE + 1];
 	int nplan, iplan;

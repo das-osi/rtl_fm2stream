@@ -164,6 +164,9 @@ See af.h for the overview and the README for the behaviour. Details:
   next 6 (64 ms, PLL settling plus transfers in flight; the scan uses 4)
   with silence frames, so the chain's audio clock keeps running, and resets
   the pipeline (keeping the DC estimate) at the first real chunk.
+- Schedule (`af_interval`, holds): see the README. On the Pi a check costs
+  a second chain for its duration (37 -> ~70 % of a core); RMF FM with 25
+  AFs, none of them better here, checked six of them every 45 s before.
 - Decide: an AF with the PI followed and 3 dB (`AF_BETTER_DB`) lower noise
   than the current frequency, in the check and again in a second round of
   both. The AF list counts an AF only after it was received twice (`af_seen`

@@ -11,10 +11,14 @@ extern void http_wake(void);
 
 #define AF_BETTER_DB		3.0f	/* an AF must be this much better (noise reading) to be taken, twice in a row */
 #define AF_BAD_S			10		/* ... for this long, before a check is brought forward or the only receiver searches */
-#define AF_FIRST_S			10.0	/* the first check after the start */
+#define AF_FIRST_S			10.0	/* the first check after the start (or after a listener came back) */
+#define AF_SWEEP_S			5.0		/* checks this far apart until every AF heard has been measured once */
 #define AF_HUNT_FIRST_S		30.0	/* no single-receiver search during the first seconds */
 #define AF_HUNT_GAP_S		120.0	/* nor more often than this */
-#define AF_REJECT_S			600.0	/* an AF that carried another PI is left alone for this long */
+#define AF_HOLD_S			600.0	/* an AF where a check found nothing usable is left alone this long, */
+#define AF_HOLD_MAX_S		7200.0	/* doubling with every further such check, up to this */
+#define AF_GOOD_DB			-45.0f	/* noise reading of good reception (mostly stereo): checks 4x as far apart */
+#define AF_FAIR_DB			-38.0f	/* fair: 2x */
 #define AF_PROBE_TIMEOUT_S	2.0
 #define AF_REQUEST_TIMEOUT_S 5.0
 #define MEAS_MIN_CHUNKS		188		/* spare receiver: 2 s per frequency (about 20 noise readings) */
@@ -54,7 +58,7 @@ void af_init(struct station *s)
 	memset(a, 0, sizeof(*a));
 	a->state = s->cfg.af ? AF_WAIT : AF_OFF;
 	find_freq(a, s->home_freq, 1);
-	a->next_at = now + AF_FIRST_S;
+	a->next_at = a->first_at = now + AF_FIRST_S;
 	a->hunt_after = now + AF_HUNT_FIRST_S;
 }
 
@@ -68,7 +72,7 @@ static int pick(struct station *s, uint32_t *out, int max)
 	{
 		const struct af_freq *f = &a->f[i];
 		if (f->freq == s->freq) continue;
-		if (f->pi && f->pi != a->pi && now - f->at < AF_REJECT_S) continue;
+		if (now < f->hold_until) continue;			/* nothing usable there lately */
 		for (j = n; j > 0 && a->f[idx[j - 1]].at > f->at; j--) idx[j] = idx[j - 1];
 		idx[j] = i;
 		n++;
@@ -76,6 +80,33 @@ static int pick(struct station *s, uint32_t *out, int max)
 	if (n > max) n = max;
 	for (i = 0; i < n; i++) out[i] = a->f[idx[i]].freq;
 	return n;
+}
+
+/* an AF heard but never measured, and not on hold (the first sweep after tuning in) */
+static int unmeasured(struct station *s)
+{
+	struct af *a = &s->af;
+	double now = now_s();
+	int i;
+	for (i = 0; i < a->nf; i++)
+		if (a->f[i].freq != s->freq && a->f[i].at == 0 && now >= a->f[i].hold_until) return 1;
+	return 0;
+}
+
+/*
+ * How long until the next check: --af-interval while the reception is poor, twice that when it
+ * is fair, four times when it is good (a better AF matters less, and every check costs a second
+ * chain's CPU and holds a stick). Poor reception for AF_BAD_S brings a check forward anyway.
+ */
+static double af_interval(struct station *s)
+{
+	int n;
+	float q = rx_quality(station_rx(s), &n);
+	double base = s->cfg.af_interval_s;
+	if (n < 8) return base;
+	if (q <= AF_GOOD_DB) return 4 * base;
+	if (q <= AF_FAIR_DB) return 2 * base;
+	return base;
 }
 
 /* --- measuring one frequency on a chain --- */
@@ -128,6 +159,17 @@ static void meas_step(struct station *s, struct rx *r)
 		f->pi = m->pi;
 		f->at = now_s();
 		f->how = r == station_rx(s) ? 2 : 1;
+		if (m->freq != s->freq)
+		{
+			if (a->pi && m->pi == a->pi) { f->fails = 0; f->hold_until = 0; }
+			else
+			{
+				/* not receivable, or another programme: try again later, later each time */
+				double hold = AF_HOLD_S * (double) (1 << (f->fails < 4 ? f->fails : 4));
+				f->fails++;
+				f->hold_until = f->at + (hold < AF_HOLD_MAX_S ? hold : AF_HOLD_MAX_S);
+			}
+		}
 	}
 	LOGD("%.1f MHz: AF %.1f MHz: noise %.1f dB, PI %04X (%d readings, gain %.1f dB, %.2f%% clipping)", mhz(s->home_freq), mhz(m->freq), m->q_db, m->pi, n,
 			agc_gain(&r->agc) / 10.0, r->bytes ? 100.0 * r->rails / r->bytes : 0.0);
@@ -142,7 +184,7 @@ static void end_check(struct station *s)
 	a->m.r = NULL;
 	a->state = AF_WAIT;
 	a->state_at = now_s();
-	a->next_at = a->state_at + s->cfg.af_interval_s;
+	a->next_at = a->state_at + af_interval(s);
 }
 
 static void start_check(struct station *s)
@@ -151,7 +193,7 @@ static void start_check(struct station *s)
 	struct rx *p = probe(s), *r = station_rx(s);
 	char list[160] = "";
 	int i;
-	if (!p->dev) { a->state = AF_WAIT; a->next_at = now_s() + s->cfg.af_interval_s; return; }
+	if (!p->dev) { a->state = AF_WAIT; a->next_at = now_s() + af_interval(s); return; }
 	a->plan[0] = s->freq;
 	a->nplan = 1 + pick(s, a->plan + 1, AF_PER_CYCLE);
 	if (a->nplan < 2) { end_check(s); return; }
@@ -286,7 +328,7 @@ void af_xfade_done(struct station *s, int from)
 	a->m.r = NULL;
 	a->state = AF_WAIT;
 	a->state_at = now;
-	a->next_at = now + s->cfg.af_interval_s;
+	a->next_at = now + af_interval(s);
 }
 
 /* --- the single receiver: pause the audio, look, come back --- */
@@ -384,7 +426,7 @@ void af_chunk(struct station *s, struct rx *r)
 			s->out_target = 1;
 			a->state = AF_WAIT;
 			a->state_at = now_s();
-			a->next_at = a->state_at + s->cfg.af_interval_s;
+			a->next_at = a->state_at + af_interval(s);
 		}
 		break;
 	}
@@ -403,7 +445,7 @@ void af_events(struct station *s, int probe_result, int give_up)
 	else if (probe_result < 0 && a->state == AF_REQUEST)
 	{
 		a->state = AF_WAIT;
-		a->next_at = now + s->cfg.af_interval_s;
+		a->next_at = now + af_interval(s);
 		if (a->bad_s >= AF_BAD_S && now >= a->hunt_after) start_hunt(s);
 	}
 	if (give_up && probe(s)->dev)
@@ -458,6 +500,20 @@ void af_second(struct station *s)
 	case AF_WAIT:
 		if (!a->pi) break;
 		if (!s->nclients) break;		/* kept warm for a reconnect only: no check (its stick may go any moment) */
+		if (a->kick)
+		{
+			/* a listener tuned in to a station kept warm: like a start */
+			a->kick = 0;
+			a->first_at = now + AF_FIRST_S;
+			if (a->next_at > a->first_at) a->next_at = a->first_at;
+		}
+		/* after tuning in: one check after another until every AF has been measured once */
+		if (unmeasured(s))
+		{
+			double sweep = a->state_at + AF_SWEEP_S;
+			if (sweep < a->first_at) sweep = a->first_at;
+			if (a->next_at > sweep) a->next_at = sweep;
+		}
 		if (a->bad_s >= AF_BAD_S && !a->bad_seen)
 		{
 			/* poor for a while: check now rather than at the next turn */
@@ -467,7 +523,7 @@ void af_second(struct station *s)
 		if (now < a->next_at) break;
 		{
 			uint32_t tmp[AF_PER_CYCLE];
-			if (!pick(s, tmp, AF_PER_CYCLE)) { a->next_at = now + s->cfg.af_interval_s; break; }
+			if (!pick(s, tmp, AF_PER_CYCLE)) { a->next_at = now + af_interval(s); break; }
 		}
 		a->state = AF_REQUEST;
 		a->state_at = now;
@@ -483,7 +539,7 @@ void af_second(struct station *s)
 			a->want_probe = 0;
 			pthread_mutex_unlock(&s->qm);
 			a->state = AF_WAIT;
-			a->next_at = now + s->cfg.af_interval_s;
+			a->next_at = now + af_interval(s);
 		}
 		break;
 	case AF_MEASURE:
@@ -514,6 +570,7 @@ void af_json(struct station *s, struct jbuf *j)
 	jb_key(j, "pi"); jb_str(j, a->pi ? pi : "");
 	jb_key(j, "probe"); jb_str(j, pd ? pd->name : "");
 	if (a->state == AF_WAIT) { jb_key(j, "next_check_s"); jb_num(j, a->next_at > now ? a->next_at - now : 0); }
+	if (a->state != AF_OFF) { jb_key(j, "interval_s"); jb_num(j, af_interval(s)); }
 	if (a->m.r && !a->m.done) { jb_key(j, "checking_mhz"); jb_num(j, a->m.freq / 1e6); }
 	jb_key(j, "switches"); jb_int(j, a->switches);
 	jb_key(j, "frequencies"); jb_arr_begin(j);
@@ -530,6 +587,7 @@ void af_json(struct station *s, struct jbuf *j)
 			jb_key(j, "pi"); jb_str(j, f->pi ? pi : "");
 			jb_key(j, "age_s"); jb_num(j, now - f->at);
 			jb_key(j, "by"); jb_str(j, f->how == 2 ? "retune" : "spare receiver");
+			if (f->hold_until > now) { jb_key(j, "hold_s"); jb_num(j, f->hold_until - now); }
 		}
 		jb_obj_end(j);
 	}
