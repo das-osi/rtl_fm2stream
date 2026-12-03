@@ -10,6 +10,7 @@ static int ndevs;
 static int max_sticks;
 static const char *selection;
 static pthread_mutex_t devs_m = PTHREAD_MUTEX_INITIALIZER;
+static unsigned released;			/* counts device_release(): someone waiting for a stick may try again */
 
 #ifdef WITH_RTLSDR
 /* is stick 'index' (with this serial) in the comma separated selection list? */
@@ -169,8 +170,11 @@ void device_release(struct device *d)
 	}
 	d->in_use = 0;
 	d->rx = NULL;
+	__atomic_add_fetch(&released, 1, __ATOMIC_RELAXED);
 	pthread_mutex_unlock(&devs_m);
 }
+
+unsigned devices_released(void) { return __atomic_load_n(&released, __ATOMIC_RELAXED); }
 
 int devices_count(void) { return ndevs; }
 struct device *devices_get(int i) { return (i >= 0 && i < ndevs) ? &devs[i] : NULL; }

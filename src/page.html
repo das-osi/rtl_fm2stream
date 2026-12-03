@@ -210,7 +210,11 @@ function afInfo(s) {
   let st = 'AF ' + esc(a.state);
   if (a.checking_mhz) st += ' ' + f1(a.checking_mhz);
   if (a.probe) st += ' on ' + esc(a.probe);
-  if (a.state === 'waiting' && a.next_check_s !== undefined) st = 'AF: next check in ' + Math.ceil(a.next_check_s) + ' s';
+  if (a.state === 'waiting' && a.spare === false)
+    st = '<span title="All sticks are in use. Checks start again as soon as one is free; until then, if the noise stays above '
+      + Math.round(a.poor_db) + ' dB for 10 s, the audio pauses briefly while this station\'s own stick looks at the AFs.">AF: no free stick for checks</span>';
+  else if (a.state === 'waiting' && a.next_check_s !== undefined) st = 'AF: next check in ' + Math.ceil(a.next_check_s) + ' s';
+  else if (/fading out|searching|settling/.test(a.state)) st += ' (audio paused)';
   x.push(st);
   const fs = (a.frequencies || []).filter(f => f.noise_db !== undefined || f.current);
   if (fs.length > 1) x.push(fs.map(f => '<span class="tag mono"'
@@ -220,7 +224,8 @@ function afInfo(s) {
   if (a.last_switch) {
     const l = a.last_switch, ago = l.ago_s < 120 ? Math.round(l.ago_s) + ' s' : Math.round(l.ago_s / 60) + ' min';
     x.push('moved ' + f1(l.from_mhz) + ' → ' + f1(l.to_mhz) + ' ' + ago + ' ago (' + Math.round(l.from_noise_db) + ' → ' + Math.round(l.to_noise_db) + ' dB, '
-      + (l.how === 'cross-fade' ? 'cross-fade, ' + Math.abs(Math.round(l.offset_ms)) + ' ms ' + (l.offset_ms >= 0 ? 'ahead' : 'behind') : 'retuned, audio paused') + ')');
+      + (l.how === 'cross-fade' ? 'cross-fade, ' + Math.abs(Math.round(l.offset_ms)) + ' ms ' + (l.offset_ms >= 0 ? 'ahead' : 'behind')
+        : 'retuned' + (l.gap_s ? ' with a ' + l.gap_s.toFixed(1) + ' s pause' : '')) + ')');
   }
   return '<div class="dim">' + x.join(' · ') + '</div>';
 }

@@ -293,11 +293,15 @@ of its own rather than the one that moved there.
 The `af` object of a station in the status: `state` (`waiting`,
 `measuring`, `confirming`, `aligning`, `cross-fading`; with one stick
 `fading out`, `searching`, `settling`), the PI followed, the stick used
-for the check (`probe`), every known frequency of the programme with its last
+for the check (`probe`), `next_check_s`, `spare` (false when the last check
+found every stick in use: the status page then says "no free stick for
+checks" instead of counting down, and the check is tried again as soon as a
+stick is given back), every known frequency of the programme with its last
 measurement (`noise_db`, lower is better; `pi`; `by`: spare receiver or
 retune) and the `last_switch` (from, to, both noise readings, how, and for a
-cross-fade the audio offset and the correlation found). The log has a line
-for every switch; `-v` adds every measurement.
+cross-fade the audio offset and the correlation found, for a retune the
+length of the pause, `gap_s`). The log has a line for every switch; `-v`
+adds every measurement.
 
 ### Log
 

@@ -36,6 +36,7 @@ int devices_init(const char **file_sources, int n_files, int max_sticks, const c
 struct device *device_acquire(void);		/* opens a free stick; NULL when none is free */
 struct device *device_try_acquire(void);	/* the same, logging only at debug level (AF checks look every few seconds) */
 void device_release(struct device *d);		/* closes it */
+unsigned devices_released(void);			/* how many times a stick has been given back so far */
 int devices_count(void);
 struct device *devices_get(int i);
 void devices_close(void);

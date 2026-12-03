@@ -358,7 +358,7 @@ static void start_hunt(struct station *s)
 	a->hunt_from = s->freq;
 	a->hunt_from_db = rx_quality(station_rx(s), NULL);
 	a->state = AF_HUNT_FADE;
-	a->state_at = now_s();
+	a->state_at = a->hunt_started = now_s();
 	s->out_target = 0;
 	LOGI("%.1f MHz: reception poor (noise %.1f dB) and no spare receiver: pausing the audio to check %d AF%s", mhz(s->freq), a->hunt_from_db, n, n == 1 ? "" : "s");
 }
@@ -392,6 +392,7 @@ static void hunt_next(struct station *s)
 		a->last.score = 0;
 		a->last.at = now;
 		a->last.how = 2;
+		a->last.gap_s = 0;
 		a->switches++;
 		s->freq = best;
 		s->logged.warm = 0;
@@ -444,6 +445,7 @@ void af_chunk(struct station *s, struct rx *r)
 			a->state = AF_WAIT;
 			a->state_at = now_s();
 			a->next_at = a->state_at + af_interval(s);
+			if (a->last.how == 2 && a->last.at >= a->hunt_started) a->last.gap_s = (float) (a->state_at - a->hunt_started);
 		}
 		break;
 	}
@@ -453,6 +455,7 @@ void af_events(struct station *s, int probe_result, int give_up)
 {
 	struct af *a = &s->af;
 	double now = now_s();
+	if (probe_result > 0) a->no_spare = 0;
 	if (probe_result > 0)
 	{
 		if (a->state == AF_REQUEST) start_check(s);
@@ -463,6 +466,9 @@ void af_events(struct station *s, int probe_result, int give_up)
 	{
 		a->state = AF_WAIT;
 		a->next_at = now + af_interval(s);
+		if (!a->no_spare) LOGI("%.1f MHz: no free stick for AF checks, trying again when one is given back", mhz(s->freq));
+		a->no_spare = 1;
+		a->released_seen = devices_released();
 		if (a->bad_s >= AF_BAD_S && now >= a->hunt_after) start_hunt(s);
 	}
 	if (give_up && probe(s)->dev)
@@ -544,8 +550,11 @@ void af_second(struct station *s)
 				}
 			}
 		}
+		/* no free stick last time: try again as soon as one is given back (also every af_interval, for one
+		   another program had) */
+		if (a->no_spare && devices_released() != a->released_seen) a->next_at = now;
 		/* after tuning in: one check after another until every AF has been measured once */
-		if (unmeasured(s))
+		if (unmeasured(s) && !a->no_spare)
 		{
 			double sweep = a->state_at + AF_SWEEP_S;
 			if (sweep < a->first_at) sweep = a->first_at;
@@ -607,6 +616,8 @@ void af_json(struct station *s, struct jbuf *j)
 	jb_key(j, "pi"); jb_str(j, a->pi ? pi : "");
 	jb_key(j, "probe"); jb_str(j, pd ? pd->name : "");
 	if (a->state == AF_WAIT) { jb_key(j, "next_check_s"); jb_num(j, a->next_at > now ? a->next_at - now : 0); }
+	jb_key(j, "spare"); jb_bool(j, !a->no_spare);
+	jb_key(j, "poor_db"); jb_num(j, s->cfg.af_poor_db);
 	if (a->state != AF_OFF) { jb_key(j, "interval_s"); jb_num(j, af_interval(s)); }
 	if (a->m.r && !a->m.done) { jb_key(j, "checking_mhz"); jb_num(j, a->m.freq / 1e6); }
 	jb_key(j, "switches"); jb_int(j, a->switches);
@@ -638,6 +649,7 @@ void af_json(struct station *s, struct jbuf *j)
 		jb_key(j, "to_noise_db"); jb_num(j, a->last.to_db);
 		jb_key(j, "how"); jb_str(j, a->last.how == 1 ? "cross-fade" : "retune");
 		if (a->last.how == 1) { jb_key(j, "offset_ms"); jb_num(j, a->last.offset_ms); jb_key(j, "correlation"); jb_num(j, a->last.score); }
+		if (a->last.how == 2 && a->last.gap_s > 0) { jb_key(j, "gap_s"); jb_num(j, a->last.gap_s); }
 		jb_key(j, "ago_s"); jb_num(j, now - a->last.at);
 		jb_obj_end(j);
 	}

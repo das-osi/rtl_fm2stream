@@ -94,12 +94,15 @@ struct af
 	int bad_seen;					/* a check has been brought forward for this spell */
 	float q_ref;					/* the active chain's noise reading when the last check ended, 0 = none yet */
 	int drop_s, drop_seen;			/* seconds it has been AF_DROP_DB worse than that; a check was brought forward */
+	int no_spare;					/* the last check found no free stick: shown as such, retried when one is given back */
+	unsigned released_seen;			/* devices_released() at that time */
 	double hunt_after;				/* no single-receiver search before this time */
+	double hunt_started;
 	uint32_t hunt_from;
 	float hunt_from_db;
 	/* history */
 	int switches;
-	struct { uint32_t from, to; float from_db, to_db, offset_ms, score; double at; int how; } last;	/* how: 1 = cross-fade, 2 = retune */
+	struct { uint32_t from, to; float from_db, to_db, offset_ms, score, gap_s; double at; int how; } last;	/* how: 1 = cross-fade, 2 = retune (gap_s: the audio's pause) */
 };
 
 struct station;
