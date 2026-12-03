@@ -246,7 +246,9 @@ measures the current frequency and up to six AFs for about two seconds each
 compare) and is closed again. How often depends on the reception: every 30 s
 (`--af-interval`) while it is poor, every minute when it is fair (noise
 reading -38 dB or lower), every 2 minutes when it is good (-45 dB or lower,
-mostly stereo); poor reception for 10 s brings a check forward. Tuning in
+mostly stereo), always going by the reception as it is at the moment. A
+check is brought forward when the reception drops: 6 dB worse than at the
+last check for 5 s, or poor (above `--af-poor`) for 10 s. Tuning in
 starts with a sweep: the first check 10 s after the start (or after the first
 listener comes back to a station kept warm), then one every 5 s until every
 AF the station has named has been measured once. An AF where

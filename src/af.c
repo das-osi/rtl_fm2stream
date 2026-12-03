@@ -13,6 +13,8 @@ extern void http_wake(void);
 #define AF_BAD_S			10		/* ... for this long, before a check is brought forward or the only receiver searches */
 #define AF_FIRST_S			10.0	/* the first check after the start (or after a listener came back) */
 #define AF_SWEEP_S			5.0		/* checks this far apart until every AF heard has been measured once */
+#define AF_DROP_DB			6.0f	/* reception this much worse than at the last check, */
+#define AF_DROP_S			5		/* for this long: check now */
 #define AF_HUNT_FIRST_S		30.0	/* no single-receiver search during the first seconds */
 #define AF_HUNT_GAP_S		120.0	/* nor more often than this */
 #define AF_HOLD_S			600.0	/* an AF where a check found nothing usable is left alone this long, */
@@ -59,6 +61,7 @@ void af_init(struct station *s)
 	a->state = s->cfg.af ? AF_WAIT : AF_OFF;
 	find_freq(a, s->home_freq, 1);
 	a->next_at = a->first_at = now + AF_FIRST_S;
+	a->state_at = now;
 	a->hunt_after = now + AF_HUNT_FIRST_S;
 }
 
@@ -182,6 +185,8 @@ static void end_check(struct station *s)
 	struct af *a = &s->af;
 	if (probe(s)->dev) station_release_rx(s, probe(s));
 	a->m.r = NULL;
+	a->q_ref = 0;					/* taken afresh from the next readings (af_second) */
+	a->drop_s = a->drop_seen = 0;
 	a->state = AF_WAIT;
 	a->state_at = now_s();
 	a->next_at = a->state_at + af_interval(s);
@@ -326,6 +331,8 @@ void af_xfade_done(struct station *s, int from)
 	LOGI("%.1f MHz: now on %.1f MHz (AF switch %d, %s)", mhz(s->home_freq), mhz(s->freq), a->switches, r->dev ? r->dev->name : "");
 	station_release_rx(s, old);
 	a->m.r = NULL;
+	a->q_ref = 0;
+	a->drop_s = a->drop_seen = 0;
 	a->state = AF_WAIT;
 	a->state_at = now;
 	a->next_at = now + af_interval(s);
@@ -424,6 +431,8 @@ void af_chunk(struct station *s, struct rx *r)
 		if (r == station_rx(s) && !r->skip && !r->fresh && r->chunks_done >= HUNT_SETTLE_CHUNKS)
 		{
 			s->out_target = 1;
+			a->q_ref = 0;
+			a->drop_s = a->drop_seen = 0;
 			a->state = AF_WAIT;
 			a->state_at = now_s();
 			a->next_at = a->state_at + af_interval(s);
@@ -506,6 +515,26 @@ void af_second(struct station *s)
 			a->kick = 0;
 			a->first_at = now + AF_FIRST_S;
 			if (a->next_at > a->first_at) a->next_at = a->first_at;
+		}
+		if (n >= 8)
+		{
+			/* the wait follows the reception as it is now, not as it was at the last check */
+			double by_now = a->state_at + af_interval(s);
+			if (by_now < a->first_at) by_now = a->first_at;
+			if (a->next_at > by_now) a->next_at = by_now;
+			/* a sudden drop: AF_DROP_DB worse than at the last check, for AF_DROP_S: check now */
+			if (a->q_ref == 0) a->q_ref = q;
+			if (q >= a->q_ref + AF_DROP_DB) a->drop_s++;
+			else { a->drop_s = 0; if (q < a->q_ref + AF_DROP_DB / 2) a->drop_seen = 0; }
+			if (a->drop_s >= AF_DROP_S && !a->drop_seen)
+			{
+				a->drop_seen = 1;
+				if (a->next_at > now)
+				{
+					LOGI("%.1f MHz: reception dropped (noise %.1f dB, was %.1f dB): checking the AFs now", mhz(s->freq), q, a->q_ref);
+					a->next_at = now;
+				}
+			}
 		}
 		/* after tuning in: one check after another until every AF has been measured once */
 		if (unmeasured(s))

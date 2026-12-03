@@ -92,6 +92,8 @@ struct af
 	/* reception of the active receiver, for the single-receiver search */
 	int bad_s;						/* seconds of poor reception in a row */
 	int bad_seen;					/* a check has been brought forward for this spell */
+	float q_ref;					/* the active chain's noise reading when the last check ended, 0 = none yet */
+	int drop_s, drop_seen;			/* seconds it has been AF_DROP_DB worse than that; a check was brought forward */
 	double hunt_after;				/* no single-receiver search before this time */
 	uint32_t hunt_from;
 	float hunt_from_db;
