@@ -36,7 +36,7 @@ td.num, th.num { text-align:right; font-family:var(--mono); white-space:nowrap }
 .led { display:inline-block; width:11px; height:11px; border-radius:50%; background:#ff2a1f; box-shadow:0 0 4px 2px rgba(255,42,31,.75); vertical-align:-1px; margin-right:5px; animation:led 1s steps(1) infinite }
 @keyframes led { 50% { background:#5a1512; box-shadow:none } }
 #recled { font-size:13px; font-weight:bold; color:#e0201b; letter-spacing:.04em }
-.spec { display:block; margin-top:4px }
+.spec { display:block; margin-top:4px; width:240px; height:56px }
 .prog { height:8px; max-width:440px; background:var(--line); border-radius:4px; overflow:hidden; margin:10px 0 4px }
 .prog i { display:block; height:100%; background:var(--acc); transition:width .9s linear }
 #player { margin-top:10px; gap:8px }
@@ -223,10 +223,12 @@ function afInfo(s) {
   return '<div class="dim">' + x.join(' · ') + '</div>';
 }
 /* the stick's view around a station: spectrum, IF filter, neighbours */
+const specCanvases = {};
 function drawSpec(cv, s) {
   const sp = s.spectrum, dpr = window.devicePixelRatio || 1, W = 240, H = 56;
-  cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + 'px'; cv.style.height = H + 'px';
-  const g = cv.getContext('2d'); g.scale(dpr, dpr);
+  if (cv.width !== W * dpr || cv.height !== H * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
+  const g = cv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
   const css = getComputedStyle(document.documentElement), col = v => css.getPropertyValue(v).trim();
   const lo = sp.from_khz, hi = sp.from_khz + sp.step_khz * (sp.db.length - 1), top = 13, bot = H - 1;
   const dmin = -45, dmax = Math.max(5, ...sp.db) + 2;
@@ -249,9 +251,6 @@ async function refresh() {
   try {
     const d = await (await fetch('/api/status', {cache: 'no-store'})).json();
     lastStatus = d;
-    setTimeout(() => document.querySelectorAll('canvas.spec').forEach(cv => {
-      const st = d.stations.find(x => String(x.frequency) === cv.dataset.f); if (st) drawSpec(cv, st);
-    }), 0);
     $('recs').innerHTML = recRows(d);
     const nrec = d.stations.reduce((n, s) => n + s.clients.filter(c => c.rec).length, 0);
     $('recled').innerHTML = nrec ? '<span class="led"></span>REC' + (nrec > 1 ? ' ×' + nrec : '') : '';
@@ -268,7 +267,7 @@ async function refresh() {
         + '<td>' + s.listeners + (s.clients.length ? '<div class="dim mono">' + s.clients.map(c => esc(c.peer) + (c.icy ? ' icy' : '') + (c.rec ? ' rec' : '')).join('<br>') + '</div>' : '') + '</td>'
         + '<td>' + f1(s.gain_db) + ' dB' + (s.agc ? '<div class="dim">AGC</div>' : '') + '</td>'
         + '<td>' + s.if_bandwidth_khz + ' kHz' + (s.if_auto ? ' <span class="dim">auto</span>' : '') + nb
-        + (s.spectrum ? '<canvas class="spec" data-f="' + s.frequency + '" title="what the stick sees around the station (dB against it); shaded: the IF filter"></canvas>' : '') + '</td>'
+        + (s.spectrum ? '<span class="specslot" data-f="' + (s.home_frequency || s.frequency) + '"></span>' : '') + '</td>'
         + '<td>' + stereoCell(s) + (s.multipath_percent >= 8 ? '<div class="dim">multipath ' + Math.round(s.multipath_percent) + '%</div>' : '') + '</td>'
         + '<td class="num">' + (s.pilot_db > 0 ? '+' : '') + f1(s.pilot_db) + ' dB</td>'
         + '<td class="num">' + f1(s.noise_db) + ' dB<div class="dim">' + Math.round(s.if_level_db) + ' dBFS</div></td>'
@@ -278,6 +277,15 @@ async function refresh() {
         + '<td><button onclick="play(' + (home / 1e6) + ')">play</button> <button onclick="record(' + (home / 1e6) + ')">rec</button></td></tr>';
     }
     $('stations').innerHTML = h + '</table>';
+    /* the graphs: the same canvas per station from one refresh to the next, redrawn in place in this
+       same step (a fresh canvas starts at 300x150 and blank: the page would jump every second) */
+    document.querySelectorAll('#stations .specslot').forEach(slot => {
+      const st = d.stations.find(x => String(x.home_frequency || x.frequency) === slot.dataset.f);
+      let cv = specCanvases[slot.dataset.f];
+      if (!cv) { cv = specCanvases[slot.dataset.f] = document.createElement('canvas'); cv.className = 'spec'; cv.title = 'what the stick sees around the station (dB against it); shaded: the IF filter'; }
+      slot.replaceWith(cv);
+      if (st) drawSpec(cv, st);
+    });
   } catch (e) { $('stations').innerHTML = '<span class="err">status unavailable: ' + esc(e.message) + '</span>'; }
 }
 /* playlists of the scan result: #EXTM3U, then per station #EXTINF:0,<name> and its stream URL
