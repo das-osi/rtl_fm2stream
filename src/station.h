@@ -82,7 +82,6 @@ struct rx
 	int if_wider_count;				/* consecutive evaluations that allowed a wider IF */
 	int nb_khz;						/* strongest adjacent station: offset and level relative to the wanted signal */
 	float nb_db;
-	float far_db;					/* strongest reading of a neighbour beyond 165 kHz, decaying 0.5 dB/s (see auto_if_update) */
 	float if_level_db, ripple_percent;	/* smoothed over ~1 s from the channel's per-block readings */
 	/* multipath detector: mean envelope power per bin of instantaneous frequency, see multipath_feed() */
 	struct { float env, freq; double sum[MP_BINS]; unsigned cnt[MP_BINS]; int chunks; } mp;

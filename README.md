@@ -228,9 +228,9 @@ station (below -10 dB it is just the station's own sidebands). `neighbours` list
 the stick delivers shows them (100 kHz raster, out to +-700 kHz, strongest
 first, dB against this station), and `spectrum` is that view in 6 kHz bins
 (dB against the station's peak), drawn on the status page under the IF with
-the filter shaded. Unlike `neighbour_*`, which come from the +-192 kHz the
-automatic IF looks at, they show a neighbour 200 kHz away once and at its
-real level, and the ones further out at all.
+the filter shaded. Unlike `neighbour_*`, which come from the +-192 kHz of the
+IF spectrum, they show a neighbour 200 kHz away once and at its real level,
+and the ones further out at all; the automatic IF goes by them (see below).
 
 ### AF following
 
@@ -328,6 +328,13 @@ Edit `ExecStart` for the port, a fixed gain or `-d` to restrict the sticks.
 The service runs as the `pi` user; change `User=` to suit, that user needs
 access to the sticks (udev rules from librtlsdr, or group `plugdev`).
 
+The unit uses systemd's watchdog: the server sends a heartbeat every few
+seconds while its HTTP thread turns and every station's DSP thread gets
+through the samples coming in. If the heartbeats stop for 20 s (a hang, say
+in the USB driver), systemd kills the service and starts it again
+(`Restart=on-failure`); a stop that hangs is cut short after 10 s. The log
+then shows `Watchdog timeout`. Outside systemd nothing changes.
+
 ## How it works
 
 Each stick runs at 1.536 MS/s, tuned onto the station; the converter's DC
@@ -384,31 +391,41 @@ spectrum of the IF input (1.5 kHz bins, averaged every second, first look
 after 0.15 s) decides: the widest filter that keeps the adjacent-channel
 energy 12 dB below the wanted station is used, and a strong neighbour caps
 it further (table in `station.c`, measured with `tools/synth_mpx.py
---neighbour`):
+--neighbour`). The neighbours come from the wide view (the whole 1.5 MHz,
+see `neighbours` above), where they show at their real place and level; the
+IF spectrum only reaches +-192 kHz and shows a neighbour 200 kHz away as a
+sideband at about 177 kHz, 4 dB low and depending on its programme, and an
+unmodulated carrier 100 or 200 kHz away at about 150 kHz. Its own reading is
+still used for what is off the 100 kHz raster, and on a side where the wide
+view sees no station 100 or 200 kHz away.
 
-| neighbour's distance | its level against the station | IF      |
-|---------------------:|-------------------------------|--------:|
-| up to 125 kHz        | -6 dB or more                 | 60 kHz  |
-| up to 125 kHz        | +5 dB or more                 | 40 kHz  |
-| 126..165 kHz         | +5 dB or more                 | 110 kHz |
-| 126..165 kHz         | +15 dB or more                | 60 kHz  |
-| about 200 kHz        | about +5 dB or more           | 200 kHz |
-| about 200 kHz        | about +22 dB or more          | 150 kHz |
+| neighbour's distance          | its level against the station | IF      |
+|------------------------------:|-------------------------------|--------:|
+| 100 kHz                       | -6 dB or more                 | 60 kHz  |
+| 100 kHz                       | +5 dB or more                 | 40 kHz  |
+| 126..165 kHz (off the raster) | +5 dB or more                 | 110 kHz |
+| 126..165 kHz (off the raster) | +15 dB or more                | 60 kHz  |
+| 200 kHz                       | -3 dB or more                 | 200 kHz |
+| 200 kHz                       | +22 dB or more                | 150 kHz |
+| 300 kHz and more              | any                           | -       |
 
-A neighbour 200 kHz away has its carrier just outside the spectrum, so only
-its near sideband is seen, at about +-177 kHz and 4 dB below its real level
-(plus its carrier folded to the other side, about -+187 kHz, which is
-harmless); how much of it shows depends on its programme. So its strongest
-reading is held, decaying by 0.5 dB a second, and the thresholds above apply
-to its real level. Against a stereo station, the neighbour carrying
-speech-like programme (THD+N, `tools/synth_mpx.py --neighbour 200 N`):
+Against a stereo station, the neighbour carrying speech-like programme
+(THD+N, `tools/synth_mpx.py --neighbour 200 N`; -55 dB without it):
 
-| neighbour  | 250 kHz | 200 kHz | 150 kHz | 110 kHz | automatic        |
+| neighbour 200 kHz away | 250 kHz | 200 kHz | 150 kHz | 110 kHz | automatic        |
 |-----------:|--------:|--------:|--------:|--------:|------------------|
-| 0 dB       | -53 dB  | -55 dB  | -48 dB  | -46 dB  | 250 kHz, -53 dB  |
+| 0 dB       | -53 dB  | -55 dB  | -48 dB  | -46 dB  | 200 kHz, -55 dB  |
+| +2 dB      | -41 dB  | -54 dB  |         |         | 200 kHz, -54 dB  |
+| +5 dB      | -31 dB  | -54 dB  |         |         | 200 kHz, -54 dB  |
 | +10 dB     | -22 dB  | -53 dB  | -48 dB  | -46 dB  | 200 kHz, -53 dB  |
 | +19 dB     | -11 dB  | -49 dB  | -47 dB  | -46 dB  | 200 kHz, -49 dB  |
+| +22 dB     |         | -45 dB  | -45 dB  |         | 150 kHz, -45 dB  |
 | +25 dB     | -6 dB   | -31 dB  | -44 dB  | -46 dB  | 150 kHz, -44 dB  |
+
+Neighbours 300 and 400 kHz away get through no IF filter: 30 dB stronger
+they cost the station some 12 dB of THD+N (-43 dB) at every width from
+110 kHz up, 40 dB stronger 16 dB. What is lost there is the 8-bit
+converter's dynamic range, not selectivity.
 
 
 A station close to the FM threshold (62 kHz
@@ -417,7 +434,7 @@ the IF width does not change the noise, so it is not narrowed for that.
 Narrowing happens at once, widening after five clean seconds with
 6 dB of hysteresis; the filters are cross-faded so the switch is silent. At 80 kHz and below the stereo subcarrier's sidebands are cut, so those
 settings play mono (like a real tuner's narrow mode); RDS at 57 kHz is lost
-too. The choice and the neighbour are logged and shown in the status (the offset of a neighbour beyond ~170 kHz reads low, its hump is cut at the +-192 kHz edge of the spectrum).
+too. The choice and the neighbour are logged and shown in the status.
 
 With a speech-like neighbour 20 dB stronger (`tools/synth_mpx.py --neighbour
 100 20`): 250 kHz locks onto the neighbour, 60 kHz gives the wanted station

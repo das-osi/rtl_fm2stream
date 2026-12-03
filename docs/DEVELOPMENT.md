@@ -23,6 +23,7 @@ src/rds.c/h         RDS decoder (unchanged from the rtl_fm_streamer work)
 src/flacenc.c/h     libFLAC stream encoder wrapper (header kept for late joiners)
 src/broadcast.c/h   refcounted buffers, per-client queues, ICY metadata insertion
 src/http.c/h        epoll HTTP server thread, routes, station lookup/creation, idle reaping
+src/watchdog.c/h    systemd's service watchdog (sd_notify READY=1 / WATCHDOG=1 over $NOTIFY_SOCKET, no libsystemd)
 src/json.c/h        tiny JSON writer
 src/fir.c/h         windowed-sinc FIR design (Hamming / Blackman)
 tools/              synthetic signal generators (stereo test, AF band), measurement scripts, stereo test
@@ -285,8 +286,11 @@ captured streams pass `flac -t`. No chunk drops in 15 minutes.
    about -50 dBFS on test signals; they are constants, not options.
 3. Auto IF bandwidth: done (spectrum.c, channel_auto_if, auto_if_update in
    station.c); the thresholds come from the synthetic two-station tests in
-   the README. Untested so far with real adjacent stations other than the
-   real adjacent-channel case.
+   the README. The neighbours come from the wide view (wide_update, every
+   chain, once a second just before the decision), the IF spectrum's own
+   reading only off the raster and as the fallback within the hysteresis.
+   On the Pi: 100.8 MHz with a station 21 dB stronger 200 kHz away plays at
+   200 kHz without the crackle it had at 250.
 4. Latency: defaults are 8 USB transfers in flight (only ~2 are latency),
    10.7 ms chunks, FLAC block 2048. `latency_ms_estimate` in the status
    reports queue depth * 10.67 + block + USB. Clients buffer far more.
