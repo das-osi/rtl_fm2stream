@@ -569,7 +569,9 @@ void af_second(struct station *s)
 		if (now < a->next_at) break;
 		{
 			uint32_t tmp[AF_PER_CYCLE];
-			if (!pick(s, tmp, AF_PER_CYCLE, 0)) { a->next_at = now + af_interval(s); break; }
+			/* nothing to check (no AF known, or all on hold): look again in a while; state_at moves too, or
+			   the pull above would bring the next look back to now every second */
+			if (!pick(s, tmp, AF_PER_CYCLE, 0)) { a->state_at = now; a->next_at = now + af_interval(s); break; }
 		}
 		a->state = AF_REQUEST;
 		a->state_at = now;
@@ -617,6 +619,10 @@ void af_json(struct station *s, struct jbuf *j)
 	jb_key(j, "probe"); jb_str(j, pd ? pd->name : "");
 	if (a->state == AF_WAIT) { jb_key(j, "next_check_s"); jb_num(j, a->next_at > now ? a->next_at - now : 0); }
 	jb_key(j, "spare"); jb_bool(j, !a->no_spare);
+	{
+		uint32_t tmp[AF_MAX_FREQS];
+		jb_key(j, "candidates"); jb_int(j, pick(s, tmp, AF_MAX_FREQS, 0));		/* AFs a check would look at now */
+	}
 	jb_key(j, "poor_db"); jb_num(j, s->cfg.af_poor_db);
 	if (a->state != AF_OFF) { jb_key(j, "interval_s"); jb_num(j, af_interval(s)); }
 	if (a->m.r && !a->m.done) { jb_key(j, "checking_mhz"); jb_num(j, a->m.freq / 1e6); }
