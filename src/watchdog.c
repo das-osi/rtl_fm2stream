@@ -38,7 +38,7 @@ void watchdog_init(void)
 	if (usec && atof(usec) > 0)
 	{
 		interval_s = atof(usec) / 1e6;
-		LOGI("systemd watchdog: heartbeat every %.0f s or the service is restarted", interval_s);
+		LOGI("systemd watchdog: restarted after %.0f s without a heartbeat", interval_s);
 		watchdog_kick();
 	}
 }
