@@ -17,7 +17,9 @@ extern void http_wake(void);
 #define AF_DROP_S			5		/* for this long: check now */
 #define AF_HUNT_FIRST_S		30.0	/* no single-receiver search during the first seconds */
 #define AF_HUNT_GAP_S		120.0	/* nor more often than this */
+#ifndef AF_HOLD_S
 #define AF_HOLD_S			600.0	/* an AF where a check found nothing usable is left alone this long, */
+#endif
 #define AF_HOLD_MAX_S		7200.0	/* doubling with every further such check, up to this */
 #define AF_GOOD_DB			-45.0f	/* noise reading of good reception (mostly stereo): checks 4x as far apart */
 #define AF_FAIR_DB			-38.0f	/* fair: 2x */
@@ -65,8 +67,13 @@ void af_init(struct station *s)
 	a->hunt_after = now + AF_HUNT_FIRST_S;
 }
 
-/* the frequencies to check: the programme's others, least recently measured first */
-static int pick(struct station *s, uint32_t *out, int max)
+/*
+ * The frequencies to check: the programme's others, least recently measured first. For the
+ * single-receiver search (hunt), which pauses the audio, only those that are worth the pause:
+ * never measured, or carrying the programme when last measured; one that had nothing is
+ * left to the background check on a spare stick.
+ */
+static int pick(struct station *s, uint32_t *out, int max, int hunt)
 {
 	struct af *a = &s->af;
 	double now = now_s();
@@ -76,6 +83,7 @@ static int pick(struct station *s, uint32_t *out, int max)
 		const struct af_freq *f = &a->f[i];
 		if (f->freq == s->freq) continue;
 		if (now < f->hold_until) continue;			/* nothing usable there lately */
+		if (hunt && f->fails > 0) continue;
 		for (j = n; j > 0 && a->f[idx[j - 1]].at > f->at; j--) idx[j] = idx[j - 1];
 		idx[j] = i;
 		n++;
@@ -200,7 +208,7 @@ static void start_check(struct station *s)
 	int i;
 	if (!p->dev) { a->state = AF_WAIT; a->next_at = now_s() + af_interval(s); return; }
 	a->plan[0] = s->freq;
-	a->nplan = 1 + pick(s, a->plan + 1, AF_PER_CYCLE);
+	a->nplan = 1 + pick(s, a->plan + 1, AF_PER_CYCLE, 0);
 	if (a->nplan < 2) { end_check(s); return; }
 	/* the probe measures at the gain the station runs at (stepped down if that clips) */
 	a->probe_gain = r->agc.src && r->agc.src->gain_count ? agc_gain(&r->agc) : s->cfg.gain_tenth_db;
@@ -343,7 +351,7 @@ void af_xfade_done(struct station *s, int from)
 static void start_hunt(struct station *s)
 {
 	struct af *a = &s->af;
-	int n = pick(s, a->plan, AF_PER_CYCLE);
+	int n = pick(s, a->plan, AF_PER_CYCLE, 1);
 	if (!n) return;
 	a->nplan = n;
 	a->iplan = 0;
@@ -552,7 +560,7 @@ void af_second(struct station *s)
 		if (now < a->next_at) break;
 		{
 			uint32_t tmp[AF_PER_CYCLE];
-			if (!pick(s, tmp, AF_PER_CYCLE)) { a->next_at = now + af_interval(s); break; }
+			if (!pick(s, tmp, AF_PER_CYCLE, 0)) { a->next_at = now + af_interval(s); break; }
 		}
 		a->state = AF_REQUEST;
 		a->state_at = now;

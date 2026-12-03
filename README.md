@@ -279,7 +279,9 @@ above `--af-poor`, -33 dB, i.e. fully blended to mono with hiss) for 10 s,
 not more often than every two minutes: the audio fades out, each AF is
 measured for about a second, the best one is kept (or the old frequency, if
 nothing is 3 dB better) and the audio fades in again: about 1 s of silence
-per AF.
+per AF. Only AFs worth the pause are searched this way: never measured, or
+carrying the programme when last measured; one that had nothing is left to
+the background check on a spare stick.
 
 The stream keeps its URL: `/stream/100.4.flac` stays the station after it
 has moved to 98.1, a new request for 98.1 joins it too, and the status shows
