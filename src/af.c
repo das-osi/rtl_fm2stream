@@ -3,8 +3,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#include <time.h>
-#include <pthread.h>
 #include "station.h"
 #include "fft.h"
 #include "log.h"
@@ -63,159 +61,6 @@ static struct af_freq *find_freq(struct af *a, uint32_t freq, int add)
 	return &a->f[a->nf++];
 }
 
-/* --- the AF memory --- */
-
-#define MEM_PROGRAMMES		64
-#define MEM_SAVE_S			60.0		/* the file at most this often while running */
-static struct mem_entry { uint16_t pi; int nf; double used; struct af_freq f[AF_MAX_FREQS]; } mem[MEM_PROGRAMMES];
-static int nmem, mem_changed;
-static double mem_saved_at;
-static pthread_mutex_t mem_m = PTHREAD_MUTEX_INITIALIZER;
-
-static int mem_path(char *buf, size_t len)
-{
-	const char *d = getenv("STATE_DIRECTORY");
-	size_t n;
-	if (!d || !*d) return -1;
-	n = strcspn(d, ":");				/* systemd lists several, separated by colons */
-	if (n + 8 > len) return -1;
-	memcpy(buf, d, n);
-	strcpy(buf + n, "/af.txt");
-	return 0;
-}
-
-static void mem_write_locked(void)
-{
-	char path[512], tmp[520];
-	FILE *fp;
-	double now = now_s();
-	time_t wall = time(NULL);
-	int i, k;
-	if (mem_path(path, sizeof(path))) return;
-	snprintf(tmp, sizeof(tmp), "%s.new", path);
-	if (!(fp = fopen(tmp, "w"))) { LOGE("AF memory: cannot write %s", tmp); return; }
-	fprintf(fp, "# rtl_fm2stream AF memory: programme PI, frequency, last noise reading (0 = none), PI found there,\n"
-				"# when measured, by (1 spare stick, 2 retune), checks in a row with nothing usable, held until (unix time, 0 = no)\n");
-	for (i = 0; i < nmem; i++)
-		for (k = 0; k < mem[i].nf; k++)
-		{
-			const struct af_freq *f = &mem[i].f[k];
-			fprintf(fp, "%04X %u %.1f %04X %lld %d %d %lld\n", mem[i].pi, f->freq / 1000, f->q_db, f->pi,
-					f->at > 0 ? (long long) (wall - (now - f->at)) : 0LL, f->how, f->fails,
-					f->hold_until > now ? (long long) (wall + (f->hold_until - now)) : 0LL);
-		}
-	if (fclose(fp) || rename(tmp, path)) { LOGE("AF memory: cannot write %s", path); return; }
-	mem_changed = 0;
-	mem_saved_at = now;
-}
-
-void af_mem_save(void)
-{
-	pthread_mutex_lock(&mem_m);
-	if (mem_changed) mem_write_locked();
-	pthread_mutex_unlock(&mem_m);
-}
-
-static struct mem_entry *mem_find(uint16_t pi, int add)
-{
-	int i, old = 0;
-	for (i = 0; i < nmem; i++) if (mem[i].pi == pi) return &mem[i];
-	if (!add) return NULL;
-	if (nmem < MEM_PROGRAMMES) i = nmem++;
-	else { for (i = 1; i < nmem; i++) if (mem[i].used < mem[old].used) old = i; i = old; }	/* the longest unused goes */
-	memset(&mem[i], 0, sizeof(mem[i]));
-	mem[i].pi = pi;
-	return &mem[i];
-}
-
-void af_mem_load(void)
-{
-	char path[512], line[160];
-	FILE *fp;
-	double now = now_s();
-	time_t wall = time(NULL);
-	int n = 0;
-	if (mem_path(path, sizeof(path))) { LOGI("AF memory: kept while running only (no STATE_DIRECTORY)"); return; }
-	if (!(fp = fopen(path, "r"))) { LOGI("AF memory: %s (new)", path); return; }
-	pthread_mutex_lock(&mem_m);
-	while (fgets(line, sizeof(line), fp))
-	{
-		unsigned pi, khz, fpi;
-		float q;
-		long long at, hold;
-		int how, fails;
-		struct mem_entry *e;
-		struct af_freq *f;
-		if (line[0] == '#' || sscanf(line, "%x %u %f %x %lld %d %d %lld", &pi, &khz, &q, &fpi, &at, &how, &fails, &hold) != 8) continue;
-		if (!pi || pi > 0xFFFF || khz < 87500 || khz > 108000 || !(e = mem_find((uint16_t) pi, 1)) || e->nf >= AF_MAX_FREQS) continue;
-		f = &e->f[e->nf++];
-		memset(f, 0, sizeof(*f));
-		f->freq = khz * 1000u;
-		if (at > 0 && at <= wall)
-		{
-			f->q_db = q;
-			f->pi = (uint16_t) fpi;
-			f->at = now - (double) (wall - at);
-			if (f->at <= 0) f->at = 1e-3;		/* longer ago than this machine has been up: still "measured" */
-			f->how = how;
-		}
-		f->fails = fails;
-		if (hold > wall) f->hold_until = now + (double) (hold - wall);
-		e->used = now;
-		n++;
-	}
-	fclose(fp);
-	LOGI("AF memory: %s, %d frequencies of %d programmes", path, n, nmem);
-	pthread_mutex_unlock(&mem_m);
-}
-
-/* the station's list into the memory (DSP thread, now and then, and at the stop) */
-static void remember(struct station *s)
-{
-	struct af *a = &s->af;
-	struct mem_entry *e;
-	double now = now_s();
-	if (!a->pi) return;
-	pthread_mutex_lock(&mem_m);
-	if ((e = mem_find(a->pi, 1)) != NULL)
-	{
-		if (e->nf != a->nf || memcmp(e->f, a->f, sizeof(a->f[0]) * (size_t) a->nf)) mem_changed = 1;
-		e->nf = a->nf;
-		memcpy(e->f, a->f, sizeof(a->f[0]) * (size_t) a->nf);
-		e->used = now;
-	}
-	if (mem_changed && now - mem_saved_at >= MEM_SAVE_S) mem_write_locked();
-	pthread_mutex_unlock(&mem_m);
-	a->remembered_at = now;
-}
-
-/* what is known of the programme, once its PI is: the frequencies and, where the station has not
-   measured them itself yet, the last measurements and holds */
-static void recall(struct station *s)
-{
-	struct af *a = &s->af;
-	struct mem_entry *e;
-	int i, n = 0;
-	pthread_mutex_lock(&mem_m);
-	if ((e = mem_find(a->pi, 0)) != NULL)
-		for (i = 0; i < e->nf; i++)
-		{
-			const struct af_freq *m = &e->f[i];
-			struct af_freq *f = find_freq(a, m->freq, 1);
-			if (!f) continue;
-			n++;
-			if (f->at == 0 && m->at > 0) { f->q_db = m->q_db; f->pi = m->pi; f->at = m->at; f->how = m->how; }
-			if (f->at == m->at || f->at == 0) { f->fails = m->fails; if (m->hold_until > f->hold_until) f->hold_until = m->hold_until; }
-		}
-	pthread_mutex_unlock(&mem_m);
-	if (n) LOGI("%.1f MHz: %d frequencies of PI %04X from the AF memory", mhz(s->freq), n, a->pi);
-}
-
-void af_stop(struct station *s)
-{
-	if (s->af.state != AF_OFF) remember(s);
-}
-
 void af_init(struct station *s)
 {
 	struct af *a = &s->af;
@@ -224,7 +69,6 @@ void af_init(struct station *s)
 	a->state = s->cfg.af ? AF_WAIT : AF_OFF;
 	find_freq(a, s->home_freq, 1);
 	a->next_at = a->first_at = now + AF_FIRST_S;
-	a->started = a->remembered_at = now;
 	a->state_at = now;
 	a->hunt_after = now + AF_HUNT_FIRST_S;
 }
@@ -262,7 +106,7 @@ static int unmeasured(struct station *s)
 	double now = now_s();
 	int i;
 	for (i = 0; i < a->nf; i++)
-		if (a->f[i].freq != s->freq && a->f[i].at < a->started && now >= a->f[i].hold_until) return 1;
+		if (a->f[i].freq != s->freq && a->f[i].at == 0 && now >= a->f[i].hold_until) return 1;
 	return 0;
 }
 
@@ -710,7 +554,7 @@ void af_second(struct station *s)
 	rds_get(r->rds, &info);
 	if (info.pi && !r->skip && !r->fresh && a->state != AF_XFADE)
 	{
-		if (!a->pi) { a->pi = info.pi; recall(s); }
+		if (!a->pi) a->pi = info.pi;
 		if (info.pi == a->pi)
 		{
 			for (i = 0; i < info.af_count; i++)
@@ -720,16 +564,13 @@ void af_second(struct station *s)
 		else if (++a->pi_other >= 10)
 		{
 			LOGI("%.1f MHz: PI is %04X now instead of %04X, AF list cleared", mhz(s->freq), info.pi, a->pi);
-			remember(s);
 			a->pi = info.pi;
 			a->nf = 0;
 			a->pi_other = 0;
 			find_freq(a, s->home_freq, 1);
-			recall(s);
 		}
 	}
 	find_freq(a, s->freq, 1);
-	if (a->pi && now - a->remembered_at >= 10) remember(s);
 
 	q = rx_quality(r, &n);
 	if (n >= 8 && q > s->cfg.af_poor_db) a->bad_s++;

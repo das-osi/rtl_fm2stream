@@ -290,15 +290,6 @@ worth the pause are searched this way: an AF that had nothing twice in a
 row (10 minutes apart, see the holds above) is left to the background check
 on a spare stick.
 
-What a station learns about its programme's frequencies (the AF lists, the
-last reading of each, the holds) is kept per PI when it stops, and a station
-gets it back as soon as it has read its PI: a programme whose RDS sends its
-AF list rarely, or not at all at the IF width a close neighbour forces, has
-its AFs at once, and dead AFs stay on hold. Run by systemd with
-`StateDirectory=rtl_fm2stream` (as in `contrib/`), it is also kept across
-restarts, in `/var/lib/rtl_fm2stream/af.txt` (written at most once a
-minute, and at shutdown); otherwise only while the server runs.
-
 The stream keeps its URL: `/stream/100.4.flac` stays the station after it
 has moved to 98.1, a new request for 98.1 joins it too, and the status shows
 both (`frequency`, `home_frequency`). The RDS texts and the ICY title stay

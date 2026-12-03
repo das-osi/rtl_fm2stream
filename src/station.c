@@ -856,7 +856,6 @@ void station_stop(struct station *s)
 	pthread_cond_broadcast(&s->qc);
 	pthread_mutex_unlock(&s->qm);
 	if (s->thread) pthread_join(s->thread, NULL);
-	af_stop(s);
 	/* the active receiver is the caller's; the probe's and the released ones are closed here */
 	for (i = 0; i < 2; i++)
 		if (s->rx[i].dev)

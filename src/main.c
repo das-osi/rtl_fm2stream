@@ -22,7 +22,6 @@
 #include "channel.h"
 #include "http.h"
 #include "log.h"
-#include "af.h"
 
 #define VERSION "0.1.0"
 
@@ -127,13 +126,11 @@ int main(int argc, char **argv)
 		LOGE("no receiver found (no RTL-SDR stick free, and no --file given)");
 		return 1;
 	}
-	if (cfg.af) af_mem_load();
 	if (http_start(bind_addr, port, &cfg)) return 1;
 
 	sigwait(&set, &sig);
 	LOGI("signal %d, shutting down", sig);
 	http_stop();
-	af_mem_save();
 	devices_close();
 	return 0;
 }

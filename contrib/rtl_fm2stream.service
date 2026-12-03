@@ -11,8 +11,6 @@ RestartSec=3
 # the server sends a heartbeat while it and its stations' DSP threads are alive; without it for
 # 20 s systemd restarts the service, and a stop that hangs is cut short after 10 s
 WatchdogSec=20
-# the AF memory (AF lists, readings, holds per programme) survives restarts here: /var/lib/rtl_fm2stream
-StateDirectory=rtl_fm2stream
 NotifyAccess=main
 TimeoutStopSec=10
 Nice=-5
