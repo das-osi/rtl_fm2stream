@@ -204,6 +204,24 @@ within 5 ms; a station stopped while its probe is aligning shuts down cleanly
 (ASan/UBSan clean). The receive path is unchanged: `stereo_test.sh` gives
 exactly the figures below.
 
+More synthetic cases (ASan/UBSan clean): four AFs with nothing there
+(band frequencies without a recording) take 0.25 s each by the quick look;
+with one receiver a search of five AFs, four empty, pauses 2.2 s. An AF
+with a neighbour 100 kHz away at 0 dB: PI read at 150 kHz, noise at 60 kHz
+(-43..-47 dB against -32), switched. The AF changing to another PI 53 s
+in (`cat` of two recordings): after 3 s "looking for the programme", the
+home frequency measured, cut back to it; with one receiver the search goes
+back home in 1.3 s. Regional variants D4C1/D7C1: switched by default, held
+as another programme with `--af-reg`.
+
+On the Pi (two R820T sticks, eastern Saxony): MDR KULTUR 96.2 -> 95.4
+(-39 -> -47 dB, aligned 4 ms, correlation 1.00), MDR Sachsen 98.2 (D7C1)
+-> 92.2 (D4C1) with REG off (-42 -> -51 dB, 8 ms, 1.00); DSP 72 % of a core
+during checks, no drops. Deutschlandfunk and RMF FM list many AFs none of
+which is receivable there: all held. With one stick and KULTUR made to
+count as poor, a search of six empty AFs took 10 s of silence before the
+quick look, 3.6 s after it.
+
 On the synthetic signal RDS fails at about -33 dB (44 % bad blocks at
 -34.8), which is why `--af-poor` defaults there: beyond it the PI and the
 AF list are only known from before.
