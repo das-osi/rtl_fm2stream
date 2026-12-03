@@ -3,6 +3,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
+#include <pthread.h>
 #include "station.h"
 #include "fft.h"
 #include "log.h"
@@ -30,6 +32,10 @@ extern void http_wake(void);
 #define HUNT_MIN_CHUNKS		70		/* single receiver: 0.75 s, the audio is paused meanwhile */
 #define HUNT_MAX_CHUNKS		113		/* ... 1.2 s at most */
 #define HUNT_SETTLE_CHUNKS	40		/* after the final retune: the stereo decoder's readings settle */
+#define HUNT_MAX_FAILS		2		/* an AF that had nothing this often in a row is not searched with the only stick */
+#define MEAS_PI_MIN_CHUNKS	20		/* the IF rules have had their first look (chunk 14) */
+#define MEAS_NARROW_SKIP	12		/* after narrowing for the noise reading: the filters cross-fade */
+#define MEAS_NARROW_MIN		47		/* ... then at least 0.5 s of readings (5 blocks) */
 #define CLIP_CHECK_CHUNKS	24		/* the spare receiver checks the ADC for clipping after 0.25 s */
 #define CLIP_LIMIT			0.0005
 #define ALIGN_TIMEOUT_S		12.0
@@ -55,6 +61,159 @@ static struct af_freq *find_freq(struct af *a, uint32_t freq, int add)
 	return &a->f[a->nf++];
 }
 
+/* --- the AF memory --- */
+
+#define MEM_PROGRAMMES		64
+#define MEM_SAVE_S			60.0		/* the file at most this often while running */
+static struct mem_entry { uint16_t pi; int nf; double used; struct af_freq f[AF_MAX_FREQS]; } mem[MEM_PROGRAMMES];
+static int nmem, mem_changed;
+static double mem_saved_at;
+static pthread_mutex_t mem_m = PTHREAD_MUTEX_INITIALIZER;
+
+static int mem_path(char *buf, size_t len)
+{
+	const char *d = getenv("STATE_DIRECTORY");
+	size_t n;
+	if (!d || !*d) return -1;
+	n = strcspn(d, ":");				/* systemd lists several, separated by colons */
+	if (n + 8 > len) return -1;
+	memcpy(buf, d, n);
+	strcpy(buf + n, "/af.txt");
+	return 0;
+}
+
+static void mem_write_locked(void)
+{
+	char path[512], tmp[520];
+	FILE *fp;
+	double now = now_s();
+	time_t wall = time(NULL);
+	int i, k;
+	if (mem_path(path, sizeof(path))) return;
+	snprintf(tmp, sizeof(tmp), "%s.new", path);
+	if (!(fp = fopen(tmp, "w"))) { LOGE("AF memory: cannot write %s", tmp); return; }
+	fprintf(fp, "# rtl_fm2stream AF memory: programme PI, frequency, last noise reading (0 = none), PI found there,\n"
+				"# when measured, by (1 spare stick, 2 retune), checks in a row with nothing usable, held until (unix time, 0 = no)\n");
+	for (i = 0; i < nmem; i++)
+		for (k = 0; k < mem[i].nf; k++)
+		{
+			const struct af_freq *f = &mem[i].f[k];
+			fprintf(fp, "%04X %u %.1f %04X %lld %d %d %lld\n", mem[i].pi, f->freq / 1000, f->q_db, f->pi,
+					f->at > 0 ? (long long) (wall - (now - f->at)) : 0LL, f->how, f->fails,
+					f->hold_until > now ? (long long) (wall + (f->hold_until - now)) : 0LL);
+		}
+	if (fclose(fp) || rename(tmp, path)) { LOGE("AF memory: cannot write %s", path); return; }
+	mem_changed = 0;
+	mem_saved_at = now;
+}
+
+void af_mem_save(void)
+{
+	pthread_mutex_lock(&mem_m);
+	if (mem_changed) mem_write_locked();
+	pthread_mutex_unlock(&mem_m);
+}
+
+static struct mem_entry *mem_find(uint16_t pi, int add)
+{
+	int i, old = 0;
+	for (i = 0; i < nmem; i++) if (mem[i].pi == pi) return &mem[i];
+	if (!add) return NULL;
+	if (nmem < MEM_PROGRAMMES) i = nmem++;
+	else { for (i = 1; i < nmem; i++) if (mem[i].used < mem[old].used) old = i; i = old; }	/* the longest unused goes */
+	memset(&mem[i], 0, sizeof(mem[i]));
+	mem[i].pi = pi;
+	return &mem[i];
+}
+
+void af_mem_load(void)
+{
+	char path[512], line[160];
+	FILE *fp;
+	double now = now_s();
+	time_t wall = time(NULL);
+	int n = 0;
+	if (mem_path(path, sizeof(path))) { LOGI("AF memory: kept while running only (no STATE_DIRECTORY)"); return; }
+	if (!(fp = fopen(path, "r"))) { LOGI("AF memory: %s (new)", path); return; }
+	pthread_mutex_lock(&mem_m);
+	while (fgets(line, sizeof(line), fp))
+	{
+		unsigned pi, khz, fpi;
+		float q;
+		long long at, hold;
+		int how, fails;
+		struct mem_entry *e;
+		struct af_freq *f;
+		if (line[0] == '#' || sscanf(line, "%x %u %f %x %lld %d %d %lld", &pi, &khz, &q, &fpi, &at, &how, &fails, &hold) != 8) continue;
+		if (!pi || pi > 0xFFFF || khz < 87500 || khz > 108000 || !(e = mem_find((uint16_t) pi, 1)) || e->nf >= AF_MAX_FREQS) continue;
+		f = &e->f[e->nf++];
+		memset(f, 0, sizeof(*f));
+		f->freq = khz * 1000u;
+		if (at > 0 && at <= wall)
+		{
+			f->q_db = q;
+			f->pi = (uint16_t) fpi;
+			f->at = now - (double) (wall - at);
+			if (f->at <= 0) f->at = 1e-3;		/* longer ago than this machine has been up: still "measured" */
+			f->how = how;
+		}
+		f->fails = fails;
+		if (hold > wall) f->hold_until = now + (double) (hold - wall);
+		e->used = now;
+		n++;
+	}
+	fclose(fp);
+	LOGI("AF memory: %s, %d frequencies of %d programmes", path, n, nmem);
+	pthread_mutex_unlock(&mem_m);
+}
+
+/* the station's list into the memory (DSP thread, now and then, and at the stop) */
+static void remember(struct station *s)
+{
+	struct af *a = &s->af;
+	struct mem_entry *e;
+	double now = now_s();
+	if (!a->pi) return;
+	pthread_mutex_lock(&mem_m);
+	if ((e = mem_find(a->pi, 1)) != NULL)
+	{
+		if (e->nf != a->nf || memcmp(e->f, a->f, sizeof(a->f[0]) * (size_t) a->nf)) mem_changed = 1;
+		e->nf = a->nf;
+		memcpy(e->f, a->f, sizeof(a->f[0]) * (size_t) a->nf);
+		e->used = now;
+	}
+	if (mem_changed && now - mem_saved_at >= MEM_SAVE_S) mem_write_locked();
+	pthread_mutex_unlock(&mem_m);
+	a->remembered_at = now;
+}
+
+/* what is known of the programme, once its PI is: the frequencies and, where the station has not
+   measured them itself yet, the last measurements and holds */
+static void recall(struct station *s)
+{
+	struct af *a = &s->af;
+	struct mem_entry *e;
+	int i, n = 0;
+	pthread_mutex_lock(&mem_m);
+	if ((e = mem_find(a->pi, 0)) != NULL)
+		for (i = 0; i < e->nf; i++)
+		{
+			const struct af_freq *m = &e->f[i];
+			struct af_freq *f = find_freq(a, m->freq, 1);
+			if (!f) continue;
+			n++;
+			if (f->at == 0 && m->at > 0) { f->q_db = m->q_db; f->pi = m->pi; f->at = m->at; f->how = m->how; }
+			if (f->at == m->at || f->at == 0) { f->fails = m->fails; if (m->hold_until > f->hold_until) f->hold_until = m->hold_until; }
+		}
+	pthread_mutex_unlock(&mem_m);
+	if (n) LOGI("%.1f MHz: %d frequencies of PI %04X from the AF memory", mhz(s->freq), n, a->pi);
+}
+
+void af_stop(struct station *s)
+{
+	if (s->af.state != AF_OFF) remember(s);
+}
+
 void af_init(struct station *s)
 {
 	struct af *a = &s->af;
@@ -63,6 +222,7 @@ void af_init(struct station *s)
 	a->state = s->cfg.af ? AF_WAIT : AF_OFF;
 	find_freq(a, s->home_freq, 1);
 	a->next_at = a->first_at = now + AF_FIRST_S;
+	a->started = a->remembered_at = now;
 	a->state_at = now;
 	a->hunt_after = now + AF_HUNT_FIRST_S;
 }
@@ -70,8 +230,8 @@ void af_init(struct station *s)
 /*
  * The frequencies to check: the programme's others, least recently measured first. For the
  * single-receiver search (hunt), which pauses the audio, only those that are worth the pause:
- * never measured, or carrying the programme when last measured; one that had nothing is
- * left to the background check on a spare stick.
+ * one that had nothing twice in a row (10 min apart, see the holds) is left to the background
+ * check on a spare stick.
  */
 static int pick(struct station *s, uint32_t *out, int max, int hunt)
 {
@@ -83,7 +243,7 @@ static int pick(struct station *s, uint32_t *out, int max, int hunt)
 		const struct af_freq *f = &a->f[i];
 		if (f->freq == s->freq) continue;
 		if (now < f->hold_until) continue;			/* nothing usable there lately */
-		if (hunt && f->fails > 0) continue;
+		if (hunt && f->fails >= HUNT_MAX_FAILS) continue;
 		for (j = n; j > 0 && a->f[idx[j - 1]].at > f->at; j--) idx[j] = idx[j - 1];
 		idx[j] = i;
 		n++;
@@ -100,7 +260,7 @@ static int unmeasured(struct station *s)
 	double now = now_s();
 	int i;
 	for (i = 0; i < a->nf; i++)
-		if (a->f[i].freq != s->freq && a->f[i].at == 0 && now >= a->f[i].hold_until) return 1;
+		if (a->f[i].freq != s->freq && a->f[i].at < a->started && now >= a->f[i].hold_until) return 1;
 	return 0;
 }
 
@@ -134,6 +294,8 @@ static void meas_start(struct station *s, struct rx *r, uint32_t freq, int offse
 	m->gain_downs = 0;
 	m->q_db = 0;
 	m->pi = 0;
+	m->narrowed = m->phase = 0;
+	r->if_floor = 150;			/* the PI is wanted: no RDS at 80 kHz and below (a neighbour 100 kHz away would get 60) */
 	rx_tune(s, r, freq, offset_tune);
 }
 
@@ -154,15 +316,40 @@ static void meas_step(struct station *s, struct rx *r)
 		snprintf(why, sizeof(why), "AF check, %.2f%% clipping on %.1f MHz", 100.0 * r->rails / r->bytes, mhz(m->freq));
 		agc_step(&r->agc, -3, why);
 		m->gain_downs++;
+		m->narrowed = m->phase = 0;
+		r->if_floor = 150;
 		rx_tune(s, r, m->freq, m->offset_tune);		/* and measure again */
 		return;
 	}
-	if ((int) r->chunks_done < m->min_chunks) return;
+	/*
+	 * Two things are read: the PI, which needs RDS and so an IF of 150 kHz or more (if_floor), and the
+	 * noise, at the width the station itself would get there: a neighbour 100 kHz away gets 60 kHz,
+	 * and through 150 kHz it would make the frequency read as bad as -32 dB where it plays at -45.
+	 * So once the PI is in (or not coming), the IF goes to that width and the noise is read afresh.
+	 */
 	rds_get(r->rds, &info);
-	if (!info.pi && (int) r->chunks_done < m->max_chunks) return;
+	if (info.pi) m->pi = info.pi;
+	if (m->phase == 0)
+	{
+		if ((int) r->chunks_done < MEAS_PI_MIN_CHUNKS || (!m->pi && (int) r->chunks_done < m->max_chunks)) return;
+		m->phase = 1;
+		if (r->if_natural && r->if_natural < r->chan.if_bw_khz)
+		{
+			r->if_floor = 0;
+			rx_set_if_now(r, r->if_natural);
+			m->narrowed = (int) r->chunks_done;
+			return;
+		}
+	}
+	if (m->narrowed)
+	{
+		int noise = m->min_chunks / 2 > MEAS_NARROW_MIN ? m->min_chunks / 2 : MEAS_NARROW_MIN;
+		if ((int) r->chunks_done == m->narrowed + MEAS_NARROW_SKIP) r->qn = r->qpos = 0;	/* the filters' cross-fade is over */
+		if ((int) r->chunks_done < m->narrowed + MEAS_NARROW_SKIP + noise) return;
+	}
+	else if ((int) r->chunks_done < m->min_chunks) return;
 	q = rx_quality(r, &n);
 	m->q_db = n >= 3 ? q : 0;
-	m->pi = info.pi;
 	m->done = 1;
 	if ((f = find_freq(a, m->freq, 0)) != NULL)
 	{
@@ -182,8 +369,8 @@ static void meas_step(struct station *s, struct rx *r)
 			}
 		}
 	}
-	LOGD("%.1f MHz: AF %.1f MHz: noise %.1f dB, PI %04X (%d readings, gain %.1f dB, %.2f%% clipping)", mhz(s->home_freq), mhz(m->freq), m->q_db, m->pi, n,
-			agc_gain(&r->agc) / 10.0, r->bytes ? 100.0 * r->rails / r->bytes : 0.0);
+	LOGD("%.1f MHz: AF %.1f MHz: noise %.1f dB at %d kHz IF, PI %04X (%d readings, gain %.1f dB, %.2f%% clipping)", mhz(s->home_freq), mhz(m->freq), m->q_db,
+			r->chan.if_bw_khz, m->pi, n, agc_gain(&r->agc) / 10.0, r->bytes ? 100.0 * r->rails / r->bytes : 0.0);
 }
 
 /* --- the check on a spare receiver --- */
@@ -230,6 +417,7 @@ static void begin_align(struct station *s, float q)
 	a->best_db = q;
 	LOGI("%.1f MHz: AF %.1f MHz is better (noise %.1f dB against %.1f dB, measured twice), switching over",
 			mhz(s->freq), mhz(a->best), q, a->cur_db);
+	p->if_floor = 0;
 	rx_tune(s, p, a->best, 0);				/* as the station is configured: it is going to carry the programme */
 	p->agc.enabled = s->cfg.agc && p->agc.src && p->agc.src->gain_count >= 2;
 	a->m.r = NULL;
@@ -381,6 +569,7 @@ static void hunt_next(struct station *s)
 		const struct af_freq *f = find_freq(a, a->plan[i], 0);
 		if (f && f->pi == a->pi && f->q_db != 0 && (!best || f->q_db < bq)) { best = f->freq; bq = f->q_db; }
 	}
+	r->if_floor = 0;							/* the programme again */
 	if (best && bq <= a->hunt_from_db - AF_BETTER_DB)
 	{
 		rx_tune(s, r, best, 0);
@@ -496,7 +685,7 @@ void af_second(struct station *s)
 	rds_get(r->rds, &info);
 	if (info.pi && !r->skip && !r->fresh && a->state != AF_XFADE)
 	{
-		if (!a->pi) a->pi = info.pi;
+		if (!a->pi) { a->pi = info.pi; recall(s); }
 		if (info.pi == a->pi)
 		{
 			for (i = 0; i < info.af_count; i++)
@@ -506,13 +695,16 @@ void af_second(struct station *s)
 		else if (++a->pi_other >= 10)
 		{
 			LOGI("%.1f MHz: PI is %04X now instead of %04X, AF list cleared", mhz(s->freq), info.pi, a->pi);
+			remember(s);
 			a->pi = info.pi;
 			a->nf = 0;
 			a->pi_other = 0;
 			find_freq(a, s->home_freq, 1);
+			recall(s);
 		}
 	}
 	find_freq(a, s->freq, 1);
+	if (a->pi && now - a->remembered_at >= 10) remember(s);
 
 	q = rx_quality(r, &n);
 	if (n >= 8 && q > s->cfg.af_poor_db) a->bad_s++;

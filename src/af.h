@@ -57,7 +57,9 @@ struct af_meas
 	struct rx *r;
 	uint32_t freq;
 	int offset_tune;			/* tuned 384 kHz off (spare receiver: its DC estimate has not settled) */
-	int min_chunks, max_chunks;	/* after the retune */
+	int min_chunks, max_chunks;	/* after the retune: the readings, the wait for the PI */
+	int narrowed;				/* chunk count when the IF was narrowed to the station's own width, 0 = not */
+	int phase;					/* 0: PI (at 150 kHz or wider), 1: noise (at the width the station would use)*/
 	int gain_downs;				/* gain steps taken back for clipping */
 	int done;
 	float q_db;
@@ -73,6 +75,8 @@ struct af
 	int nf;
 	double next_at;					/* next check (DSP thread clock, now_s()) */
 	double first_at;				/* the first check: AF_FIRST_S after the start */
+	double started;					/* af_init: what was measured before (remembered) still gets a sweep */
+	double remembered_at;			/* last copy into the AF memory */
 	double state_at;
 	/* hand-over with the HTTP thread, under the station's qm */
 	int want_probe;					/* DSP -> HTTP: open a free receiver as rx[!act] */
@@ -109,6 +113,14 @@ struct station;
 struct rx;
 struct jbuf;
 
+/*
+ * The AF memory: per programme (PI) the frequencies heard, their last measurements and holds, kept
+ * when a station stops and, with $STATE_DIRECTORY set (systemd's StateDirectory=), across restarts.
+ * A station gets it back once it knows its PI: the AF list then needs no RDS, and dead AFs stay held.
+ */
+void af_mem_load(void);		/* at start-up */
+void af_mem_save(void);		/* at shutdown (also written now and then while running) */
+void af_stop(struct station *s);	/* the station stops: into the memory */
 void af_init(struct station *s);
 void af_second(struct station *s);					/* DSP thread, once a second */
 void af_chunk(struct station *s, struct rx *r);		/* DSP thread, after each processed chunk of either chain */

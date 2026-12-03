@@ -243,7 +243,13 @@ With a second stick that nobody uses at the moment, this happens in the
 background and without a gap. From time to time the spare stick is opened,
 measures the current frequency and up to six AFs for about two seconds each
 (the stereo decoder's noise reading, all on the same stick, so the numbers
-compare) and is closed again. How often depends on the reception: every 30 s
+compare) and is closed again. Each frequency is read in two steps: first
+the PI, with the IF at 150 kHz or wider (at 80 kHz and below there is no
+RDS, so an AF with a strong neighbour 100 kHz away, which gets 60 kHz,
+would always count as "nothing there"), then the noise at the width the
+station would get on that frequency (the noise reading itself is the same
+at any width, but through 150 kHz such a neighbour would make the AF read
+-32 dB where it plays at -45). How often depends on the reception: every 30 s
 (`--af-interval`) while it is poor, every minute when it is fair (noise
 reading -38 dB or lower), every 2 minutes when it is good (-45 dB or lower,
 mostly stereo), always going by the reception as it is at the moment. A
@@ -279,9 +285,19 @@ above `--af-poor`, -33 dB, i.e. fully blended to mono with hiss) for 10 s,
 not more often than every two minutes: the audio fades out, each AF is
 measured for about a second, the best one is kept (or the old frequency, if
 nothing is 3 dB better) and the audio fades in again: about 1 s of silence
-per AF. Only AFs worth the pause are searched this way: never measured, or
-carrying the programme when last measured; one that had nothing is left to
-the background check on a spare stick.
+per AF (up to 1.7 s when it has to narrow the IF for a neighbour). Only AFs
+worth the pause are searched this way: an AF that had nothing twice in a
+row (10 minutes apart, see the holds above) is left to the background check
+on a spare stick.
+
+What a station learns about its programme's frequencies (the AF lists, the
+last reading of each, the holds) is kept per PI when it stops, and a station
+gets it back as soon as it has read its PI: a programme whose RDS sends its
+AF list rarely, or not at all at the IF width a close neighbour forces, has
+its AFs at once, and dead AFs stay on hold. Run by systemd with
+`StateDirectory=rtl_fm2stream` (as in `contrib/`), it is also kept across
+restarts, in `/var/lib/rtl_fm2stream/af.txt` (written at most once a
+minute, and at shutdown); otherwise only while the server runs.
 
 The stream keeps its URL: `/stream/100.4.flac` stays the station after it
 has moved to 98.1, a new request for 98.1 joins it too, and the status shows

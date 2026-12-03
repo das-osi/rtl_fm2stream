@@ -180,6 +180,11 @@ static void auto_if_update(struct rx *s)
 		else if (s->st.n21_db < s->weak_ref_db - WEAK_RECOVER_DB) s->weak_ref_db = 0;	/* better now: let the other rules widen it */
 		else if (wide > 110) wide = 110;
 	}
+	/* an AF measurement needs the PI: RDS decodes about half as well at 110 kHz and not at all at 80 and below
+	   (the noise reading itself is the same at any width) */
+	s->if_natural = narrow < current ? narrow : current;
+	if (narrow < s->if_floor) narrow = s->if_floor;
+	if (wide < s->if_floor) wide = s->if_floor;
 	/* 60 and 80 kHz cut the 38 kHz subcarrier's sidebands (RF +-23..53 kHz): what is left of L-R is garbage, stay mono */
 	if (narrow < current)
 	{
@@ -306,7 +311,8 @@ static void rx_reset_chain(struct station *s, struct rx *r)
 	float dc_re = r->chan.dc_re, dc_im = r->chan.dc_im;
 	int rotate = r->dev && r->dev->src.tune_offset != 0;
 	r->if_auto = s->cfg.if_bw_khz == 0;
-	channel_init(&r->chan, r->if_auto ? chan_if_bandwidths[0] : s->cfg.if_bw_khz, rotate);
+	r->if_natural = r->if_auto ? 0 : s->cfg.if_bw_khz;
+	channel_init(&r->chan, r->if_auto ? chan_if_bandwidths[0] : (s->cfg.if_bw_khz < r->if_floor ? r->if_floor : s->cfg.if_bw_khz), rotate);
 	r->chan.dc_re = dc_re; r->chan.dc_im = dc_im;
 	spectrum_init(&r->spec);
 	demod_init(&r->dem);
@@ -350,6 +356,13 @@ void rx_tune(struct station *s, struct rx *r, uint32_t freq, int offset_tune)
 	pthread_mutex_unlock(&s->qm);
 	r->freq = freq;
 	r->fresh = 1;
+}
+
+void rx_set_if_now(struct rx *r, int bw)
+{
+	set_if(r, bw);
+	r->if_wider_count = 0;
+	r->qn = r->qpos = 0;
 }
 
 float rx_quality(const struct rx *r, int *n)
@@ -832,6 +845,7 @@ void station_stop(struct station *s)
 	pthread_cond_broadcast(&s->qc);
 	pthread_mutex_unlock(&s->qm);
 	if (s->thread) pthread_join(s->thread, NULL);
+	af_stop(s);
 	/* the active receiver is the caller's; the probe's and the released ones are closed here */
 	for (i = 0; i < 2; i++)
 		if (s->rx[i].dev)

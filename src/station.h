@@ -79,6 +79,8 @@ struct rx
 	struct channel chan;
 	struct spectrum spec;
 	int if_auto;
+	int if_floor;					/* AF measurements: no narrower than this (below 150 kHz RDS suffers, at 80 and less it is gone) */
+	int if_natural;					/* the width the rules would choose without the floor (0 = not decided yet) */
 	int if_wider_count;				/* consecutive evaluations that allowed a wider IF */
 	int nb_khz;						/* strongest adjacent station: offset and level relative to the wanted signal */
 	float nb_db;
@@ -181,5 +183,6 @@ void station_on_chunk(const uint8_t *iq, size_t len, void *ctx);
 /* for af.c (DSP thread) */
 void rx_tune(struct station *s, struct rx *r, uint32_t freq, int offset_tune);
 float rx_quality(const struct rx *r, int *n);		/* median of the per-block noise readings since tuning, dB */
+void rx_set_if_now(struct rx *r, int bw);			/* AF measurement: the IF width at once, readings from scratch */
 void station_release_rx(struct station *s, struct rx *r);	/* hand its receiver to the HTTP thread to close */
 #endif
