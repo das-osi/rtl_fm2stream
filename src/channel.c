@@ -27,12 +27,15 @@ static inline float dot(const float *h, const float *x, int n)
 	return (a0 + a1) + (a2 + a3);
 }
 
-void channel_init(struct channel *c, int if_bw_khz, int rotate)
+void channel_init(struct channel *c, int if_bw_khz, int shift_hz)
 {
 	int i;
 	for (i = 0; i < 256; i++) u8_table[i] = (i - 127.5f) / 128.0f;
 	memset(c, 0, sizeof(*c));
-	c->rotate = rotate;
+	c->shift_hz = shift_hz;
+	c->osc_re = 1;
+	c->w_re = cos(2 * M_PI * shift_hz / 1536000.0);
+	c->w_im = sin(2 * M_PI * shift_hz / 1536000.0);
 	/* anti-alias filter for the decimation to 384 kHz: flat to 130 kHz, -58 dB at 250 kHz, -77 dB at 260 kHz */
 	fir_lowpass_win(c->decim_h, CHAN_DECIM_TAPS, 190000, 1536000, FIR_BLACKMAN);
 	if (channel_set_if_bandwidth(c, if_bw_khz) < 0) channel_set_if_bandwidth(c, 250);
@@ -151,7 +154,7 @@ void channel_process(struct channel *c, const uint8_t *iq, size_t pairs)
 
 	/* u8 -> float, and rotate by +fs/4 (multiply by j^n) to bring the station from -fs/4 to DC;
 	 * four samples per step so the j^n pattern (1, j, -1, -j) is fixed and the loop is branch free */
-	if (!c->rotate)
+	if (!c->shift_hz)
 	{
 		/* station at the tuner's centre: no shift, but the converter's DC offset (-0.13 LSB on I and Q
 		 * with an RTL2832) would sit on the carrier, so the long-term mean is taken out. It must be
@@ -167,7 +170,7 @@ void channel_process(struct channel *c, const uint8_t *iq, size_t pairs)
 		}
 		if (pairs) { c->dc_re += 0.001f * (sr / (float) pairs - c->dc_re); c->dc_im += 0.001f * (si / (float) pairs - c->dc_im); }
 	}
-	else if (c->rotate > 0)
+	else if (c->shift_hz == 1536000 / 4)
 	for (i = 0; i < pairs; i += 4)
 	{
 		const uint8_t *p = iq + 2 * i;
@@ -176,7 +179,7 @@ void channel_process(struct channel *c, const uint8_t *iq, size_t pairs)
 		in_re[i + 2] = -u8_table[p[4]]; in_im[i + 2] = -u8_table[p[5]];
 		in_re[i + 3] = u8_table[p[7]];  in_im[i + 3] = -u8_table[p[6]];
 	}
-	else		/* tuned below the station: by -fs/4, (-j)^n = 1, -j, -1, j */
+	else if (c->shift_hz == -1536000 / 4)		/* tuned below the station: by -fs/4, (-j)^n = 1, -j, -1, j */
 	for (i = 0; i < pairs; i += 4)
 	{
 		const uint8_t *p = iq + 2 * i;
@@ -184,6 +187,26 @@ void channel_process(struct channel *c, const uint8_t *iq, size_t pairs)
 		in_re[i + 1] = u8_table[p[3]];  in_im[i + 1] = -u8_table[p[2]];
 		in_re[i + 2] = -u8_table[p[4]]; in_im[i + 2] = -u8_table[p[5]];
 		in_re[i + 3] = -u8_table[p[7]]; in_im[i + 3] = u8_table[p[6]];
+	}
+	else
+	{
+		/* any other offset: multiply by a complex oscillator, advanced by one rotation per sample (in
+		   float inside the block, the phase carried in double between blocks and put back on the unit
+		   circle, so it neither drifts nor jumps) */
+		float orr = (float) c->osc_re, oi = (float) c->osc_im, wr = (float) c->w_re, wi = (float) c->w_im;
+		double m;
+		for (i = 0; i < pairs; i++)
+		{
+			float re = u8_table[iq[2 * i]], im = u8_table[iq[2 * i + 1]], t;
+			in_re[i] = re * orr - im * oi;
+			in_im[i] = re * oi + im * orr;
+			t = orr * wr - oi * wi;
+			oi = orr * wi + oi * wr;
+			orr = t;
+		}
+		m = sqrt((double) orr * orr + (double) oi * oi);
+		c->osc_re = orr / m;
+		c->osc_im = oi / m;
 	}
 
 	/* decimating FIR: one output per CHAN_DECIM inputs; the window ends at the newest sample of each group */

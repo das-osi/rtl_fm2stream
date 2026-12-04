@@ -409,8 +409,16 @@ stronger station 400..600 kHz away then sets the gain: on the Pi 100.8 MHz
 next to 100.4 MHz (29 dB stronger) ran at 15.7 dB. So when the strongest
 station in view is at least 10 dB stronger, 370 kHz or more away, everything
 else that would stay in the samples is 6 dB weaker than it, and the gain has
-had to come down for clipping, the stick is tuned 384 kHz the other way for
-a trial: the strong one is out of the samples, and the gain is searched
+had to come down for clipping, the stick is tuned away from it for a trial:
+by as much as puts the strong one 100 kHz beyond the edge of the samples
+(768 + 100 kHz minus its distance: 468 kHz for a station 400 kHz away, 268
+for one 600 kHz away; the stick's own filter is not a wall at the edge, 16
+kHz beyond it was not enough), no more, since the farther, the more of the
+other side comes in, and at most 520 kHz, where the stick's filter is still
+flat for the station. Any offset works: +-384 kHz shift the channel by sign
+flips, anything else by an oscillator (checked with shifted recordings: the
+same THD+N and separation within 0.2 dB, at some 10 % more DSP). Then the
+strong one is out of the samples, and the gain is searched
 (the AGC would only climb with 6 dB of headroom, but the best gain is where
 the overload begins): one step up every 5 s while nothing clips and the
 noise does not get 1 dB worse than the best so far, then 8 s at the best
@@ -423,10 +431,10 @@ off, the strong station still reaches the tuner and the converter: on 100.8
 20.7 dB -35.6 .. -36.2 dB, 15..18 %, 3..4 %; at 25.4 dB (where the AGC got
 to by clipping alone) -33.0 .. -33.5 dB, 0..3 %, 24..30 %. Each retune
 leaves a gap of some 60 ms in the audio. The status has it under `tuning`
-(`offset_khz`, `auto`: `watching`, `trial`, `kept`, `back` or `off`, the
-station left out, noise and gain before and after, `trial_s`); the page says
-"trying 384 kHz above · 19.7 dB · 12 s", "tuned +384 kHz, leaves out 100.4"
-or "384 kHz off was no better", with the numbers on hover. Not with `--offset-tune`, a fixed gain or replay files.
+(`offset_khz`, `tried_khz`, `auto`: `watching`, `trial`, `kept`, `back` or
+`off`, the station left out, noise and gain before and after, `trial_s`);
+the page says "trying 468 kHz above · 19.7 dB · 12 s", "tuned +468 kHz,
+leaves out 100.4" or "468 kHz off was no better", with the numbers on hover. Not with `--offset-tune`, a fixed gain or replay files.
 
 Per station one DSP thread:
 

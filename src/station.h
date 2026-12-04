@@ -83,7 +83,8 @@ struct rx
 	int if_floor;					/* AF measurements: no narrower than this (below 150 kHz RDS suffers, on a weak signal badly) */
 	/* the tuning: a much stronger station 400..600 kHz to one side that holds the gain down is left out
 	   of the samples by tuning 384 kHz away from it, if that proves better (see auto_offset_second) */
-	int tune_dir;					/* 0 on the station, +1 384 kHz above it, -1 below */
+	int tune_off;					/* Hz the tuner is set above the station (negative: below), 0 = on it */
+	int ao_tried_off;				/* the offset of the last trial (Hz) */
 	int ao_state;					/* AO_* in station.c */
 	int ao_secs;					/* seconds watching / in the trial */
 	unsigned ao_clips0;				/* the AGC's clipping steps when tuned in: more since then = the gain was held down here */

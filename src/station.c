@@ -309,10 +309,10 @@ static void rx_free(struct rx *r)
 static void rx_reset_chain(struct station *s, struct rx *r)
 {
 	float dc_re = r->chan.dc_re, dc_im = r->chan.dc_im;
-	int rotate = !r->dev ? 0 : (r->dev->src.tune_offset > 0 ? 1 : (r->dev->src.tune_offset < 0 ? -1 : 0));
+	int shift = r->dev ? (int) r->dev->src.tune_offset : 0;
 	r->if_auto = s->cfg.if_bw_khz == 0;
 	r->if_natural = r->if_auto ? 0 : s->cfg.if_bw_khz;
-	channel_init(&r->chan, r->if_auto ? chan_if_bandwidths[0] : (s->cfg.if_bw_khz < r->if_floor ? r->if_floor : s->cfg.if_bw_khz), rotate);
+	channel_init(&r->chan, r->if_auto ? chan_if_bandwidths[0] : (s->cfg.if_bw_khz < r->if_floor ? r->if_floor : s->cfg.if_bw_khz), shift);
 	r->chan.dc_re = dc_re; r->chan.dc_im = dc_im;
 	spectrum_init(&r->spec);
 	demod_init(&r->dem);
@@ -346,10 +346,10 @@ static void rx_reset_chain(struct station *s, struct rx *r)
 void rx_tune(struct station *s, struct rx *r, uint32_t freq, int offset_tune)
 {
 	struct source *src = &r->dev->src;
-	if (offset_tune || freq != r->freq) { r->tune_dir = 0; r->ao_state = 0; r->ao_secs = r->ao_n = 0; r->ao_clips0 = r->agc.clips; }	/* another frequency: on it, and watching again */
+	if (offset_tune || freq != r->freq) { r->tune_off = r->ao_tried_off = 0; r->ao_state = 0; r->ao_secs = r->ao_n = 0; r->ao_clips0 = r->agc.clips; }	/* another frequency: on it, and watching again */
 	if (!r->dev->is_file)
 	{
-		src->tune_offset = offset_tune || s->cfg.offset_tune ? SOURCE_RATE / 4 : r->tune_dir * (SOURCE_RATE / 4);
+		src->tune_offset = offset_tune || s->cfg.offset_tune ? SOURCE_RATE / 4 : r->tune_off;
 		src->tuner_bw = offset_tune ? 0 : (uint32_t) s->cfg.tuner_bw_khz * 1000u;
 	}
 	src->ops->set_freq(src, freq);
@@ -549,7 +549,11 @@ static void wide_update(struct rx *r, const uint8_t *chunk, size_t len)
 
 enum { AO_WATCH, AO_TRIAL, AO_KEPT, AO_CENTRE, AO_OFF };
 #define AO_NB_DB		10.0f	/* the neighbour this much stronger than the station, */
-#define AO_NB_MIN_KHZ	370		/* this far away (so that 384 kHz the other way takes it out of +-768 kHz), */
+#define AO_NB_MIN_KHZ	350		/* this far away (so that it can be put AO_OUT_KHZ outside with AO_MAX_KHZ), */
+#define AO_HALF_KHZ		768		/* the samples cover +-768 kHz around the tuned frequency */
+#define AO_OUT_KHZ		100		/* the strong one this far beyond that (the stick's own filter is not a wall at the edge) */
+#define AO_MAX_KHZ		520		/* the station at most this far from the centre: its +-130 kHz stay where the stick's filter is flat */
+#define AO_MIN_KHZ		150		/* (and at least this far, clear of the converter's DC) */
 #define AO_OTHERS_DB	6.0f	/* and everything that stays in the samples this much weaker than it */
 #define AO_WATCH_S		10		/* after tuning in, before deciding (the AGC has found its clipping limit) */
 #define AO_SETTLE_S		5		/* the trial: after the retune, then */
@@ -583,12 +587,15 @@ static void ao_step(struct rx *r, int index)
  * Centre tuning puts +-768 kHz of the band into the samples. A much stronger station 400..600 kHz
  * away then sets the gain (the AGC must keep it from clipping) and the wanted one is received at less
  * gain than it could have: on the Pi 100.8 MHz next to 100.4 MHz (29 dB stronger) ran at 15.7 dB.
- * Tuned 384 kHz the other way, the strong one is outside; but it still reaches the tuner and the
- * converter, which overload at too much gain without anything clipping (25.4 dB there was worse
- * than before, 20.7 dB better: noise -34.5 -> -35.9 dB, RDS errors halved), and other stations come
- * into the samples on the far side. So it is a trial: 45 s with the AGC finding the gain by the
- * noise, then kept only if the noise is better than before; otherwise back on the station, once per
- * frequency. Once a second, active chain only, AGC on, sticks only (not --offset-tune).
+ * Tuned away from it, the strong one is outside: by as much as puts it AO_OUT_KHZ beyond the edge
+ * (100.4 MHz for 100.8 MHz: 468 kHz above; any offset, the channel shifts by an oscillator), no
+ * more, since the farther, the more of the other side comes in, and at most AO_MAX_KHZ, where the
+ * stick's own filter is still flat for the station. But the strong one still reaches the tuner and
+ * the converter, which overload at too much gain without anything clipping (384 kHz off, 25.4 dB
+ * was worse than before, 20.7 dB better: noise -34.5 -> -35.9 dB, RDS errors halved). So it is a
+ * trial, with its own search for the gain, kept only if the noise is better than before; otherwise
+ * back on the station, once per frequency. Once a second, active chain only, AGC on, sticks only
+ * (not --offset-tune).
  */
 static void auto_offset_second(struct station *s, struct rx *r)
 {
@@ -603,14 +610,22 @@ static void auto_offset_second(struct station *s, struct rx *r)
 	if (r->ao_state == AO_WATCH)
 	{
 		const struct wide_nb *nb = r->nb_count ? &r->nb_list[0] : NULL;		/* the strongest */
-		int ok;
+		int ok, off_khz, lo, hi;
 		if (r->ao_secs < AO_WATCH_S || r->ao_n < 8 || !r->wide_ok || !nb) return;
 		ok = abs(nb->khz) >= AO_NB_MIN_KHZ && nb->db >= AO_NB_DB && r->agc.clips > r->ao_clips0;	/* and it has clipped here */
+		if (!ok) return;
+		/* the tuning: away from it, far enough to put it AO_OUT_KHZ beyond the edge, no further (the
+		   farther, the more of the other side comes into the samples) */
+		off_khz = AO_HALF_KHZ + AO_OUT_KHZ - abs(nb->khz);
+		if (off_khz < AO_MIN_KHZ) off_khz = AO_MIN_KHZ;
+		if (off_khz > AO_MAX_KHZ) off_khz = AO_MAX_KHZ;
+		if (nb->khz > 0) off_khz = -off_khz;
+		lo = off_khz - AO_HALF_KHZ; hi = off_khz + AO_HALF_KHZ;		/* the samples then, against the station */
 		for (i = 1; ok && i < r->nb_count; i++)
 		{
 			const struct wide_nb *o = &r->nb_list[i];
-			int goes = (o->khz < 0) == (nb->khz < 0) && abs(o->khz) >= AO_NB_MIN_KHZ;		/* out with it */
-			if (!goes && o->db > nb->db - AO_OTHERS_DB) ok = 0;
+			int stays = o->khz > lo - AO_OUT_KHZ / 2 && o->khz < hi + AO_OUT_KHZ / 2;	/* (near the edge counts as in) */
+			if (stays && o->db > nb->db - AO_OTHERS_DB) ok = 0;
 		}
 		if (!ok) return;
 		r->ao_before = ao_mean(r);
@@ -618,13 +633,14 @@ static void auto_offset_second(struct station *s, struct rx *r)
 		r->ao_nb_db = nb->db;
 		r->ao_index_before = r->agc.index;
 		r->ao_gain_before = agc_gain(&r->agc);
-		r->tune_dir = nb->khz < 0 ? 1 : -1;
+		r->tune_off = r->ao_tried_off = off_khz * 1000;
 		r->ao_state = AO_TRIAL;
 		r->ao_secs = r->ao_n = 0;
 		r->ao_steps = r->ao_step_at = r->ao_done_at = 0;
 		r->agc.enabled = 0;					/* the trial searches the gain itself */
-		LOGI("%.1f MHz: %.1f MHz (%+.0f dB) holds the gain at %.1f dB: tuning 384 kHz %s for a trial", r->freq / 1e6,
-				(r->freq + nb->khz * 1000.0) / 1e6, nb->db, r->ao_gain_before / 10.0, r->tune_dir > 0 ? "above" : "below");
+		LOGI("%.1f MHz: %.1f MHz (%+.0f dB) holds the gain at %.1f dB: tuning %d kHz %s for a trial (it is then %d kHz outside the samples)", r->freq / 1e6,
+				(r->freq + nb->khz * 1000.0) / 1e6, nb->db, r->ao_gain_before / 10.0, abs(off_khz), off_khz > 0 ? "above" : "below",
+				abs(nb->khz) + abs(off_khz) - AO_HALF_KHZ);
 		rx_tune(s, r, r->freq, 0);
 		return;
 	}
@@ -669,15 +685,15 @@ static void auto_offset_second(struct station *s, struct rx *r)
 	if (r->ao_after <= r->ao_before - AO_BETTER_DB)
 	{
 		r->ao_state = AO_KEPT;
-		LOGI("%.1f MHz: tuned 384 kHz %s it stays (noise %.1f -> %.1f dB, gain %.1f -> %.1f dB)", r->freq / 1e6, r->tune_dir > 0 ? "above" : "below",
+		LOGI("%.1f MHz: tuned %d kHz %s it stays (noise %.1f -> %.1f dB, gain %.1f -> %.1f dB)", r->freq / 1e6, abs(r->tune_off) / 1000, r->tune_off > 0 ? "above" : "below",
 				r->ao_before, r->ao_after, r->ao_gain_before / 10.0, r->ao_gain_after / 10.0);
 	}
 	else
 	{
 		r->ao_state = AO_CENTRE;
-		LOGI("%.1f MHz: tuned 384 kHz off it was no better (noise %.1f -> %.1f dB, gain %.1f -> %.1f dB): back on the station", r->freq / 1e6,
+		LOGI("%.1f MHz: tuned %d kHz off it was no better (noise %.1f -> %.1f dB, gain %.1f -> %.1f dB): back on the station", r->freq / 1e6, abs(r->tune_off) / 1000,
 				r->ao_before, r->ao_after, r->ao_gain_before / 10.0, r->ao_gain_after / 10.0);
-		r->tune_dir = 0;
+		r->tune_off = 0;
 		rx_tune(s, r, r->freq, 0);
 		agc_set(&r->agc, r->ao_index_before, "back on the station: its gain there");
 	}
@@ -1099,6 +1115,7 @@ void station_json(struct station *s, struct jbuf *j)
 		static const char *states[] = { "watching", "trial", "kept", "back", "off" };
 		jb_key(j, "tuning"); jb_obj_begin(j);
 		jb_key(j, "offset_khz"); jb_int(j, d->src.tune_offset / 1000);
+		if (r->ao_tried_off) { jb_key(j, "tried_khz"); jb_int(j, r->ao_tried_off / 1000); }
 		jb_key(j, "auto"); jb_str(j, states[r->ao_state < 0 || r->ao_state > 4 ? 4 : r->ao_state]);
 		if (r->ao_state == AO_TRIAL || r->ao_state == AO_KEPT || r->ao_state == AO_CENTRE)
 		{

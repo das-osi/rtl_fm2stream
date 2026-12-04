@@ -208,14 +208,14 @@ function rds(r) {
 function tuneInfo(s) {
   const t = s.tuning;
   if (!t) return '';
-  const side = t.offset_khz > 0 ? 'above' : 'below', nb = t.left_out_mhz ? f1(t.left_out_mhz) + ' MHz (' + (t.left_out_db > 0 ? '+' : '') + Math.round(t.left_out_db) + ' dB)' : '';
+  const off = Math.abs(t.offset_khz || t.tried_khz || 0), side = (t.offset_khz || t.tried_khz) > 0 ? 'above' : 'below', nb = t.left_out_mhz ? f1(t.left_out_mhz) + ' MHz (' + (t.left_out_db > 0 ? '+' : '') + Math.round(t.left_out_db) + ' dB)' : '';
   const nums = t.noise_after_db !== undefined ? 'noise ' + f1(t.noise_before_db) + ' → ' + f1(t.noise_after_db) + ' dB, gain ' + f1(t.gain_before_db) + ' → ' + f1(t.gain_after_db) + ' dB' : '';
   if (t.auto === 'trial')
-    return '<div class="warn" title="' + nb + ' holds the gain down at ' + f1(t.gain_before_db) + ' dB (noise ' + f1(t.noise_before_db) + ' dB). Tuned 384 kHz ' + side + ' it is out of the samples; the gain is tried step by step, then the noise decides.">trying 384 kHz ' + side + ' · ' + f1(s.gain_db) + ' dB · ' + t.trial_s + ' s</div>';
+    return '<div class="warn" title="' + nb + ' holds the gain down at ' + f1(t.gain_before_db) + ' dB (noise ' + f1(t.noise_before_db) + ' dB). Tuned ' + off + ' kHz ' + side + ' it is out of the samples; the gain is tried step by step, then the noise decides.">trying ' + off + ' kHz ' + side + ' · ' + f1(s.gain_db) + ' dB · ' + t.trial_s + ' s</div>';
   if (t.auto === 'kept')
-    return '<div class="dim" title="tuned 384 kHz ' + side + ' the station, ' + nb + ' is out of the samples: ' + nums + '">tuned ' + (t.offset_khz > 0 ? '+' : '−') + '384 kHz, leaves out ' + f1(t.left_out_mhz) + '</div>';
+    return '<div class="dim" title="tuned ' + off + ' kHz ' + side + ' the station, ' + nb + ' is out of the samples: ' + nums + '">tuned ' + (t.offset_khz > 0 ? '+' : '−') + off + ' kHz, leaves out ' + f1(t.left_out_mhz) + '</div>';
   if (t.auto === 'back')
-    return '<div class="dim" title="tried 384 kHz off to leave out ' + nb + ': ' + nums + '; no better, so back on the station">on the station (384 kHz off was no better)</div>';
+    return '<div class="dim" title="tried ' + off + ' kHz ' + side + ' to leave out ' + nb + ': ' + nums + '; no better, so back on the station">on the station (' + off + ' kHz off was no better)</div>';
   if (t.offset_khz) return '<div class="dim">tuned ' + (t.offset_khz > 0 ? '+' : '−') + Math.abs(t.offset_khz) + ' kHz</div>';
   return '';
 }
