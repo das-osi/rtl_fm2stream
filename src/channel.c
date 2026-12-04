@@ -167,7 +167,7 @@ void channel_process(struct channel *c, const uint8_t *iq, size_t pairs)
 		}
 		if (pairs) { c->dc_re += 0.001f * (sr / (float) pairs - c->dc_re); c->dc_im += 0.001f * (si / (float) pairs - c->dc_im); }
 	}
-	else
+	else if (c->rotate > 0)
 	for (i = 0; i < pairs; i += 4)
 	{
 		const uint8_t *p = iq + 2 * i;
@@ -175,6 +175,15 @@ void channel_process(struct channel *c, const uint8_t *iq, size_t pairs)
 		in_re[i + 1] = -u8_table[p[3]]; in_im[i + 1] = u8_table[p[2]];
 		in_re[i + 2] = -u8_table[p[4]]; in_im[i + 2] = -u8_table[p[5]];
 		in_re[i + 3] = u8_table[p[7]];  in_im[i + 3] = -u8_table[p[6]];
+	}
+	else		/* tuned below the station: by -fs/4, (-j)^n = 1, -j, -1, j */
+	for (i = 0; i < pairs; i += 4)
+	{
+		const uint8_t *p = iq + 2 * i;
+		in_re[i] = u8_table[p[0]];      in_im[i] = u8_table[p[1]];
+		in_re[i + 1] = u8_table[p[3]];  in_im[i + 1] = -u8_table[p[2]];
+		in_re[i + 2] = -u8_table[p[4]]; in_im[i + 2] = -u8_table[p[5]];
+		in_re[i + 3] = -u8_table[p[7]]; in_im[i + 3] = u8_table[p[6]];
 	}
 
 	/* decimating FIR: one output per CHAN_DECIM inputs; the window ends at the newest sample of each group */

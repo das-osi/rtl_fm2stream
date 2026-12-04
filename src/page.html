@@ -31,6 +31,7 @@ td.num, th.num { text-align:right; font-family:var(--mono); white-space:nowrap }
 .bar { width:60px }
 .tag { display:inline-block; padding:0 6px; border-radius:4px; background:var(--line); font-size:12px; margin-right:4px }
 .err { color:var(--warn) }
+.warn { color:var(--warn); font-size:.85em }
 .rec { color:#e0201b; font-weight:bold; letter-spacing:.04em }
 /* the recording light: a red LED that blinks once a second */
 .led { display:inline-block; width:11px; height:11px; border-radius:50%; background:#ff2a1f; box-shadow:0 0 4px 2px rgba(255,42,31,.75); vertical-align:-1px; margin-right:5px; animation:led 1s steps(1) infinite }
@@ -203,6 +204,30 @@ function rds(r) {
   return h;
 }
 /* AF following: what the station is doing about its alternative frequencies */
+/* how the stick is tuned: on the station, or 384 kHz off to leave a strong neighbour out (and how that went) */
+function tuneInfo(s) {
+  const t = s.tuning;
+  if (!t) return '';
+  const side = t.offset_khz > 0 ? 'above' : 'below', nb = t.left_out_mhz ? f1(t.left_out_mhz) + ' MHz (' + (t.left_out_db > 0 ? '+' : '') + Math.round(t.left_out_db) + ' dB)' : '';
+  const nums = t.noise_after_db !== undefined ? 'noise ' + f1(t.noise_before_db) + ' → ' + f1(t.noise_after_db) + ' dB, gain ' + f1(t.gain_before_db) + ' → ' + f1(t.gain_after_db) + ' dB' : '';
+  if (t.auto === 'trial')
+    return '<div class="warn" title="' + nb + ' holds the gain down at ' + f1(t.gain_before_db) + ' dB (noise ' + f1(t.noise_before_db) + ' dB). Tuned 384 kHz ' + side + ' it is out of the samples; the AGC finds the gain anew and after the trial the noise decides.">trying 384 kHz ' + side + ' · ' + t.trial_left_s + ' s</div>';
+  if (t.auto === 'kept')
+    return '<div class="dim" title="tuned 384 kHz ' + side + ' the station, ' + nb + ' is out of the samples: ' + nums + '">tuned ' + (t.offset_khz > 0 ? '+' : '−') + '384 kHz, leaves out ' + f1(t.left_out_mhz) + '</div>';
+  if (t.auto === 'back')
+    return '<div class="dim" title="tried 384 kHz off to leave out ' + nb + ': ' + nums + '; no better, so back on the station">on the station (384 kHz off was no better)</div>';
+  if (t.offset_khz) return '<div class="dim">tuned ' + (t.offset_khz > 0 ? '+' : '−') + Math.abs(t.offset_khz) + ' kHz</div>';
+  return '';
+}
+
+/* the AGC's last decision by the noise, while it is recent */
+function agcNote(s) {
+  if (!s.agc_note) return '';
+  const ago = s.agc_note_age_s < 120 ? s.agc_note_age_s + ' s' : Math.round(s.agc_note_age_s / 60) + ' min';
+  const held = /held down/.test(s.agc_note);
+  return '<div class="' + (held ? 'warn' : 'dim') + '" title="' + esc(s.agc_note) + ', ' + ago + ' ago">' + (held ? 'held down: overload' : 'step up taken back') + '</div>';
+}
+
 function afInfo(s) {
   const a = s.af;
   if (!a || !a.enabled) return '';
@@ -283,9 +308,10 @@ async function refresh() {
     for (const s of d.stations) {
       const nb = (s.neighbours || []).length ? '<div class="dim" title="stations next to this one, level against it">' + s.neighbours.slice(0, 3).map(n => f1(n.mhz) + ' ' + (n.db > 0 ? '+' : '') + Math.round(n.db) + ' dB').join(' · ') + '</div>' : '';
       const home = s.home_frequency || s.frequency;
-      h += '<tr><td class="mono"><b>' + f1(s.frequency / 1e6) + '</b>' + (home !== s.frequency ? '<div class="dim">from ' + f1(home / 1e6) + '</div>' : '') + '<div class="dim">' + esc(s.device) + '</div></td>'
+      h += '<tr><td class="mono"><b>' + f1(s.frequency / 1e6) + '</b>' + (home !== s.frequency ? '<div class="dim">from ' + f1(home / 1e6) + '</div>' : '') + '<div class="dim">' + esc(s.device) + '</div>'
+        + tuneInfo(s) + '</td>'
         + '<td>' + s.listeners + (s.clients.length ? '<div class="dim mono">' + s.clients.map(c => esc(c.peer) + (c.icy ? ' icy' : '') + (c.rec ? ' rec' : '')).join('<br>') + '</div>' : '') + '</td>'
-        + '<td>' + f1(s.gain_db) + ' dB' + (s.agc ? '<div class="dim">AGC</div>' : '') + '</td>'
+        + '<td>' + f1(s.gain_db) + ' dB' + (s.agc ? '<div class="dim">AGC</div>' : '') + agcNote(s) + '</td>'
         + '<td>' + s.if_bandwidth_khz + ' kHz' + (s.if_auto ? ' <span class="dim">auto</span>' : '') + nb
         + (s.spectrum ? '<span class="specslot" data-f="' + (s.home_frequency || s.frequency) + '"></span>' : '') + '</td>'
         + '<td>' + stereoCell(s) + (s.multipath_percent >= 8 ? '<div class="dim">multipath ' + Math.round(s.multipath_percent) + '%</div>' : '') + '</td>'

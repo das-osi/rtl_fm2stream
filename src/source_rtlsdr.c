@@ -224,7 +224,7 @@ static int rtl_set_freq(struct source *s, uint32_t hz)
 		else LOGI("%s: tuner filter %s", s->name, s->tuner_bw ? "narrowed" : "default");
 		p->applied_bw = s->tuner_bw;
 	}
-	r = rtlsdr_set_center_freq(p->dev, hz + s->tune_offset);
+	r = rtlsdr_set_center_freq(p->dev, (uint32_t) ((int64_t) hz + s->tune_offset));
 	pthread_mutex_unlock(&p->tuner_m);
 	if (r) LOGE("%s: tuning to %u Hz failed", s->name, hz);
 	return r;

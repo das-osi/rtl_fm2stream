@@ -81,6 +81,17 @@ struct rx
 	struct spectrum spec;
 	int if_auto;
 	int if_floor;					/* AF measurements: no narrower than this (below 150 kHz RDS suffers, on a weak signal badly) */
+	/* the tuning: a much stronger station 400..600 kHz to one side that holds the gain down is left out
+	   of the samples by tuning 384 kHz away from it, if that proves better (see auto_offset_second) */
+	int tune_dir;					/* 0 on the station, +1 384 kHz above it, -1 below */
+	int ao_state;					/* AO_* in station.c */
+	int ao_secs;					/* seconds watching / in the trial */
+	float ao_noise[10];				/* noise readings, once a second */
+	int ao_n;
+	float ao_before, ao_after;		/* the means compared */
+	int ao_nb_khz;					/* the station left out, against this one */
+	float ao_nb_db;
+	int ao_gain_before, ao_gain_after, ao_index_before;	/* tenths of dB; gain table entry */
 	int if_natural;					/* the width the rules would choose without the floor (0 = not decided yet) */
 	float wide_station_db;			/* the wide view: the channel itself (+-48 kHz) against the band's floor, dB */
 	int if_wider_count;				/* consecutive evaluations that allowed a wider IF */
@@ -114,7 +125,7 @@ struct rx
 	int8_t wide_db[WIDE_SHOW];		/* 6 kHz bins, dB relative to the station's own peak level */
 	int wide_from_khz;				/* offset of the first shown bin from the station */
 	int wide_ok;
-	struct { int khz; float db; } nb_list[WIDE_NB];	/* stations on the 100 kHz raster, strongest first, dB against this one */
+	struct wide_nb { int khz; float db; } nb_list[WIDE_NB];	/* stations on the 100 kHz raster, strongest first, dB against this one */
 	int nb_count;
 };
 

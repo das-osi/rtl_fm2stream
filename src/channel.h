@@ -39,7 +39,7 @@ struct channel
 	 * put ripple on it; the envelope is low-passed to 20 kHz so that mostly the audio-rate ripple of
 	 * multipath counts, not the broadband ripple of noise */
 	float env;									/* low-passed power */
-	int rotate;									/* 1: the station sits at -fs/4 and is shifted to DC; 0: it is at DC already */
+	int rotate;									/* 1: the station sits at -fs/4 (tuned above it), -1: at +fs/4 (tuned below); shifted to DC. 0: at DC already */
 	float dc_re, dc_im;							/* running mean of the input, removed when not rotating (the RTL2832's DC offset) */
 	double env_sum, env_sq, env_n;
 	float level_db;								/* IF signal level of the last block, dB relative to full scale */

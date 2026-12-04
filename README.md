@@ -392,7 +392,39 @@ was equal on three stations and clearly better on a fourth: RDS block errors
 down from a third to 5 %.) `--tuner-bw` sets the R820T's analog IF filter;
 on the same sticks 350..700 kHz brought nothing on a station with strong
 neighbours 400..550 kHz away and broke one with a neighbour at 133 kHz, so
-it is left at the driver's default. Per station one DSP thread:
+it is left at the driver's default.
+
+The software AGC steps the tuner gain down when the 8-bit samples clip and
+up after 2 s of headroom. A strong station can overload the tuner and the
+converter before anything clips, though, so it also goes by the demodulated
+noise (the mean of three seconds): a step up that makes it 1 dB worse is
+taken back, and every two minutes one step down is tried and kept if the
+noise gets 0.7 dB better (then the next step down is tried soon after, and
+no step up for 10 minutes). The status page shows "held down: overload" or
+"step up taken back" under the gain for half an hour after such a decision
+(`agc_note` in the status).
+
+Centre tuning puts +-768 kHz of the band into the samples, and a much
+stronger station 400..600 kHz away then sets the gain: on the Pi 100.8 MHz
+next to 100.4 MHz (29 dB stronger) ran at 15.7 dB. So when the strongest
+station in view is at least 10 dB stronger, 370 kHz or more away, everything
+else that would stay in the samples is 6 dB weaker than it, and the gain has
+had to come down for clipping, the stick is tuned 384 kHz the other way for
+a trial: the strong one is out of the samples, the AGC climbs by the noise
+for 45 s, and if the mean noise of the last 8 s is 0.5 dB better than before,
+it stays; otherwise it goes back on the station, once per frequency. Tuned
+off, the strong station still reaches the tuner and the converter: on 100.8
+(numbers from 2 x 2 runs alternating) on the station 15.7 dB, noise -34.2 ..
+-35.2 dB, 6..12 % stereo, 5..6 % RDS errors; tuned 384 kHz above at
+20.7 dB -35.6 .. -36.2 dB, 15..18 %, 3..4 %; at 25.4 dB (where the AGC got
+to by clipping alone) -33.0 .. -33.5 dB, 0..3 %, 24..30 %. Each retune
+leaves a gap of some 60 ms in the audio. The status has it under `tuning`
+(`offset_khz`, `auto`: `watching`, `trial`, `kept`, `back` or `off`, the
+station left out, noise and gain before and after); the page says "trying
+384 kHz above", "tuned +384 kHz, leaves out 100.4" or "384 kHz off was no
+better". Not with `--offset-tune`, a fixed gain or replay files.
+
+Per station one DSP thread:
 
 ```
 u8 IQ 1.536 MS/s
