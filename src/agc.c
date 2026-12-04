@@ -93,6 +93,7 @@ void agc_process(struct agc *a, const uint8_t *iq, size_t len)
 		snprintf(why, sizeof(why), "%.2f%% clipping", 100 * clip);
 		apply(a, a->index - step, why);
 		a->clip_quiet = 0;
+		a->clips++;
 		if (a->probe_in < 0) { a->down_check = 0; a->probe_in = PROBE_S; }	/* a probe in progress is moot */
 	}
 	else if (peak < PEAK_UP)

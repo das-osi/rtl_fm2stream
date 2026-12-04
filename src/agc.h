@@ -31,6 +31,7 @@ struct agc
 	int probe_in;			/* seconds until the next step down is tried */
 	int down_check;			/* seconds until the probe step down is judged, 0 = none pending */
 	int clip_quiet;			/* seconds without clipping */
+	unsigned clips;			/* steps down for clipping so far */
 	int secs;				/* agc_quality() calls so far: the AGC's clock */
 	char note[96];			/* the last decision by the noise (for the status), "" = none */
 	int note_at;			/* ... at secs */

@@ -346,7 +346,7 @@ static void rx_reset_chain(struct station *s, struct rx *r)
 void rx_tune(struct station *s, struct rx *r, uint32_t freq, int offset_tune)
 {
 	struct source *src = &r->dev->src;
-	if (offset_tune || freq != r->freq) { r->tune_dir = 0; r->ao_state = 0; r->ao_secs = r->ao_n = 0; }	/* another frequency: on it, and watching again */
+	if (offset_tune || freq != r->freq) { r->tune_dir = 0; r->ao_state = 0; r->ao_secs = r->ao_n = 0; r->ao_clips0 = r->agc.clips; }	/* another frequency: on it, and watching again */
 	if (!r->dev->is_file)
 	{
 		src->tune_offset = offset_tune || s->cfg.offset_tune ? SOURCE_RATE / 4 : r->tune_dir * (SOURCE_RATE / 4);
@@ -605,7 +605,7 @@ static void auto_offset_second(struct station *s, struct rx *r)
 		const struct wide_nb *nb = r->nb_count ? &r->nb_list[0] : NULL;		/* the strongest */
 		int ok;
 		if (r->ao_secs < AO_WATCH_S || r->ao_n < 8 || !r->wide_ok || !nb) return;
-		ok = abs(nb->khz) >= AO_NB_MIN_KHZ && nb->db >= AO_NB_DB && r->agc.clip_quiet < r->ao_secs;	/* and it has clipped here */
+		ok = abs(nb->khz) >= AO_NB_MIN_KHZ && nb->db >= AO_NB_DB && r->agc.clips > r->ao_clips0;	/* and it has clipped here */
 		for (i = 1; ok && i < r->nb_count; i++)
 		{
 			const struct wide_nb *o = &r->nb_list[i];

@@ -86,6 +86,7 @@ struct rx
 	int tune_dir;					/* 0 on the station, +1 384 kHz above it, -1 below */
 	int ao_state;					/* AO_* in station.c */
 	int ao_secs;					/* seconds watching / in the trial */
+	unsigned ao_clips0;				/* the AGC's clipping steps when tuned in: more since then = the gain was held down here */
 	float ao_noise[10];				/* noise readings, once a second */
 	int ao_n;
 	float ao_before, ao_after;		/* the means compared */
