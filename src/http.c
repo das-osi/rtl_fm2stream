@@ -193,7 +193,8 @@ static void af_broker(void)
 		if (d && !attached) { device_release(d); continue; }
 		if (attached && d->src.ops->start(&d->src, station_on_chunk, d))
 		{
-			LOGE("%s: cannot start it for the AF check", d->name);
+			LOGE("%s: cannot start it for the AF check; AF checks leave it alone for 10 minutes (stations still try it)", d->name);
+			device_avoid(d, 600);
 			pthread_mutex_lock(&s->qm);
 			if (p->dev == d) { p->dev = NULL; d->rx = NULL; }
 			pthread_mutex_unlock(&s->qm);

@@ -4,11 +4,17 @@
 #include <string.h>
 #include <pthread.h>
 #include <time.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/ioctl.h>
+#include <linux/usbdevice_fs.h>
 #include <rtl-sdr.h>
 #include "source.h"
 #include "log.h"
 
 #define USB_BUFFERS		8		/* 8 x 10.7 ms in flight */
+#define FIRST_SAMPLES_S	1.5		/* a started stream that has delivered nothing by then is stuck */
 
 struct rtl_priv
 {
@@ -22,6 +28,11 @@ struct rtl_priv
 	iq_callback_t cb;
 	void *ctx;
 	uint32_t applied_bw;
+	volatile unsigned got;		/* transfers delivered since the start */
+	uint32_t last_hz;			/* what was asked for last, to set up again after a USB reset */
+	int last_gain, have_freq, have_gain;
+	int index;
+	char serial[256];
 };
 
 static void rtl_cb(unsigned char *buf, uint32_t len, void *ctx)
@@ -29,6 +40,7 @@ static void rtl_cb(unsigned char *buf, uint32_t len, void *ctx)
 	struct source *s = ctx;
 	struct rtl_priv *p = s->priv;
 	if (p->stopping) { rtlsdr_cancel_async(p->dev); return; }	/* from inside the stream: always heard */
+	p->got++;
 	if (p->running) p->cb(buf, len, p->ctx);
 }
 
@@ -44,16 +56,134 @@ static void *rtl_thread(void *arg)
 	return NULL;
 }
 
+static void rtl_stop(struct source *s);
+static int rtl_set_freq(struct source *s, uint32_t hz);
+
+static int stream_start(struct source *s)
+{
+	struct rtl_priv *p = s->priv;
+	p->stopping = p->finished = 0;
+	p->got = 0;
+	p->running = 1;
+	if (pthread_create(&p->thread, NULL, rtl_thread, s)) { p->running = 0; return -1; }
+	p->started = 1;
+	return 0;
+}
+
+/* the first transfer, within FIRST_SAMPLES_S (normally it comes after some 20 ms) */
+static int first_samples(struct rtl_priv *p)
+{
+	int i;
+	for (i = 0; i < (int) (FIRST_SAMPLES_S * 100) && !p->got && !p->finished; i++)
+	{
+		struct timespec nap = { 0, 10000000 };
+		nanosleep(&nap, NULL);
+	}
+	return p->got > 0;
+}
+
+static int read_sysfs(const char *dir, const char *name, char *out, size_t size)
+{
+	char path[512];
+	FILE *f;
+	size_t n;
+	snprintf(path, sizeof(path), "/sys/bus/usb/devices/%s/%s", dir, name);
+	if (!(f = fopen(path, "r"))) return -1;
+	n = fread(out, 1, size - 1, f);
+	fclose(f);
+	while (n && (out[n - 1] == '\n' || out[n - 1] == '\r')) n--;
+	out[n] = 0;
+	return 0;
+}
+
+/*
+ * What unplugging and plugging the stick back in would do: a reset of the USB device (the
+ * USBDEVFS_RESET ioctl on its /dev/bus/usb node, which whoever may open the stick may also do).
+ * The stick is found by its serial in sysfs; when several sticks share it, none is reset.
+ */
+static int usb_reset(const char *serial)
+{
+	DIR *d = opendir("/sys/bus/usb/devices");
+	struct dirent *e;
+	char found[256] = "", v[256], node[64];
+	int matches = 0, fd, r;
+	if (!d) return -1;
+	while ((e = readdir(d)) != NULL)
+	{
+		if (e->d_name[0] == '.' || strchr(e->d_name, ':')) continue;		/* devices only, not their interfaces */
+		if (read_sysfs(e->d_name, "idVendor", v, sizeof(v)) || strcmp(v, "0bda")) continue;
+		if (read_sysfs(e->d_name, "serial", v, sizeof(v)) || strcmp(v, serial)) continue;
+		snprintf(found, sizeof(found), "%s", e->d_name);
+		matches++;
+	}
+	closedir(d);
+	if (matches != 1) { LOGE("USB reset: %d sticks with the serial %s, none reset", matches, serial); return -1; }
+	{
+		char bus[32], dev[32];
+		if (read_sysfs(found, "busnum", bus, sizeof(bus)) || read_sysfs(found, "devnum", dev, sizeof(dev))) return -1;
+		snprintf(node, sizeof(node), "/dev/bus/usb/%03d/%03d", atoi(bus), atoi(dev));
+	}
+	if ((fd = open(node, O_WRONLY)) < 0) { LOGE("USB reset: cannot open %s", node); return -1; }
+	r = ioctl(fd, USBDEVFS_RESET, 0);
+	close(fd);
+	if (r) { LOGE("USB reset of %s failed", node); return -1; }
+	return 0;
+}
+
+/* close, reset, open again and set it up as it was */
+static int reset_and_reopen(struct source *s)
+{
+	struct rtl_priv *p = s->priv;
+	int i, idx = -1, ok = 0;
+	pthread_mutex_lock(&p->tuner_m);
+	if (p->dev) rtlsdr_close(p->dev);
+	p->dev = NULL;
+	if (usb_reset(p->serial) == 0)
+		for (i = 0; i < 30 && !ok; i++)			/* it comes back within a second or so */
+		{
+			struct timespec nap = { 0, 100000000 };
+			nanosleep(&nap, NULL);
+			idx = rtlsdr_get_index_by_serial(p->serial);
+			if (idx < 0) idx = p->index;
+			ok = rtlsdr_open(&p->dev, (uint32_t) idx) == 0;
+		}
+	if (!ok)
+	{
+		p->dev = NULL;
+		pthread_mutex_unlock(&p->tuner_m);
+		LOGE("%s: cannot open it again after the USB reset", s->name);
+		return -1;
+	}
+	rtlsdr_set_sample_rate(p->dev, SOURCE_RATE);
+	rtlsdr_set_tuner_gain_mode(p->dev, 1);
+	if (p->have_gain) rtlsdr_set_tuner_gain(p->dev, p->last_gain);
+	p->applied_bw = ~s->tuner_bw;				/* the tuner filter again too */
+	pthread_mutex_unlock(&p->tuner_m);
+	if (p->have_freq) rtl_set_freq(s, p->last_hz);
+	return 0;
+}
+
+/*
+ * Some sticks open and start fine but then deliver nothing (seen on the Pi after hours of AF checks
+ * opening and closing one: rtl_sdr got 0 bytes too, until a USB reset). So the first samples are
+ * waited for; without them the stick is reset and started once more. -1 if it stays silent.
+ */
 static int rtl_start(struct source *s, iq_callback_t cb, void *ctx)
 {
 	struct rtl_priv *p = s->priv;
 	p->cb = cb;
 	p->ctx = ctx;
-	p->stopping = p->finished = 0;
-	p->running = 1;
-	if (pthread_create(&p->thread, NULL, rtl_thread, s)) { p->running = 0; return -1; }
-	p->started = 1;
-	return 0;
+	if (!p->dev || stream_start(s)) return -1;
+	if (first_samples(p)) return 0;
+	LOGE("%s: no samples %.1f s after starting, resetting it over USB", s->name, FIRST_SAMPLES_S);
+	rtl_stop(s);
+	if (reset_and_reopen(s) == 0 && stream_start(s) == 0)
+	{
+		if (first_samples(p)) { LOGI("%s: delivers again after the USB reset", s->name); return 0; }
+		rtl_stop(s);
+	}
+	LOGE("%s: still no samples after a USB reset", s->name);
+	return -1;
 }
 
 /*
@@ -71,7 +201,7 @@ static void rtl_stop(struct source *s)
 	for (i = 0; !p->finished; i++)
 	{
 		struct timespec nap = { 0, 10000000 };
-		rtlsdr_cancel_async(p->dev);
+		if (p->dev) rtlsdr_cancel_async(p->dev);
 		nanosleep(&nap, NULL);
 		if (i == 300) LOGE("%s: the USB stream does not stop", s->name);
 	}
@@ -84,6 +214,9 @@ static int rtl_set_freq(struct source *s, uint32_t hz)
 	struct rtl_priv *p = s->priv;
 	int r;
 	pthread_mutex_lock(&p->tuner_m);
+	p->last_hz = hz;
+	p->have_freq = 1;
+	if (!p->dev) { pthread_mutex_unlock(&p->tuner_m); return -1; }
 	if (s->tuner_bw != p->applied_bw)
 	{
 		/* the R820T's IF filter: 350, 450, 550, 700, 900 kHz ... ; the driver centres it on the tuned frequency */
@@ -102,7 +235,9 @@ static int rtl_set_gain(struct source *s, int tenth_db)
 	struct rtl_priv *p = s->priv;
 	int r;
 	pthread_mutex_lock(&p->tuner_m);
-	r = rtlsdr_set_tuner_gain(p->dev, tenth_db);
+	p->last_gain = tenth_db;
+	p->have_gain = 1;
+	r = p->dev ? rtlsdr_set_tuner_gain(p->dev, tenth_db) : -1;
 	pthread_mutex_unlock(&p->tuner_m);
 	return r;
 }
@@ -111,7 +246,7 @@ static void rtl_close(struct source *s)
 {
 	struct rtl_priv *p = s->priv;
 	rtl_stop(s);
-	rtlsdr_close(p->dev);
+	if (p->dev) rtlsdr_close(p->dev);
 	pthread_mutex_destroy(&p->tuner_m);
 	free(p);
 	s->priv = NULL;
@@ -153,6 +288,8 @@ int source_rtlsdr_open(struct source *s, int index)
 		}
 	}
 	source_rtlsdr_serial(index, serial, sizeof(serial));
+	snprintf(p->serial, sizeof(p->serial), "%s", serial);
+	p->index = index;
 	s->ops = &rtl_ops;
 	s->tune_offset = SOURCE_RATE / 4;
 	s->tuner_bw = 0;

@@ -373,6 +373,16 @@ in the USB driver), systemd kills the service and starts it again
 (`Restart=on-failure`); a stop that hangs is cut short after 10 s. The log
 then shows `Watchdog timeout`. Outside systemd nothing changes.
 
+A stick can also get stuck on its own: it opens and starts, but no samples
+come (seen on the Pi after hours of AF checks opening and closing it; the
+`rtl_sdr` tool then got nothing either). Every start therefore waits for
+the first samples (normally some 20 ms); after 1.5 s without, the stick is
+reset over USB, as if it had been unplugged and plugged in again (the
+`USBDEVFS_RESET` ioctl on its `/dev/bus/usb` node, found by its serial,
+which the user that may open the stick may also do), opened and set up again
+and started once more. If it stays silent, the request fails, and AF checks
+leave that stick alone for 10 minutes (a station request still tries it).
+
 ## How it works
 
 Each stick runs at 1.536 MS/s, tuned onto the station; the converter's DC

@@ -25,6 +25,7 @@ struct device
 	int index;					/* librtlsdr index at the last enumeration */
 	char serial[64];
 	char name[96];				/* "rtlsdr:0:12345678", also while closed */
+	double avoid_until;			/* AF checks leave it alone until then (it stayed silent even after a USB reset) */
 };
 
 /*
@@ -36,6 +37,7 @@ int devices_init(const char **file_sources, int n_files, int max_sticks, const c
 struct device *device_acquire(void);		/* opens a free stick; NULL when none is free */
 struct device *device_try_acquire(void);	/* the same, logging only at debug level (AF checks look every few seconds) */
 void device_release(struct device *d);		/* closes it */
+void device_avoid(struct device *d, double seconds);	/* not for AF checks for a while (stations still try it) */
 unsigned devices_released(void);			/* how many times a stick has been given back so far */
 int devices_count(void);
 struct device *devices_get(int i);

@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#include <time.h>
 #include "devices.h"
 #include "log.h"
 
@@ -11,6 +12,8 @@ static int max_sticks;
 static const char *selection;
 static pthread_mutex_t devs_m = PTHREAD_MUTEX_INITIALIZER;
 static unsigned released;			/* counts device_release(): someone waiting for a stick may try again */
+
+static double mono_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 
 #ifdef WITH_RTLSDR
 /* is stick 'index' (with this serial) in the comma separated selection list? */
@@ -131,6 +134,7 @@ static struct device *acquire(int quiet)
 			for (i = 0; i < ndevs && !d; i++)
 			{
 				if (devs[i].is_file || !devs[i].present || devs[i].in_use) continue;
+				if (quiet && devs[i].avoid_until > mono_now()) continue;		/* an AF check: not the stick that stayed silent */
 				if (source_rtlsdr_open(&devs[i].src, devs[i].index) == 0)
 				{
 					devs[i].in_use = 1;
@@ -153,6 +157,13 @@ static struct device *acquire(int quiet)
 #endif
 	pthread_mutex_unlock(&devs_m);
 	return d;
+}
+
+void device_avoid(struct device *d, double seconds)
+{
+	pthread_mutex_lock(&devs_m);
+	d->avoid_until = mono_now() + seconds;
+	pthread_mutex_unlock(&devs_m);
 }
 
 struct device *device_acquire(void) { return acquire(0); }
