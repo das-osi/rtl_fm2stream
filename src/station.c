@@ -595,7 +595,8 @@ static void auto_offset_second(struct station *s, struct rx *r)
 	float q;
 	int n, i;
 	if (r->ao_state == AO_KEPT || r->ao_state == AO_CENTRE || r->ao_state == AO_OFF) return;
-	if (!r->dev || r->dev->is_file || s->cfg.offset_tune || !r->agc.enabled || r->skip || r->fresh) { if (r->dev && (r->dev->is_file || s->cfg.offset_tune || !s->cfg.agc)) r->ao_state = AO_OFF; return; }
+	if (!r->dev || r->dev->is_file || s->cfg.offset_tune || !s->cfg.agc || !r->agc.src || r->agc.src->gain_count < 2) { r->ao_state = AO_OFF; return; }
+	if ((r->ao_state == AO_WATCH && !r->agc.enabled) || r->skip || r->fresh) return;	/* (in the trial the AGC is off on purpose) */
 	q = rx_quality(r, &n);
 	if (n >= 8) { r->ao_noise[r->ao_n % 10] = q; r->ao_n++; }
 	r->ao_secs++;
