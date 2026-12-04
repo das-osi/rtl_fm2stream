@@ -211,7 +211,7 @@ function tuneInfo(s) {
   const side = t.offset_khz > 0 ? 'above' : 'below', nb = t.left_out_mhz ? f1(t.left_out_mhz) + ' MHz (' + (t.left_out_db > 0 ? '+' : '') + Math.round(t.left_out_db) + ' dB)' : '';
   const nums = t.noise_after_db !== undefined ? 'noise ' + f1(t.noise_before_db) + ' → ' + f1(t.noise_after_db) + ' dB, gain ' + f1(t.gain_before_db) + ' → ' + f1(t.gain_after_db) + ' dB' : '';
   if (t.auto === 'trial')
-    return '<div class="warn" title="' + nb + ' holds the gain down at ' + f1(t.gain_before_db) + ' dB (noise ' + f1(t.noise_before_db) + ' dB). Tuned 384 kHz ' + side + ' it is out of the samples; the AGC finds the gain anew and after the trial the noise decides.">trying 384 kHz ' + side + ' · ' + t.trial_left_s + ' s</div>';
+    return '<div class="warn" title="' + nb + ' holds the gain down at ' + f1(t.gain_before_db) + ' dB (noise ' + f1(t.noise_before_db) + ' dB). Tuned 384 kHz ' + side + ' it is out of the samples; the gain is tried step by step, then the noise decides.">trying 384 kHz ' + side + ' · ' + f1(s.gain_db) + ' dB · ' + t.trial_s + ' s</div>';
   if (t.auto === 'kept')
     return '<div class="dim" title="tuned 384 kHz ' + side + ' the station, ' + nb + ' is out of the samples: ' + nums + '">tuned ' + (t.offset_khz > 0 ? '+' : '−') + '384 kHz, leaves out ' + f1(t.left_out_mhz) + '</div>';
   if (t.auto === 'back')

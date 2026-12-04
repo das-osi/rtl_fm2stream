@@ -552,15 +552,31 @@ enum { AO_WATCH, AO_TRIAL, AO_KEPT, AO_CENTRE, AO_OFF };
 #define AO_NB_MIN_KHZ	370		/* this far away (so that 384 kHz the other way takes it out of +-768 kHz), */
 #define AO_OTHERS_DB	6.0f	/* and everything that stays in the samples this much weaker than it */
 #define AO_WATCH_S		10		/* after tuning in, before deciding (the AGC has found its clipping limit) */
-#define AO_TRIAL_S		45		/* the trial: the AGC climbs to what the samples now allow, step by judged step */
-#define AO_BETTER_DB	0.5f	/* the mean noise of the trial's last 8 s this much better than before: kept */
+#define AO_SETTLE_S		5		/* the trial: after the retune, then */
+#define AO_STEP_S		5		/* each gain step up this long (judged on its last 3 s), */
+#define AO_MAX_STEPS	6		/* at most this many, */
+#define AO_FINAL_S		8		/* and at the best gain this long, the mean of it compared with before */
+#define AO_BETTER_DB	0.5f	/* that much better than before: kept */
 
-static float ao_mean(const struct rx *r)
+static float ao_mean_n(const struct rx *r, int want)
 {
-	int i, n = r->ao_n < 8 ? r->ao_n : 8;
+	int i, n = r->ao_n < want ? r->ao_n : want;
 	float sum = 0;
 	for (i = 0; i < n; i++) sum += r->ao_noise[(r->ao_n - 1 - i) % 10];
 	return n ? sum / (float) n : 0;
+}
+static float ao_mean(const struct rx *r) { return ao_mean_n(r, 8); }
+
+int rx_trial_running(const struct rx *r) { return r->ao_state == AO_TRIAL; }
+
+/* one gain step up for the search: the ADC counts from here on tell whether it clips */
+static void ao_step(struct rx *r, int index)
+{
+	char why[64];
+	snprintf(why, sizeof(why), "tuning trial: %d. step up", r->ao_steps + 1);
+	agc_set(&r->agc, index, why);
+	r->ao_rails = r->rails;
+	r->ao_bytes = r->bytes;
 }
 
 /*
@@ -604,15 +620,51 @@ static void auto_offset_second(struct station *s, struct rx *r)
 		r->tune_dir = nb->khz < 0 ? 1 : -1;
 		r->ao_state = AO_TRIAL;
 		r->ao_secs = r->ao_n = 0;
+		r->ao_steps = r->ao_step_at = r->ao_done_at = 0;
+		r->agc.enabled = 0;					/* the trial searches the gain itself */
 		LOGI("%.1f MHz: %.1f MHz (%+.0f dB) holds the gain at %.1f dB: tuning 384 kHz %s for a trial", r->freq / 1e6,
 				(r->freq + nb->khz * 1000.0) / 1e6, nb->db, r->ao_gain_before / 10.0, r->tune_dir > 0 ? "above" : "below");
 		rx_tune(s, r, r->freq, 0);
 		return;
 	}
-	/* the trial */
-	if (r->ao_secs < AO_TRIAL_S || r->ao_n < 8) return;
-	r->ao_after = ao_mean(r);
+	/*
+	 * The trial: the AGC would only climb with 6 dB of headroom, and here the best gain is where the
+	 * overload begins, not where the samples run out of room (on 100.8: 20.7 dB, the peaks at some
+	 * 90 of 128). So the gain is searched: one step up every 5 s while nothing clips and the noise
+	 * does not get 1 dB worse than the best so far; the best (0.3 dB better counts) is kept.
+	 */
+	if (r->ao_secs == AO_SETTLE_S)
+	{
+		r->ao_best_index = r->agc.index;
+		r->ao_best_q = ao_mean_n(r, 3);
+		r->ao_step_at = r->ao_secs;
+		if (r->agc.index + 1 < r->agc.src->gain_count && r->agc.src->gains[r->agc.index + 1] <= r->agc.max_gain) ao_step(r, r->agc.index + 1);
+		else r->ao_done_at = r->ao_secs;
+		return;
+	}
+	if (!r->ao_done_at && r->ao_step_at && r->ao_secs == r->ao_step_at + AO_STEP_S)
+	{
+		float q = ao_mean_n(r, 3);
+		unsigned bytes = r->bytes - r->ao_bytes;
+		double clip = bytes ? (double) (r->rails - r->ao_rails) / bytes : 0;
+		int stop = clip > 0.0005 || q > r->ao_best_q + 1.0f;
+		LOGD("%.1f MHz: tuning trial at %.1f dB: noise %.1f dB, %.3f%% clipping", r->freq / 1e6, agc_gain(&r->agc) / 10.0, q, 100 * clip);
+		r->ao_steps++;
+		if (!stop && q < r->ao_best_q - 0.3f) { r->ao_best_index = r->agc.index; r->ao_best_q = q; }
+		if (!stop && r->ao_steps < AO_MAX_STEPS && r->agc.index + 1 < r->agc.src->gain_count && r->agc.src->gains[r->agc.index + 1] <= r->agc.max_gain)
+		{
+			ao_step(r, r->agc.index + 1);
+			r->ao_step_at = r->ao_secs;
+			return;
+		}
+		if (r->agc.index != r->ao_best_index) agc_set(&r->agc, r->ao_best_index, "tuning trial: the best gain");
+		r->ao_done_at = r->ao_secs;
+		return;
+	}
+	if (!r->ao_done_at || r->ao_secs < r->ao_done_at + AO_FINAL_S) return;
+	r->ao_after = ao_mean_n(r, AO_FINAL_S - 3);		/* (the first seconds still have the last step in them) */
 	r->ao_gain_after = agc_gain(&r->agc);
+	r->agc.enabled = s->cfg.agc && r->agc.src->gain_count >= 2;
 	if (r->ao_after <= r->ao_before - AO_BETTER_DB)
 	{
 		r->ao_state = AO_KEPT;
@@ -1054,7 +1106,7 @@ void station_json(struct station *s, struct jbuf *j)
 			jb_key(j, "noise_before_db"); jb_num(j, r->ao_before);
 			jb_key(j, "gain_before_db"); jb_num(j, r->ao_gain_before / 10.0);
 		}
-		if (r->ao_state == AO_TRIAL) { jb_key(j, "trial_left_s"); jb_int(j, AO_TRIAL_S - r->ao_secs > 0 ? AO_TRIAL_S - r->ao_secs : 0); }
+		if (r->ao_state == AO_TRIAL) { jb_key(j, "trial_s"); jb_int(j, r->ao_secs); }
 		if (r->ao_state == AO_KEPT || r->ao_state == AO_CENTRE)
 		{
 			jb_key(j, "noise_after_db"); jb_num(j, r->ao_after);

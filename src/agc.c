@@ -60,7 +60,7 @@ void agc_retuned(struct agc *a)
 	a->quiet = 0;
 	a->nn = 0;
 	a->check_in = a->down_check = 0;
-	if (a->probe_in < 30) a->probe_in = 30;
+	if (a->probe_in < 30) a->probe_in = 30;		/* (also ends a probe that was out) */
 }
 
 void agc_process(struct agc *a, const uint8_t *iq, size_t len)
@@ -93,7 +93,7 @@ void agc_process(struct agc *a, const uint8_t *iq, size_t len)
 		snprintf(why, sizeof(why), "%.2f%% clipping", 100 * clip);
 		apply(a, a->index - step, why);
 		a->clip_quiet = 0;
-		a->down_check = 0;			/* a probe in progress is moot */
+		if (a->probe_in < 0) { a->down_check = 0; a->probe_in = PROBE_S; }	/* a probe in progress is moot */
 	}
 	else if (peak < PEAK_UP)
 	{
@@ -142,8 +142,9 @@ void agc_quality(struct agc *a, float noise_db)
 		a->note_at = a->secs;
 		a->up_blocked = 120;
 	}
-	/* the probe step down, judged the same way */
-	if (a->down_check > 0 && --a->down_check == 0)
+	/* the probe step down, judged the same way (nothing else meanwhile) */
+	if (a->down_check > 0 && --a->down_check > 0) return;
+	if (a->down_check == 0 && a->nn > 0 && a->noise_ref != 0 && a->probe_in < 0)
 	{
 		if (now < a->noise_ref - DOWN_BETTER_DB)
 		{
@@ -169,6 +170,7 @@ void agc_quality(struct agc *a, float noise_db)
 	{
 		a->noise_ref = now;
 		a->down_check = 4;
+		a->probe_in = -1;					/* a probe step is out: judged when down_check runs out */
 		apply_log(a, a->index - 1, "probe: one step down, overload?", 1);
 	}
 }

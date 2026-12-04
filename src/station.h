@@ -92,6 +92,9 @@ struct rx
 	int ao_nb_khz;					/* the station left out, against this one */
 	float ao_nb_db;
 	int ao_gain_before, ao_gain_after, ao_index_before;	/* tenths of dB; gain table entry */
+	int ao_best_index, ao_step_at, ao_steps, ao_done_at;	/* the trial's gain search */
+	float ao_best_q;
+	unsigned ao_rails, ao_bytes;	/* the ADC counts at the start of a step */
 	int if_natural;					/* the width the rules would choose without the floor (0 = not decided yet) */
 	float wide_station_db;			/* the wide view: the channel itself (+-48 kHz) against the band's floor, dB */
 	int if_wider_count;				/* consecutive evaluations that allowed a wider IF */
@@ -197,6 +200,7 @@ void station_on_chunk(const uint8_t *iq, size_t len, void *ctx);
 /* for af.c (DSP thread) */
 void rx_tune(struct station *s, struct rx *r, uint32_t freq, int offset_tune);
 float rx_quality(const struct rx *r, int *n);		/* median of the per-block noise readings since tuning, dB */
+int rx_trial_running(const struct rx *r);			/* the tuning trial (auto_offset_second) is on: no AF search meanwhile */
 void rx_set_if_now(struct rx *r, int bw);			/* AF measurement: the IF width at once, readings from scratch */
 void station_release_rx(struct station *s, struct rx *r);	/* hand its receiver to the HTTP thread to close */
 #endif

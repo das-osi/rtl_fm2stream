@@ -410,9 +410,13 @@ next to 100.4 MHz (29 dB stronger) ran at 15.7 dB. So when the strongest
 station in view is at least 10 dB stronger, 370 kHz or more away, everything
 else that would stay in the samples is 6 dB weaker than it, and the gain has
 had to come down for clipping, the stick is tuned 384 kHz the other way for
-a trial: the strong one is out of the samples, the AGC climbs by the noise
-for 45 s, and if the mean noise of the last 8 s is 0.5 dB better than before,
-it stays; otherwise it goes back on the station, once per frequency. Tuned
+a trial: the strong one is out of the samples, and the gain is searched
+(the AGC would only climb with 6 dB of headroom, but the best gain is where
+the overload begins): one step up every 5 s while nothing clips and the
+noise does not get 1 dB worse than the best so far, then 8 s at the best
+one. If its noise is 0.5 dB better than before the trial, it stays (and the
+AGC takes over from there); otherwise it goes back on the station, once per
+frequency. No AF search with the only stick during the trial. Tuned
 off, the strong station still reaches the tuner and the converter: on 100.8
 (numbers from 2 x 2 runs alternating) on the station 15.7 dB, noise -34.2 ..
 -35.2 dB, 6..12 % stereo, 5..6 % RDS errors; tuned 384 kHz above at
@@ -420,9 +424,9 @@ off, the strong station still reaches the tuner and the converter: on 100.8
 to by clipping alone) -33.0 .. -33.5 dB, 0..3 %, 24..30 %. Each retune
 leaves a gap of some 60 ms in the audio. The status has it under `tuning`
 (`offset_khz`, `auto`: `watching`, `trial`, `kept`, `back` or `off`, the
-station left out, noise and gain before and after); the page says "trying
-384 kHz above", "tuned +384 kHz, leaves out 100.4" or "384 kHz off was no
-better". Not with `--offset-tune`, a fixed gain or replay files.
+station left out, noise and gain before and after, `trial_s`); the page says
+"trying 384 kHz above · 19.7 dB · 12 s", "tuned +384 kHz, leaves out 100.4"
+or "384 kHz off was no better", with the numbers on hover. Not with `--offset-tune`, a fixed gain or replay files.
 
 Per station one DSP thread:
 

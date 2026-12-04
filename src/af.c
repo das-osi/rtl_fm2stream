@@ -496,8 +496,8 @@ void af_xfade_done(struct station *s, int from)
 static void start_hunt(struct station *s)
 {
 	struct af *a = &s->af;
-	int n = pick(s, a->plan, AF_PER_CYCLE, 1);
-	if (!n && a->foreign && s->freq != s->home_freq) a->plan[n++] = s->home_freq;		/* at least the way back */
+	int n = rx_trial_running(station_rx(s)) ? 0 : pick(s, a->plan, AF_PER_CYCLE, 1);	/* not during the tuning trial */
+	if (!n && a->foreign && s->freq != s->home_freq && !rx_trial_running(station_rx(s))) a->plan[n++] = s->home_freq;	/* at least the way back */
 	if (!n) return;
 	struct rx *r = station_rx(s);
 	a->nplan = n;
