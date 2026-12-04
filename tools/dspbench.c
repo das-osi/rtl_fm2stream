@@ -57,7 +57,7 @@ int main(int argc, char **argv)
 	memset(&src, 0, sizeof(src));
 	src.ops = &noop_ops;
 	src.gain_count = 1; src.gains[0] = 280;
-	agc_init(&agc, &src, 1, 280, 402);
+	agc_init(&agc, &src, 1, 280, 402, 1);
 	channel_init(&chan, 250, argc > 3 ? atoi(argv[3]) : 1536000 / 4);
 	demod_init(&dem);
 	stereo_init(&st, 50);
