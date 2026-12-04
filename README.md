@@ -417,7 +417,8 @@ kHz beyond it was not enough), no more, since the farther, the more of the
 other side comes in, and at most 520 kHz, where the stick's filter is still
 flat for the station. Any offset works: +-384 kHz shift the channel by sign
 flips, anything else by an oscillator (checked with shifted recordings: the
-same THD+N and separation within 0.2 dB, at some 10 % more DSP). Then the
+same THD+N and separation within 0.2 dB; on the Pi 3 the oscillator costs
+0.5 % of a core). Then the
 strong one is out of the samples, and the gain is searched
 (the AGC would only climb with 6 dB of headroom, but the best gain is where
 the overload begins): one step up every 5 s while nothing clips and the

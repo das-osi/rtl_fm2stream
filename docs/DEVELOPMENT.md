@@ -73,7 +73,12 @@ contrib/            systemd unit
   station's own carrier in quiet passages, see the comment there). With
   `--offset-tune`, for replay files and during a band scan the tuner is
   384 kHz above, the station sits at -fs/4 and is multiplied by j^n (a
-  fixed 4-sample pattern, no multiplications) to bring it to DC.
+  fixed 4-sample pattern, no multiplications) to bring it to DC. The
+  tuning trial (a strong neighbour holding the gain down) may tune any
+  offset: -fs/4 gets the (-j)^n pattern, anything else a complex
+  oscillator (float recurrence within a block, renormalised in double
+  between blocks). dspbench on the Pi 3, channel stage per second of
+  signal: 178 ms centre, 182 ms fs/4, 187 ms oscillator.
 - Stage 1: 64-tap Blackman low-pass, cutoff 190 kHz at 1.536 MS/s, decimate
   by 4 -> 384 kHz. Flat to 130 kHz, -58 dB at 250 kHz, -77 dB at 260 kHz.
 - IF filter: 64-tap Hamming at 384 kHz, cutoff = bw/2 + 10 kHz, so the
@@ -286,7 +291,13 @@ without any clipping being reported (0.014 % rails at 28 dB on it), so
 its two rules (step down on rails, step up only below -6 dBFS peak) are
 confirmed as is. Tuning 384 kHz below instead of above the station gave
 only 2 dB more ADC headroom here, so an automatic choice of the offset side
-was not implemented.
+was not implemented. (Later the tuning trial, 2026-12-04: it moves a strong
+neighbour 100 kHz beyond the edge of the samples and searches the gain.
+99.8 MHz with 100.4 at +46 dB: 268 kHz below, gain 19.7 -> 25.4 dB, noise
+-10.9 -> -13.2 dB, kept. 100.8 with 100.4 at +27 dB, 468 kHz above, and
+106.7 with 106.2 at +14 dB, 368 kHz above: the gain went up to 28 / 36
+dB without clipping, but the noise stayed within 0.3 dB, so these two
+are limited by the signal itself, not by the receiver.)
 
 Narrow IF settings read a lower 62 kHz noise partly because the IF filter
 itself attenuates the RF noise at +-62 kHz (110 kHz: -15 dB at 65 kHz), not
