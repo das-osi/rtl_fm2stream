@@ -29,7 +29,7 @@ struct rds_info
 	char rt[RDS_RT_LEN * 3 + 1];	/* RadioText, UTF-8, "" = unknown */
 	unsigned groups;			/* groups with all four blocks valid */
 	unsigned blocks_ok, blocks_bad;
-	unsigned blocks_corrected;	/* one- or two-bit errors repaired */
+	unsigned blocks_corrected;	/* repaired by flipping the least sure symbols */
 	unsigned seq;				/* incremented whenever ps or rt change */
 	/* extras */
 	unsigned group_count[16][2];	/* [type][version A=0/B=1] */

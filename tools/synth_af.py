@@ -12,6 +12,7 @@ recording (u8 IQ, 1.536 MS/s, station at -fs/4), for testing AF following with -
 --programme seed of the programme: transmitters of the same programme share it
 --ref       also write the programme as the receiver should output it (mono L+R, de-emphasised,
             48 kHz, float32, undelayed) for tools/af_check.py
+--groups    also write the RDS groups sent (four hex info words per line), for tools/rdsbench.c
 
 The file (6.656 s) is a whole number of 32768-byte chunks, RDS groups, pilot cycles and
 programme periods, so it replays seamlessly in a loop.
@@ -28,6 +29,7 @@ ap.add_argument("--delay-ms", type=float, default=0.0)
 ap.add_argument("--noise", type=float, default=0.015)
 ap.add_argument("--programme", type=int, default=1)
 ap.add_argument("--ref")
+ap.add_argument("--groups", help="also write the 76 groups sent, one per line, as four hex info words")
 a = ap.parse_args()
 
 fs = 1536000
@@ -86,6 +88,9 @@ while len(groups) < 76:
         dd = (ord(ps[2 * seg]) << 8) | ord(ps[2 * seg + 1])
         seg = (seg + 1) % 4; pair = (pair + 1) % max(1, len(pairs))
     groups.append([block(pi, "A"), block(b, "B"), block(c, "C"), block(dd, "D")])
+if a.groups:
+    with open(a.groups, "w") as gf:
+        for g in groups: gf.write(" ".join("%04X" % (w >> 10) for w in g) + "\n")
 bits = [(w >> (25 - i)) & 1 for g in groups for w in g for i in range(26)]
 diff = np.zeros(len(bits), int); prev = 0
 for i, bit in enumerate(bits): prev ^= bit; diff[i] = prev

@@ -19,7 +19,7 @@ src/channel.c/h     u8 IQ 1.536 MS/s -> complex 384 kHz, IF filter (two FIR stag
 src/demod.c/h       discriminator + inverse-sinc + decimation -> MPX 192 kHz
 src/stereo.c/h      pilot/noise resonators, blend, 16 kHz FIR, decimation, de-emphasis
 src/agc.c/h         software AGC on the ADC histogram
-src/rds.c/h         RDS decoder (unchanged from the rtl_fm_streamer work)
+src/rds.c/h         RDS decoder (from the rtl_fm_streamer work; soft-decision block repair)
 src/flacenc.c/h     libFLAC stream encoder wrapper (header kept for late joiners)
 src/broadcast.c/h   refcounted buffers, per-client queues, ICY metadata insertion
 src/http.c/h        epoll HTTP server thread, routes, station lookup/creation, idle reaping
@@ -157,6 +157,13 @@ contrib/            systemd unit
   decimated to 24 kHz, biphase matched filter, early/late timing, block sync
   with the five offset words, groups 0A/0B (PS, TP/TA, PTY) and 2A/2B (RT).
   RadioText is published only when complete and kept until the next one.
+  A failed block in sync is repaired by soft decisions (`soft_fix`: the up
+  to six least sure symbols, every combination, the cheapest passing one;
+  a symbol flips two adjacent data bits). `tools/rdsbench.c`, built with
+  `-DRDS_TEST_HOOK`, counts blocks right and wrong against the groups
+  `tools/synth_af.py --groups` sent; RDS_SOFT_L, RDS_SOFT_COST,
+  RDS_SOFT_EACH and RDS_HARD in the environment change the decoder for
+  such comparisons.
 - ICY: `icy-metaint: 16384`; every body byte including the FLAC header counts.
   Title `"PS - RT"`, re-sent only on change and at least 2 s apart.
 
@@ -237,7 +244,8 @@ quick look, 3.6 s after it.
 
 On the synthetic signal RDS fails at about -33 dB (44 % bad blocks at
 -34.8), which is why `--af-poor` defaults there: beyond it the PI and the
-AF list are only known from before.
+AF list are only known from before. (Measured with the hard-decision
+correction; soft decisions, 2026-12-05, roughly double the blocks there.)
 
 ## Measurements (x86, replay sources)
 

@@ -602,6 +602,16 @@ taken only from the four PS segments received in order, so a dynamic PS does
 not produce mixed names, and the RadioText is kept until the next complete
 one arrives, so titles do not flicker between RadioText rotations.
 
+A block that fails its check is repaired with soft decisions: of the
+symbols the matched filter was least sure of, every combination of up to six
+is tried flipped and the least costly one that passes is taken (a hard-
+decision table of single bits and bursts of two did this before). Near the
+point where RDS gives up, about -33 dB noise reading, that decodes 40 to 100
+% more blocks with half as many wrong ones (`tools/rdsbench.c`, blocks right
+/ wrong: -33.5 dB 1109 / 33 before, 1556 / 14 now; -33.1 dB 562 / 39, 943 /
+17; -31.9 dB 183 / 20, 371 / 17); strong signals decode as before. That is
+where AF candidates are judged: a PI read sooner, and wrong ones less often.
+
 ### Testing without a stick
 
 `--file` replays an `rtl_sdr -s 1536000 -f <station + 384000>` recording in a

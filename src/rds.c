@@ -42,16 +42,23 @@
 #ifndef RDS_ACQ_RATIO
 #define RDS_ACQ_RATIO	1.3f		/* re-centre timing when another phase has this much more energy */
 #endif
+#define RDS_REL_AVG		256.0f		/* symbols in the running mean of the matched filter's magnitude */
 
 /* offset words and their syndromes */
 enum { OFF_A, OFF_B, OFF_C, OFF_Cp, OFF_D, OFF_NONE };
 static const uint16_t offset_word[5] = { 0x0FC, 0x198, 0x168, 0x350, 0x1B4 };
 static uint16_t offset_syndrome[5];
-/* error correction: syndrome -> error pattern for single bit errors and bursts of two. The code could
- * correct bursts of five, but then four in ten garbage blocks would be "corrected" into valid ones;
- * with two it is one in twenty. */
+/* hard-decision correction (only for comparison now, RDS_HARD=2): syndrome -> error pattern for single
+ * bit errors and bursts of two. The code could correct bursts of five, but then four in ten garbage
+ * blocks would be "corrected" into valid ones; with two it is one in twenty. */
 static uint32_t fec_table[1024];
 static int fec_enabled = 1;
+#ifdef RDS_TEST_HOOK
+void rds_test_block(int idx, uint16_t data, int how);	/* tools/rdsbench.c: how 0 bad, 1 ok, 2 corrected, 3 corrected by soft decisions */
+#define TEST_BLOCK(i, d, h) rds_test_block(i, d, h)
+#else
+#define TEST_BLOCK(i, d, h) ((void) 0)
+#endif
 
 static const char *pty_names[32] = {
 	"None", "News", "Current affairs", "Information", "Sport", "Education", "Drama", "Culture",
@@ -100,6 +107,10 @@ struct rds_state
 	long n2;					/* decimated sample counter */
 	double t_next;				/* next decision instant (in decimated samples) */
 	int prev_sym;
+	/* soft decisions: |matched filter| of the last 32 symbols (rel[sym_n & 31]) and its running mean */
+	float rel[32];
+	unsigned sym_n;
+	float rel_avg;
 	/* timing acquisition: energy per phase bin over the symbol period */
 	float acq[64];
 	int acq_bins, acq_syms;
@@ -397,6 +408,72 @@ static void handle_group(struct rds_state *s)
 
 /* ---- bit level ---- */
 
+/*
+ * Soft-decision correction: a data bit is the change between two biphase symbols, so a wrong symbol
+ * k (0 = the previous block's last) flips data bits k-1 and k. The six symbols the matched filter was
+ * least sure of (each below 0.6 of the running mean magnitude) are tried flipped, in every combination
+ * (63), and the cheapest one (sum of their magnitudes, at most 1.0 of the mean) that gives the expected
+ * offset's syndrome is taken. Only in sync, where the offset is known. If the last symbol was wrong,
+ * the next block's first bit is taken against the corrected one.
+ *
+ * Measured with tools/rdsbench.c on tools/synth_af.py signals (three files each, two passes), blocks
+ * right / wrong, against the hard-decision table (single bits and bursts of two) used before:
+ *   noise reading -33.5 dB: 1109 / 33 before, 1556 / 14 now
+ *   -33.1 dB:                 562 / 39 before,  943 / 17 now
+ *   -31.9 dB:                 183 / 20 before,  371 / 17 now
+ * Strong signals are unchanged. Seven or eight symbols, or a higher cost limit, get up to a quarter
+ * more blocks right with up to twice as many wrong; keeping the hard table behind the soft one gets
+ * 4..20 % more, but one in nine of those wrong.
+ * Experiment knobs (environment): RDS_SOFT_L (0: off), RDS_SOFT_COST, RDS_SOFT_EACH, RDS_HARD (0 none,
+ * 1 single bits, 2 the old table, after the soft attempt).
+ */
+static int soft_l = 6, hard_mode = 0;
+static float soft_cost = 1.0f, soft_each = 0.6f;
+
+static uint32_t soft_fix(struct rds_state *s, uint16_t syn, int *off, int *flip_last)
+{
+	static uint16_t synflip[27];
+	static uint32_t patflip[27];
+	int k, j, idx[8], n = 0, mask, best_mask = 0, targets[2], nt = 1, t;
+	float rn[27], best = 1e9f;
+	if (!synflip[1])
+		for (k = 0; k < 27; k++)
+		{
+			patflip[k] = (k >= 1 ? 1u << (26 - k) : 0) | (k <= 25 ? 1u << (25 - k) : 0);
+			synflip[k] = syndrome26(patflip[k]);
+		}
+	if (soft_l <= 0 || s->rel_avg <= 0) return 0;
+	if (soft_l > 8) soft_l = 8;
+	for (k = 0; k < 27; k++) rn[k] = s->rel[(s->sym_n - 27 + k) & 31] / s->rel_avg;
+	/* the soft_l least sure symbols */
+	for (k = 0; k < 27; k++)
+	{
+		if (rn[k] >= soft_each) continue;
+		if (n < soft_l) j = n++;
+		else if (rn[k] < rn[idx[soft_l - 1]]) j = soft_l - 1;
+		else continue;
+		for (; j > 0 && rn[idx[j - 1]] > rn[k]; j--) idx[j] = idx[j - 1];
+		idx[j] = k;
+	}
+	targets[0] = *off;
+	if (*off == OFF_C) { targets[1] = OFF_Cp; nt = 2; }
+	for (mask = 1; mask < (1 << n); mask++)
+	{
+		uint16_t sc = syn;
+		float cost = 0;
+		for (j = 0; j < n; j++) if (mask >> j & 1) { sc ^= synflip[idx[j]]; cost += rn[idx[j]]; }
+		for (t = 0; t < nt; t++)
+			if (sc == offset_syndrome[targets[t]] && cost < best) { best = cost; best_mask = mask; *off = targets[t]; }
+	}
+	if (!best_mask || best > soft_cost) return 0;
+	{
+		uint32_t pat = 0;
+		*flip_last = 0;
+		for (j = 0; j < n; j++) if (best_mask >> j & 1) { pat ^= patflip[idx[j]]; if (idx[j] == 26) *flip_last = 1; }
+		return pat;
+	}
+}
+
 static void feed_bit(struct rds_state *s, int bit)
 {
 	uint16_t syn;
@@ -443,14 +520,21 @@ static void feed_bit(struct rds_state *s, int bit)
 	syn = syndrome26(s->bits);
 	off = match_offset(syn);
 	{
-		int idx = block_index(s->expect);
+		int idx = block_index(s->expect), soft = 0;
 		uint32_t fix = 0;
 		if (!offset_fits(off, s->expect) && fec_enabled)
 		{
-			/* the syndrome is linear: syndrome(received) ^ syndrome(offset word) = syndrome(error pattern) */
-			fix = fec_table[syn ^ offset_syndrome[s->expect]];
-			if (!fix && s->expect == OFF_C) { fix = fec_table[syn ^ offset_syndrome[OFF_Cp]]; if (fix) off = OFF_Cp; }
-			else if (fix) off = s->expect;
+			int soff = s->expect, flip_last = 0;
+			fix = soft_fix(s, syn, &soff, &flip_last);
+			if (fix) { off = soff; soft = 1; if (flip_last) s->prev_sym ^= 1; }
+			else if (hard_mode)
+			{
+				/* the syndrome is linear: syndrome(received) ^ syndrome(offset word) = syndrome(error pattern) */
+				fix = fec_table[syn ^ offset_syndrome[s->expect]];
+				if (fix && hard_mode == 1 && (fix & (fix - 1))) fix = 0;
+				if (!fix && s->expect == OFF_C) { fix = fec_table[syn ^ offset_syndrome[OFF_Cp]]; if (fix && hard_mode == 1 && (fix & (fix - 1))) fix = 0; if (fix) off = OFF_Cp; }
+				else if (fix) off = s->expect;
+			}
 		}
 		if (fix)
 		{
@@ -458,6 +542,8 @@ static void feed_bit(struct rds_state *s, int bit)
 			s->block[idx] = (uint16_t) ((s->bits ^ fix) >> 10);
 			s->block_ok[idx] = 1;
 			s->block_off[idx] = off;
+			TEST_BLOCK(idx, s->block[idx], 2 + soft);
+			(void) soft;
 			pthread_mutex_lock(&s->m);
 			s->info.blocks_corrected++;
 			pthread_mutex_unlock(&s->m);
@@ -467,6 +553,7 @@ static void feed_bit(struct rds_state *s, int bit)
 			s->block[idx] = (uint16_t) (s->bits >> 10);
 			s->block_ok[idx] = 1;
 			s->block_off[idx] = off;
+			TEST_BLOCK(idx, s->block[idx], 1);
 			if (s->bad_run > 0) s->bad_run--;
 			pthread_mutex_lock(&s->m);
 			s->info.blocks_ok++;
@@ -475,6 +562,7 @@ static void feed_bit(struct rds_state *s, int bit)
 		else
 		{
 			s->block_ok[idx] = 0;
+			TEST_BLOCK(idx, 0, 0);
 			s->bad_run += 2;
 			pthread_mutex_lock(&s->m);
 			s->info.blocks_bad++;
@@ -538,9 +626,12 @@ static void symbol_sample(struct rds_state *s, float d)
 		err = (late - early) / (late + early + 1e-6f);
 		s->t_next += s->spb + RDS_MU * err;
 		{
-			int sym = mid > 0;
-			feed_bit(s, sym ^ s->prev_sym);
-			s->prev_sym = sym;
+			int sym = mid > 0, bit = sym ^ s->prev_sym;
+			float r = fabsf(mid);
+			s->rel[s->sym_n++ & 31] = r;
+			s->rel_avg = s->rel_avg > 0 ? s->rel_avg + (r - s->rel_avg) * (1.0f / RDS_REL_AVG) : r;
+			s->prev_sym = sym;				/* (before feed_bit, which may correct it) */
+			feed_bit(s, bit);
 		}
 		if (++s->acq_syms >= 256)
 		{
@@ -573,6 +664,10 @@ struct rds_state *rds_create(int mpx_rate)
 	{
 		int pos;
 		fec_enabled = getenv("RDS_NO_FEC") == NULL;
+		if (getenv("RDS_SOFT_L")) soft_l = atoi(getenv("RDS_SOFT_L"));
+		if (getenv("RDS_SOFT_COST")) soft_cost = (float) atof(getenv("RDS_SOFT_COST"));
+		if (getenv("RDS_SOFT_EACH")) soft_each = (float) atof(getenv("RDS_SOFT_EACH"));
+		if (getenv("RDS_HARD")) hard_mode = atoi(getenv("RDS_HARD"));
 		for (pos = 0; pos < 26; pos++)
 		{
 			uint32_t e1 = 1u << pos, e2 = pos < 25 ? 3u << pos : 0;
@@ -641,6 +736,8 @@ static void rds_reset_internal(struct rds_state *s)
 	s->n2 = 0;
 	s->t_next = s->spb;
 	s->prev_sym = 0;
+	s->sym_n = 0;
+	s->rel_avg = 0;
 	memset(s->acq, 0, sizeof(s->acq));
 	s->acq_syms = 0;
 	s->bits = 0;
