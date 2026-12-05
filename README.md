@@ -523,7 +523,8 @@ converter's dynamic range, not selectivity.
 When the neighbour that asks for 40 or 60 kHz is on one side only (the other
 side free up to 200 kHz), the passband is moved away from it instead: as
 narrow as before on the neighbour's side (20 kHz from -3 dB up, 30 below
-that), 100 kHz on the other, mono as well. The filter is the same, the
+that), 100 kHz on the other (75 if a station 200 kHz away there asks for
+150 kHz), mono as well. The filter is the same, the
 signal is turned by half the difference before it and back after it. THD+N
 in mono (`tools/synth_mpx.py --neighbour 100 N`, the automatic choice before
 and now):
@@ -546,6 +547,9 @@ filter. In stereo a moved band did not pay: cutting one side of the FM
 spectrum adds distortion of its own (no neighbour: 75 kHz below / 125 above
 -46.6 dB against -48.2 for 150 kHz, at 7 dB more separation; 55 / 125 -30
 dB against -46 for 110 kHz), so the 200 kHz cases above stay as they are.
+On air: 93.8 MHz here, 21 dB below 93.9, went to 100 below / 20 above and
+decoded its RDS within 2 s, which it did not do in 30 s at 40 kHz (the
+noise reading was the same, -40 against -41 dB).
 The status has `if_below_khz` and `if_above_khz`, the page shows the band
 under the IF width and shades it in the spectrum.
 

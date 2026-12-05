@@ -138,7 +138,8 @@ static void set_if(struct rx *s, int bw)
  * THD+N in mono, the narrow filter against the moved one: 100 kHz away at -6 dB 60 kHz -42 dB, 30/100
  * -54; -4 dB -35 / -52; -2 dB 40 kHz -35, 20/100 -49; 0 dB -34 / -45; +5 dB -29 / -37; +10 dB -25 / -27;
  * 133 kHz away at +20 dB 40 kHz -47, 30/125 -57; without a neighbour both -67. With the near side at 20
- * the far side's width makes no difference from 55 to 125 kHz; on a weak signal (synth_mpx --noise
+ * the far side's width makes no difference from 55 to 125 kHz (so less is fine where a station
+ * 200 kHz away on that side asks for it); on a weak signal (synth_mpx --noise
  * 0.35) 20/55 beats 20/100 by 6 dB at 0 dB (30/55 loses 1 dB to 30/100 at -4 dB), so a weak station gets 55. Keeping stereo the same way
  * (near side 55 or 75 kHz) was no better than the symmetric filter, as the one-sided cut adds
  * distortion of its own (no neighbour: 75/125 -46.6 dB against 75/75 -48.2 at 7 dB more separation;
@@ -146,6 +147,7 @@ static void set_if(struct rx *s, int bw)
  */
 #define SHIFT_FAR_KHZ			100
 #define SHIFT_FAR_WEAK_KHZ		55
+#define SHIFT_FAR_MIN_KHZ		55		/* the free side must allow this much (110 kHz symmetric) */
 
 static int shift_near_khz(float near_db, float thresh_db)
 {
@@ -156,11 +158,13 @@ static int shift_near_khz(float near_db, float thresh_db)
 static int shift_band(struct rx *s, const float *power, float margin_db, int width, const int *cap, const float *near_db,
 		float thresh_db, int *lo, int *hi)
 {
-	int side, far = s->weak_ref_db != 0 ? SHIFT_FAR_WEAK_KHZ : SHIFT_FAR_KHZ, near;
+	int side, far, near;
 	if (width > 60) return 0;
 	for (side = 0; side < 2; side++)
 	{
-		if (cap[side] > 60 || cap[!side] < 2 * far) continue;
+		if (cap[side] > 60 || cap[!side] < 2 * SHIFT_FAR_MIN_KHZ) continue;
+		far = s->weak_ref_db != 0 ? SHIFT_FAR_WEAK_KHZ : SHIFT_FAR_KHZ;
+		if (far > cap[!side] / 2) far = cap[!side] / 2;		/* a station 200 kHz away on the free side may still hold it to 75 */
 		near = shift_near_khz(near_db[side], thresh_db);
 		*lo = side ? far : near;
 		*hi = side ? near : far;
