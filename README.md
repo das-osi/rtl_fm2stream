@@ -411,7 +411,9 @@ stronger station 400..600 kHz away then sets the gain: on the Pi 100.8 MHz
 next to 100.4 MHz (29 dB stronger) ran at 15.7 dB. So when the strongest
 station in view is at least 10 dB stronger, 370 kHz or more away, everything
 else that would stay in the samples is 6 dB weaker than it, and the gain has
-had to come down for clipping, the stick is tuned away from it for a trial:
+had to come down for clipping (on this frequency since it was tuned, or in the
+AF check just before an AF switch to it, within 10 min), the stick is tuned
+away from it for a trial:
 by as much as puts the strong one 100 kHz beyond the edge of the samples
 (768 + 100 kHz minus its distance: 468 kHz for a station 400 kHz away, 268
 for one 600 kHz away; the stick's own filter is not a wall at the edge, 16

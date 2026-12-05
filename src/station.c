@@ -707,7 +707,8 @@ static void auto_offset_second(struct station *s, struct rx *r)
 		const struct wide_nb *nb = r->nb_count ? &r->nb_list[0] : NULL;		/* the strongest */
 		int ok, off_khz, lo, hi;
 		if (r->ao_secs < AO_WATCH_S || r->ao_n < 8 || !r->wide_ok || !nb) return;
-		ok = abs(nb->khz) >= AO_NB_MIN_KHZ && nb->db >= AO_NB_DB && r->agc.clips > r->ao_clips0;	/* and it has clipped here */
+		ok = abs(nb->khz) >= AO_NB_MIN_KHZ && nb->db >= AO_NB_DB
+				&& (r->agc.clips > r->ao_clips0 || af_clipped(s, r->freq));	/* and it has clipped here (or an AF check before the switch did) */
 		if (!ok) return;
 		/* the tuning: away from it, far enough to put it AO_OUT_KHZ beyond the edge, no further (the
 		   farther, the more of the other side comes into the samples) */

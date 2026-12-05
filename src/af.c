@@ -182,8 +182,10 @@ static void meas_step(struct station *s, struct rx *r)
 			&& m->gain_downs < 4 && r->agc.src && r->agc.src->gain_count > 1 && r->agc.index > 0)
 	{
 		char why[80];
+		struct af_freq *f;
 		snprintf(why, sizeof(why), "AF check, %.2f%% clipping on %.1f MHz", 100.0 * r->rails / r->bytes, mhz(m->freq));
 		agc_step(&r->agc, -3, why);
+		if ((f = find_freq(a, m->freq, 0)) != NULL) f->clip_at = now_s();
 		m->gain_downs++;
 		m->narrowed = m->phase = 0;
 		r->if_floor = 150;
@@ -266,6 +268,12 @@ static void meas_step(struct station *s, struct rx *r)
 	q = rx_quality(r, &n);
 	m->q_db = n >= 3 ? q : 0;
 	meas_done(s, r, n);
+}
+
+int af_clipped(struct station *s, uint32_t freq)
+{
+	struct af_freq *f = find_freq(&s->af, freq, 0);
+	return f && f->clip_at > 0 && now_s() - f->clip_at < 600;
 }
 
 /* the measurement is over: into the frequency's record, with a hold where there was nothing usable */

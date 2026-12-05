@@ -51,6 +51,7 @@ struct af_freq
 	float level_db;		/* the channel against the band's floor (wide view) at that measurement */
 	int fails;			/* checks in a row that found nothing usable there (no PI, or another) */
 	double hold_until;	/* not checked again before this (10 min, doubling per failure, up to 2 h) */
+	double clip_at;		/* when a check last had to turn the gain down for clipping here, 0 = never */
 };
 
 struct af_meas
@@ -125,6 +126,9 @@ void af_chunk(struct station *s, struct rx *r);		/* DSP thread, after each proce
 void af_events(struct station *s, int probe_result, int give_up);	/* DSP thread: the HTTP thread's answers (see struct af) */
 void af_xfade_done(struct station *s, int from);	/* DSP thread: the output has moved from rx[from] to rx[act] */
 void af_json(struct station *s, struct jbuf *j);
+/* whether an AF check had to turn the gain down for clipping on freq in the last 10 min (the tuning trial
+   wants clipping on the frequency; after a switch that came before it, at a gain that no longer clips) */
+int af_clipped(struct station *s, uint32_t freq);
 const char *af_state_name(int state);
 /*
  * Audio alignment of two chains (DSP thread): finds k such that frame i of a's ring holds the same
