@@ -148,21 +148,28 @@ static void set_if(struct rx *s, int bw)
 #define SHIFT_FAR_KHZ			100
 #define SHIFT_FAR_WEAK_KHZ		55
 #define SHIFT_FAR_MIN_KHZ		55		/* the free side must allow this much (110 kHz symmetric) */
+#define SHIFT_FROM_DB			-14.0f	/* a neighbour this strong moves the band once the symmetric filter is at 110 kHz */
 
 static int shift_near_khz(float near_db, float thresh_db)
 {
 	return near_db >= thresh_db - 3 ? 20 : 30;
 }
 
-/* the moved band for a neighbour on side `side` (1: above) that holds this side to <= 60 kHz, if the other side is free; 0 if not */
+/*
+ * The moved band for a neighbour 100 kHz away on one side, if the other side is free; 0 if not. Also for a
+ * weaker one (from -14 dB) when the symmetric filter has come down to 110 kHz anyway, which leaves 7 dB of
+ * separation: 100 kHz away at -8 dB 110 kHz gives THD+N -39 dB at 7 dB separation, moved (100 / 30, mono)
+ * -56; -10 dB -40 / -58; -12 dB -42 / -60 (8 dB separation). At -15 dB the symmetric filter stays at
+ * 150 kHz with 26 dB of separation (-40 dB), which is left as it is.
+ */
 static int shift_band(struct rx *s, const float *power, float margin_db, int width, const int *cap, const float *near_db,
 		float thresh_db, int *lo, int *hi)
 {
 	int side, far, near;
-	if (width > 60) return 0;
+	if (width > 110) return 0;
 	for (side = 0; side < 2; side++)
 	{
-		if (cap[side] > 60 || cap[!side] < 2 * SHIFT_FAR_MIN_KHZ) continue;
+		if (!(cap[side] <= 60 || (width <= 110 && near_db[side] >= thresh_db + SHIFT_FROM_DB)) || cap[!side] < 2 * SHIFT_FAR_MIN_KHZ) continue;
 		far = s->weak_ref_db != 0 ? SHIFT_FAR_WEAK_KHZ : SHIFT_FAR_KHZ;
 		if (far > cap[!side] / 2) far = cap[!side] / 2;		/* a station 200 kHz away on the free side may still hold it to 75 */
 		near = shift_near_khz(near_db[side], thresh_db);
@@ -189,6 +196,7 @@ static int band_acceptable(const struct rx *s, const float *power, int lo, int h
 static void auto_if_update(struct rx *s)
 {
 	float power[SPEC_N], near_db[2] = { -99, -99 };		/* per side, [1] above: the level of a neighbour 100..165 kHz away */
+	int near_khz[2] = { 0, 0 };
 	int current = s->chan.if_bw_khz, narrow, wide, cap, i, near_pos = 0, near_neg = 0;
 	int cap_n[2] = { 250, 250 }, cap_w[2] = { 250, 250 };	/* per side: what the neighbours there allow, narrowing and widening */
 	int cur_lo = s->chan.if_lo_khz, cur_hi = s->chan.if_hi_khz, lo_n, hi_n, lo_w, hi_w, moved_n, moved_w;
@@ -210,7 +218,7 @@ static void auto_if_update(struct rx *s)
 		cap = if_cap_for_raster(khz, db, -6.0f);
 		if (cap < wide) wide = cap;
 		if (cap < cap_w[khz > 0]) cap_w[khz > 0] = cap;
-		if (abs(khz) <= 165 && db > near_db[khz > 0]) near_db[khz > 0] = db;
+		if (abs(khz) <= 165 && db > near_db[khz > 0]) { near_db[khz > 0] = db; near_khz[khz > 0] = khz; }
 	}
 	/* the IF spectrum's own reading, for what is not on the raster, and for a neighbour 100 kHz away that
 	   has dropped out of the wide view's list (below -10 dB) but is still within the hysteresis; on a side
@@ -223,7 +231,7 @@ static void auto_if_update(struct rx *s)
 		cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, -6.0f, 10);		/* and 10 kHz further away before widening */
 		if (cap < wide) wide = cap;
 		if (cap < cap_w[s->nb_khz > 0]) cap_w[s->nb_khz > 0] = cap;
-		if (abs(s->nb_khz) <= 165 && s->nb_db > near_db[s->nb_khz > 0]) near_db[s->nb_khz > 0] = s->nb_db;
+		if (abs(s->nb_khz) <= 165 && s->nb_db > near_db[s->nb_khz > 0]) { near_db[s->nb_khz > 0] = s->nb_db; near_khz[s->nb_khz > 0] = s->nb_khz; }
 	}
 	/*
 	 * A weak station is mono anyway, and a narrower IF lets less noise through the discriminator.
@@ -264,7 +272,12 @@ static void auto_if_update(struct rx *s)
 	/* 60 and 80 kHz (a side of 30..40) cut the 38 kHz subcarrier's sidebands (RF +-23..53 kHz): what is left of L-R is garbage, stay mono */
 	if ((lo_n != cur_lo || hi_n != cur_hi) && ((lo_n <= cur_lo && hi_n <= cur_hi) || !band_acceptable(s, power, cur_lo, cur_hi, cap_n)))
 	{
-		if (moved_n) { snprintf(bandtxt, sizeof(bandtxt), " (%d below, %d above)", lo_n, hi_n); }
+		if (moved_n)
+		{
+			int side = hi_n < lo_n;		/* the neighbour's side: the narrow one */
+			snprintf(bandtxt, sizeof(bandtxt), " (%d below, %d above)", lo_n, hi_n);
+			if (why != nbtxt && near_khz[side]) { snprintf(nbtxt, sizeof(nbtxt), "neighbour at %+d kHz, %+.0f dB", near_khz[side], near_db[side]); why = nbtxt; }
+		}
 		else bandtxt[0] = 0;
 		RXLOG(s, "%.1f MHz: IF %d -> %d kHz%s (%s)%s", s->freq / 1e6, current, lo_n + hi_n, bandtxt, why, (lo_n < hi_n ? lo_n : hi_n) <= 40 ? ", mono" : "");
 		set_band(s, lo_n, hi_n);

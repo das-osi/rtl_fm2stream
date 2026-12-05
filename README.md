@@ -526,13 +526,20 @@ When the neighbour that asks for 40 or 60 kHz is on one side only (the other
 side free up to 200 kHz), the passband is moved away from it instead: as
 narrow as before on the neighbour's side (20 kHz from -3 dB up, 30 below
 that), 100 kHz on the other (75 if a station 200 kHz away there asks for
-150 kHz), mono as well. The filter is the same, the
-signal is turned by half the difference before it and back after it. THD+N
-in mono (`tools/synth_mpx.py --neighbour 100 N`, the automatic choice before
-and now):
+150 kHz), mono as well. The same happens for a weaker neighbour on one
+side, from -14 dB, once the symmetric filter has come down to 110 kHz for
+it: there only 7..8 dB of separation are left anyway. The filter is the
+same, the signal is turned by half the difference before it and back after
+it. THD+N (`tools/synth_mpx.py --neighbour 100 N`, the automatic choice
+before and now):
 
 | neighbour 100 kHz away | before         | now                         |
 |-----------:|----------------|-----------------------------|
+| -20 dB     | 250 kHz, -40 dB (stereo) | unchanged         |
+| -15 dB     | 150 kHz, -40 dB (26 dB separation) | unchanged |
+| -12 dB     | 110 kHz, -42 dB (8 dB separation) | 100 / 30, -60 dB |
+| -10 dB     | 110 kHz, -40 dB (7 dB separation) | 100 / 30, -58 dB |
+| -8 dB      | 110 kHz, -39 dB (7 dB separation) | 100 / 30, -56 dB |
 | -6 dB      | 60 kHz, -42 dB | 100 below / 30 above, -54 dB |
 | -4 dB      | 60 kHz, -35 dB | 100 / 30, -52 dB            |
 | -2 dB      | 60 kHz, -31 dB | 100 / 20, -49 dB            |
@@ -540,6 +547,10 @@ and now):
 | +5 dB      | 40 kHz, -29 dB | 100 / 20, -37 dB            |
 | +10 dB     | 40 kHz, -25 dB | 100 / 20, -27 dB            |
 | 133..150 kHz away, +7..+19 dB | 40 kHz, -47 dB | 100 / 20, -50 dB |
+
+(From -6 dB up "before" was mono already; the moved band is mono throughout.
+At -15 and -20 dB it would measure -62 and -65 dB, but that would give up
+real stereo, so the symmetric filter stays.)
 
 Without a neighbour a moved band is as clean as 60 kHz (-67 dB against
 -66). A weak station (the 110 kHz rule below) gets 55 kHz on the free side:
