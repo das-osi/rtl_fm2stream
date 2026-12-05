@@ -125,6 +125,8 @@ struct rds_state
 	uint16_t block[4];
 	int block_ok[4];
 	int block_off[4];
+	int block_fixed[4];			/* the block was repaired */
+	uint16_t pi_last;			/* block A of the last complete group */
 	/* programme data */
 	char ps_raw[RDS_PS_LEN];
 	int ps_mask;
@@ -283,7 +285,10 @@ static void handle_group(struct rds_state *s)
 	pthread_mutex_lock(&s->m);
 	s->info.groups++;
 	s->info.group_count[gtype][version]++;
-	s->info.pi = a;
+	/* a repaired block A gives the PI only when the group before had the same: a false repair would
+	   otherwise show another programme for a moment (AF checks read the PI) */
+	if (!s->block_fixed[0] || a == s->pi_last) s->info.pi = a;
+	s->pi_last = a;
 	s->info.tp = (b >> 10) & 1;
 	s->info.pty = (b >> 5) & 0x1F;
 	pthread_mutex_unlock(&s->m);
@@ -503,6 +508,7 @@ static void feed_bit(struct rds_state *s, int bit)
 					s->block[idx] = (uint16_t) (s->bits >> 10);
 					s->block_ok[idx] = 1;
 					s->block_off[idx] = off;
+					s->block_fixed[idx] = 0;
 				}
 				pthread_mutex_lock(&s->m);
 				s->info.synced = 1;
@@ -542,6 +548,7 @@ static void feed_bit(struct rds_state *s, int bit)
 			s->block[idx] = (uint16_t) ((s->bits ^ fix) >> 10);
 			s->block_ok[idx] = 1;
 			s->block_off[idx] = off;
+			s->block_fixed[idx] = 1;
 			TEST_BLOCK(idx, s->block[idx], 2 + soft);
 			(void) soft;
 			pthread_mutex_lock(&s->m);
@@ -553,6 +560,7 @@ static void feed_bit(struct rds_state *s, int bit)
 			s->block[idx] = (uint16_t) (s->bits >> 10);
 			s->block_ok[idx] = 1;
 			s->block_off[idx] = off;
+			s->block_fixed[idx] = 0;
 			TEST_BLOCK(idx, s->block[idx], 1);
 			if (s->bad_run > 0) s->bad_run--;
 			pthread_mutex_lock(&s->m);
@@ -748,6 +756,8 @@ static void rds_reset_internal(struct rds_state *s)
 	s->since_match = 0;
 	s->bad_run = 0;
 	memset(s->block_ok, 0, sizeof(s->block_ok));
+	memset(s->block_fixed, 0, sizeof(s->block_fixed));
+	s->pi_last = 0;
 	memset(s->ps_raw, ' ', sizeof(s->ps_raw));
 	s->ps_mask = 0;
 	s->ps_next = 0;

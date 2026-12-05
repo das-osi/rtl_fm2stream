@@ -611,6 +611,9 @@ point where RDS gives up, about -33 dB noise reading, that decodes 40 to 100
 / wrong: -33.5 dB 1109 / 33 before, 1556 / 14 now; -33.1 dB 562 / 39, 943 /
 17; -31.9 dB 183 / 20, 371 / 17); strong signals decode as before. That is
 where AF candidates are judged: a PI read sooner, and wrong ones less often.
+A repaired block A only sets the PI when the group before had the same one.
+On air, 20 s recordings here: 100.8 MHz 236 blocks before, 388 now, and the
+old decoder ended on a false PI (FF24 for 3F44); 101.4 MHz 21 and 35.
 
 ### Testing without a stick
 
