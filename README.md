@@ -392,7 +392,9 @@ was equal on three stations and clearly better on a fourth: RDS block errors
 down from a third to 5 %.) `--tuner-bw` sets the R820T's analog IF filter;
 on the same sticks 350..700 kHz brought nothing on a station with strong
 neighbours 400..550 kHz away and broke one with a neighbour at 133 kHz, so
-it is left at the driver's default.
+it is left at the driver's default. The filter is centred on the tuned
+frequency, so with `--tuner-bw` there is no tuning trial (see below): tuned
+away, the station would land outside it.
 
 The software AGC steps the tuner gain down when the 8-bit samples clip and
 up after 2 s of headroom. A strong station can overload the tuner and the
