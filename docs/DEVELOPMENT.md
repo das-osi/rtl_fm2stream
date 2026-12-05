@@ -85,7 +85,15 @@ contrib/            systemd unit
   response is -0.1 dB at the nominal band edge and -50 dB 20 kHz beyond.
   60/80/110/150/200/250 kHz; auto mode (default) picks one from a 256-point
   spectrum of the IF input, see README. A change cross-fades old and new
-  taps over one block.
+  taps over one block. A band moved away from a one-sided neighbour
+  (`channel_set_if_band`, lo/hi half widths) uses the symmetric filter of
+  width lo + hi on the input turned by -(hi - lo)/2 and turns each output
+  back by the value at its newest input sample, which equals the complex
+  filter h[k] e^(jwk) whatever the phase reference, so the rotation table
+  starts anew in each block; the stage-1 output (and so the IF spectrum)
+  stays centred on the carrier. Cost (dspbench, x86): channel stage 11.1 ->
+  14.6 ms/s. Tested with `tools/synth_mpx.py --neighbour` at each band
+  (stereo and `--mono`): the moved band pays only in mono, see README.
 - Discriminator: atan2 of x[n] * conj(x[n-1]) at 384 kHz. A phase difference
   over one sample is a sinc(f T) average: -0.14 dB at 38 kHz, which alone
   caps separation at 42 dB. `demod.c` convolves the decimation low-pass

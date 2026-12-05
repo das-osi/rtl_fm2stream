@@ -28,8 +28,17 @@ struct channel
 {
 	float decim_h[CHAN_DECIM_TAPS];
 	float if_h[CHAN_IF_TAPS], if_h_old[CHAN_IF_TAPS];
-	int if_bw_khz;
+	int if_bw_khz;								/* the IF filter's width, lo + hi */
+	int if_lo_khz, if_hi_khz;					/* its passband below and above the carrier: equal, or shifted away from a neighbour */
+	int if_lo_old, if_hi_old;
 	int xfade;									/* > 0: samples left of the cross-fade from if_h_old to if_h */
+	/* a shifted passband: the carrier is rotated by -(hi - lo) / 2 before the (real, symmetric) filter and
+	   back after it, which is the filter with its response moved up by (hi - lo) / 2; the rotation per sample
+	   of the block, history included, for the current and the previous shape (NULL: not shifted) */
+	float tab_re[CHAN_MAX_OUT + CHAN_IF_TAPS], tab_im[CHAN_MAX_OUT + CHAN_IF_TAPS];
+	float tab_old_re[CHAN_MAX_OUT + CHAN_IF_TAPS], tab_old_im[CHAN_MAX_OUT + CHAN_IF_TAPS];
+	float rot_re[CHAN_MAX_OUT + CHAN_IF_TAPS], rot_im[CHAN_MAX_OUT + CHAN_IF_TAPS];
+	float old_re[CHAN_MAX_OUT], old_im[CHAN_MAX_OUT];
 	/* planar delay lines: history of the previous call in front of the new samples */
 	float in_re[CHAN_MAX_IN + CHAN_DECIM_TAPS], in_im[CHAN_MAX_IN + CHAN_DECIM_TAPS];
 	float mid_re[CHAN_MAX_OUT + CHAN_IF_TAPS], mid_im[CHAN_MAX_OUT + CHAN_IF_TAPS];
@@ -51,6 +60,12 @@ struct channel
 void channel_init(struct channel *c, int if_bw_khz, int shift_hz);
 int channel_valid_if_bandwidth(int if_bw_khz);					/* 80, 110, 150, 200 or 250 */
 int channel_set_if_bandwidth(struct channel *c, int if_bw_khz);	/* switches with a cross-fade over the next block */
+/* the passband lo kHz below and hi kHz above the carrier, each one of the half widths 20, 30, 40, 55, 75,
+   100, 125 (lo = hi: the symmetric bandwidths); also with a cross-fade */
+int channel_set_if_band(struct channel *c, int lo_khz, int hi_khz);
+int channel_valid_if_half(int khz);
+/* the narrower side of the passband: how much of the signal gets through intact */
+static inline int channel_if_min_half(const struct channel *c) { return c->if_lo_khz < c->if_hi_khz ? c->if_lo_khz : c->if_hi_khz; }
 void channel_process(struct channel *c, const uint8_t *iq, size_t pairs);
 /* the stage-1 output of the last call (input of the IF filter), for the spectrum probe */
 void channel_if_input(const struct channel *c, const float **re, const float **im, int *n);
@@ -63,4 +78,6 @@ void channel_if_input(const struct channel *c, const float **re, const float **i
  * pointers are given.
  */
 int channel_auto_if(const float *power, float margin_db, int *nb_khz, float *nb_db);
+/* the same test for a passband lo kHz below and hi kHz above the carrier (half widths as in channel_set_if_band) */
+int channel_band_ok(const float *power, float margin_db, int lo_khz, int hi_khz);
 #endif

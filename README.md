@@ -164,7 +164,7 @@ their listeners:
   "devices": [ { "name": "rtlsdr:0:00000001", "in_use": true }, { "name": "rtlsdr:1:00000002", "in_use": false } ],
   "stations": [ {
     "frequency": 100400000, "device": "rtlsdr:0:00000001", "listeners": 1, "uptime_s": 7.0,
-    "gain_db": 28.0, "agc": true, "if_bandwidth_khz": 250, "if_auto": true, "neighbour_khz": 200, "neighbour_db": -18.3,
+    "gain_db": 28.0, "agc": true, "if_bandwidth_khz": 250, "if_below_khz": 125, "if_above_khz": 125, "if_auto": true, "neighbour_khz": 200, "neighbour_db": -18.3,
     "pilot_db": 37.4, "noise_db": -56.3, "stereo_percent": 100.0,
     "home_frequency": 100400000,
     "dsp_cpu_percent": 3.2, "chunk_queue": 0, "chunk_drops": 0,
@@ -519,6 +519,35 @@ Neighbours 300 and 400 kHz away get through no IF filter: 30 dB stronger
 they cost the station some 12 dB of THD+N (-43 dB) at every width from
 110 kHz up, 40 dB stronger 16 dB. What is lost there is the 8-bit
 converter's dynamic range, not selectivity.
+
+When the neighbour that asks for 40 or 60 kHz is on one side only (the other
+side free up to 200 kHz), the passband is moved away from it instead: as
+narrow as before on the neighbour's side (20 kHz from -3 dB up, 30 below
+that), 100 kHz on the other, mono as well. The filter is the same, the
+signal is turned by half the difference before it and back after it. THD+N
+in mono (`tools/synth_mpx.py --neighbour 100 N`, the automatic choice before
+and now):
+
+| neighbour 100 kHz away | before         | now                         |
+|-----------:|----------------|-----------------------------|
+| -6 dB      | 60 kHz, -42 dB | 100 below / 30 above, -54 dB |
+| -4 dB      | 60 kHz, -35 dB | 100 / 30, -52 dB            |
+| -2 dB      | 60 kHz, -31 dB | 100 / 20, -49 dB            |
+| 0 dB       | 60 kHz, -29 dB | 100 / 20, -46 dB            |
+| +5 dB      | 40 kHz, -29 dB | 100 / 20, -37 dB            |
+| +10 dB     | 40 kHz, -25 dB | 100 / 20, -27 dB            |
+| 133..150 kHz away, +7..+19 dB | 40 kHz, -47 dB | 100 / 20, -50 dB |
+
+Without a neighbour a moved band is as clean as 60 kHz (-67 dB against
+-66). A weak station (the 110 kHz rule below) gets 55 kHz on the free side:
+on a weak synthetic signal (`--noise 0.35`) that is 6 dB better than 100
+kHz with the neighbour at 0 dB and 1 dB worse at -4 dB. Neighbours on both sides keep the symmetric
+filter. In stereo a moved band did not pay: cutting one side of the FM
+spectrum adds distortion of its own (no neighbour: 75 kHz below / 125 above
+-46.6 dB against -48.2 for 150 kHz, at 7 dB more separation; 55 / 125 -30
+dB against -46 for 110 kHz), so the 200 kHz cases above stay as they are.
+The status has `if_below_khz` and `if_above_khz`, the page shows the band
+under the IF width and shades it in the spectrum.
 
 
 A station close to the FM threshold (62 kHz

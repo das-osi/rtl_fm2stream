@@ -6,6 +6,7 @@
  *       src/stereo.c src/agc.c src/rds.c src/fir.c src/flacenc.c src/log.c \
  *       $(pkg-config --cflags --libs flac) -lm -o dspbench
  *   ./dspbench recording.bin [seconds] [shift Hz: 0, +-384000 (sign flips) or any (oscillator); default 384000]
+ *              [IF band LO,HI kHz below/above the carrier, e.g. 100,20; default 125,125]
  */
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
@@ -53,12 +54,13 @@ int main(int argc, char **argv)
 	const char *names[7] = { "agc", "channel (decimate + IF)", "demod (atan2 + mpx decim)", "rds", "stereo", "float->int", "flac" };
 	int i;
 
-	if (argc < 2 || !(f = fopen(argv[1], "rb"))) { fprintf(stderr, "usage: dspbench recording.bin [seconds] [shift Hz]\n"); return 1; }
+	if (argc < 2 || !(f = fopen(argv[1], "rb"))) { fprintf(stderr, "usage: dspbench recording.bin [seconds] [shift Hz] [IF band lo,hi kHz]\n"); return 1; }
 	memset(&src, 0, sizeof(src));
 	src.ops = &noop_ops;
 	src.gain_count = 1; src.gains[0] = 280;
 	agc_init(&agc, &src, 1, 280, 402, 1);
 	channel_init(&chan, 250, argc > 3 ? atoi(argv[3]) : 1536000 / 4);
+	if (argc > 4) { int lo, hi; if (sscanf(argv[4], "%d,%d", &lo, &hi) != 2 || channel_set_if_band(&chan, lo, hi)) { fprintf(stderr, "bad IF band\n"); return 1; } chan.xfade = 0; }
 	demod_init(&dem);
 	stereo_init(&st, 50);
 	rds = rds_create(MPX_RATE);

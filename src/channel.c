@@ -52,15 +52,36 @@ static void design_if(float *h, int if_bw_khz)
 	fir_lowpass(h, CHAN_IF_TAPS, if_bw_khz * 500.0 + 10000.0, CHAN_RATE);
 }
 
+int channel_valid_if_half(int khz)
+{
+	return khz == 20 || khz == 30 || khz == 40 || khz == 55 || khz == 75 || khz == 100 || khz == 125;
+}
+
+int channel_set_if_band(struct channel *c, int lo_khz, int hi_khz)
+{
+	size_t n;
+	if (!channel_valid_if_half(lo_khz) || !channel_valid_if_half(hi_khz)) return -1;
+	if (lo_khz == c->if_lo_khz && hi_khz == c->if_hi_khz) return 0;
+	memcpy(c->if_h_old, c->if_h, sizeof(c->if_h));
+	memcpy(c->tab_old_re, c->tab_re, sizeof(c->tab_re));
+	memcpy(c->tab_old_im, c->tab_im, sizeof(c->tab_im));
+	c->if_lo_old = c->if_lo_khz; c->if_hi_old = c->if_hi_khz;
+	design_if(c->if_h, lo_khz + hi_khz);
+	if (hi_khz != lo_khz)
+	{
+		double w = -2 * M_PI * (hi_khz - lo_khz) * 500.0 / CHAN_RATE;
+		for (n = 0; n < CHAN_MAX_OUT + CHAN_IF_TAPS; n++) { c->tab_re[n] = (float) cos(w * (double) n); c->tab_im[n] = (float) sin(w * (double) n); }
+	}
+	c->xfade = c->if_bw_khz ? 1 : 0;		/* no fade at the very first setting */
+	c->if_bw_khz = lo_khz + hi_khz;
+	c->if_lo_khz = lo_khz; c->if_hi_khz = hi_khz;
+	return 0;
+}
+
 int channel_set_if_bandwidth(struct channel *c, int if_bw_khz)
 {
 	if (!channel_valid_if_bandwidth(if_bw_khz)) return -1;
-	if (if_bw_khz == c->if_bw_khz) return 0;
-	memcpy(c->if_h_old, c->if_h, sizeof(c->if_h));
-	design_if(c->if_h, if_bw_khz);
-	c->xfade = c->if_bw_khz ? 1 : 0;		/* no fade at the very first setting */
-	c->if_bw_khz = if_bw_khz;
-	return 0;
+	return channel_set_if_band(c, if_bw_khz / 2, if_bw_khz / 2);
 }
 
 void channel_if_input(const struct channel *c, const float **re, const float **im, int *n)
@@ -102,6 +123,46 @@ static int cmp_float(const void *a, const void *b)
 	return x < y ? -1 : x > y;
 }
 
+/* the power above the floor per bin as it was on the air (the stage-1 filter taken out), and the wanted signal's share */
+static float excess_of(const float *power, float *excess)
+{
+	float sorted[SPEC_N], noise, wanted = 0;
+	int k;
+	prepare_if_h2();
+	memcpy(sorted, power, sizeof(sorted));
+	qsort(sorted, SPEC_N, sizeof(float), cmp_float);
+	noise = sorted[SPEC_N / 5];
+	for (k = 0; k < SPEC_N; k++)
+	{
+		int f = (k - SPEC_N / 2) * SPEC_BIN_HZ;
+		excess[k] = power[k] > noise ? (power[k] - noise) * decim_eq[k] : 0;
+		if (f >= -50000 && f <= 50000) wanted += excess[k];
+	}
+	return wanted;
+}
+
+static int width_index(int bw_khz)
+{
+	int b;
+	for (b = 0; b < CHAN_IF_CHOICES; b++) if (chan_if_bandwidths[b] == bw_khz) return b;
+	return -1;
+}
+
+int channel_band_ok(const float *power, float margin_db, int lo_khz, int hi_khz)
+{
+	float excess[SPEC_N], wanted = excess_of(power, excess), interf = 0;
+	int k, blo = width_index(2 * lo_khz), bhi = width_index(2 * hi_khz);
+	if (blo < 0 || bhi < 0) return 0;
+	if (wanted <= 0) return 1;					/* as channel_auto_if: nothing to protect */
+	for (k = 0; k < SPEC_N; k++)
+	{
+		int f = (k - SPEC_N / 2) * SPEC_BIN_HZ;
+		if (f <= -60000) interf += excess[k] * if_h2[blo][k];		/* a band's edge and skirt on each side are those of the */
+		else if (f >= 60000) interf += excess[k] * if_h2[bhi][k];	/* symmetric filter of twice that half width */
+	}
+	return interf < wanted * powf(10.0f, -margin_db / 10.0f);
+}
+
 int channel_auto_if(const float *power, float margin_db, int *nb_khz, float *nb_db)
 {
 	float sorted[SPEC_N], excess[SPEC_N], noise, wanted = 0, best = 0, margin = powf(10.0f, -margin_db / 10.0f);
@@ -141,6 +202,40 @@ int channel_auto_if(const float *power, float margin_db, int *nb_khz, float *nb_
 		if (interf < wanted * margin) return chan_if_bandwidths[b];
 	}
 	return chan_if_bandwidths[CHAN_IF_CHOICES - 1];
+}
+
+/*
+ * The IF filter over the nout new samples of the stage-1 output (with its history in front). With a
+ * rotation table the input is turned by it and each output back by the value at its newest input sample:
+ * out[i] = sum h[k] x[i+1+k] e^-jw(i+1+k) e^jw(i+TAPS) = sum h[k] e^jw(TAPS-1-k) x[i+1+k], the filter with
+ * its response moved up by w, whatever the phase the table starts with; so it starts anew in each block.
+ */
+static void if_filter(struct channel *c, const float *h, const float *tre, const float *tim, size_t nout, float *ore, float *oim)
+{
+	const float *xr = c->mid_re, *xi = c->mid_im;
+	size_t i;
+	if (tre)
+	{
+		for (i = 0; i < nout + CHAN_IF_TAPS; i++)
+		{
+			c->rot_re[i] = c->mid_re[i] * tre[i] - c->mid_im[i] * tim[i];
+			c->rot_im[i] = c->mid_re[i] * tim[i] + c->mid_im[i] * tre[i];
+		}
+		xr = c->rot_re; xi = c->rot_im;
+		for (i = 0; i < nout; i++)
+		{
+			float yr = dot(h, xr + i + 1, CHAN_IF_TAPS), yi = dot(h, xi + i + 1, CHAN_IF_TAPS);
+			float cr = tre[i + CHAN_IF_TAPS], ci = tim[i + CHAN_IF_TAPS];		/* times its conjugate */
+			ore[i] = yr * cr + yi * ci;
+			oim[i] = yi * cr - yr * ci;
+		}
+		return;
+	}
+	for (i = 0; i < nout; i++)
+	{
+		ore[i] = dot(h, xr + i + 1, CHAN_IF_TAPS);
+		oim[i] = dot(h, xi + i + 1, CHAN_IF_TAPS);
+	}
 }
 
 void channel_process(struct channel *c, const uint8_t *iq, size_t pairs)
@@ -220,27 +315,20 @@ void channel_process(struct channel *c, const uint8_t *iq, size_t pairs)
 	memmove(c->in_re, in_re + pairs - CHAN_DECIM_TAPS, CHAN_DECIM_TAPS * sizeof(float));
 	memmove(c->in_im, in_im + pairs - CHAN_DECIM_TAPS, CHAN_DECIM_TAPS * sizeof(float));
 
-	/* IF filter; after a bandwidth change the old and new filters are cross-faded over this block */
+	/* IF filter; after a change of the band the old and new filters are cross-faded over this block */
 	if (c->xfade)
 	{
 		float step = 1.0f / (float) (nout > 0 ? nout : 1), a = 0;
+		if_filter(c, c->if_h_old, c->if_lo_old != c->if_hi_old ? c->tab_old_re : NULL, c->tab_old_im, nout, c->old_re, c->old_im);
+		if_filter(c, c->if_h, c->if_lo_khz != c->if_hi_khz ? c->tab_re : NULL, c->tab_im, nout, c->out_re, c->out_im);
 		for (i = 0; i < nout; i++, a += step)
 		{
-			ptrdiff_t start = (ptrdiff_t) i + 1 - CHAN_IF_TAPS;
-			c->out_re[i] = (1 - a) * dot(c->if_h_old, mid_re + start, CHAN_IF_TAPS) + a * dot(c->if_h, mid_re + start, CHAN_IF_TAPS);
-			c->out_im[i] = (1 - a) * dot(c->if_h_old, mid_im + start, CHAN_IF_TAPS) + a * dot(c->if_h, mid_im + start, CHAN_IF_TAPS);
+			c->out_re[i] = (1 - a) * c->old_re[i] + a * c->out_re[i];
+			c->out_im[i] = (1 - a) * c->old_im[i] + a * c->out_im[i];
 		}
 		c->xfade = 0;
 	}
-	else
-	{
-		for (i = 0; i < nout; i++)
-		{
-			ptrdiff_t start = (ptrdiff_t) i + 1 - CHAN_IF_TAPS;
-			c->out_re[i] = dot(c->if_h, mid_re + start, CHAN_IF_TAPS);
-			c->out_im[i] = dot(c->if_h, mid_im + start, CHAN_IF_TAPS);
-		}
-	}
+	else if_filter(c, c->if_h, c->if_lo_khz != c->if_hi_khz ? c->tab_re : NULL, c->tab_im, nout, c->out_re, c->out_im);
 	memmove(c->mid_re, mid_re + nout - CHAN_IF_TAPS, CHAN_IF_TAPS * sizeof(float));
 	memmove(c->mid_im, mid_im + nout - CHAN_IF_TAPS, CHAN_IF_TAPS * sizeof(float));
 	c->out_len = (int) nout;

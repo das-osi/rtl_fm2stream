@@ -239,7 +239,7 @@ function afInfo(s) {
   if (a.state === 'waiting' && a.candidates === 0 && !others.length) {
     const rdsOff = !(s.rds && s.rds.synced);
     st = '<span title="The station\'s RDS has not sent a list of alternative frequencies (group 0A) since it was tuned in'
-      + (rdsOff ? '; RDS is not being received at the moment' + (s.if_bandwidth_khz <= 110 ? ' (the ' + s.if_bandwidth_khz + ' kHz IF cuts into it)' : '') : '; some stations send none') + '.">AF: no alternative frequencies known'
+      + (rdsOff ? '; RDS is not being received at the moment' + (Math.min(s.if_below_khz || 125, s.if_above_khz || 125) <= 55 ? ' (the ' + s.if_bandwidth_khz + ' kHz IF cuts into it)' : '') : '; some stations send none') + '.">AF: no alternative frequencies known'
       + (rdsOff ? ' (no RDS reception)' : ' yet') + '</span>';
   }
   else if (a.state === 'waiting' && a.candidates === 0 && held.length)
@@ -279,7 +279,8 @@ function drawSpec(cv, s) {
   const dmin = -45, dmax = Math.max(5, ...sp.db) + 2;
   const x = k => (k - lo) / (hi - lo) * W, y = v => top + (dmax - Math.max(dmin, v)) / (dmax - dmin) * (bot - top);
   g.globalAlpha = 0.16; g.fillStyle = col('--ok');
-  g.fillRect(x(-s.if_bandwidth_khz / 2), top, x(s.if_bandwidth_khz / 2) - x(-s.if_bandwidth_khz / 2), bot - top);
+  const ifLo = s.if_below_khz || s.if_bandwidth_khz / 2, ifHi = s.if_above_khz || s.if_bandwidth_khz / 2;
+  g.fillRect(x(-ifLo), top, x(ifHi) - x(-ifLo), bot - top);
   g.globalAlpha = 1;
   g.beginPath(); g.moveTo(x(lo), bot);
   sp.db.forEach((v, i) => g.lineTo(x(lo + i * sp.step_khz), y(v)));
@@ -312,7 +313,8 @@ async function refresh() {
         + tuneInfo(s) + '</td>'
         + '<td>' + s.listeners + (s.clients.length ? '<div class="dim mono">' + s.clients.map(c => esc(c.peer) + (c.icy ? ' icy' : '') + (c.rec ? ' rec' : '')).join('<br>') + '</div>' : '') + '</td>'
         + '<td>' + f1(s.gain_db) + ' dB' + (s.agc ? '<div class="dim">AGC</div>' : '') + agcNote(s) + '</td>'
-        + '<td>' + s.if_bandwidth_khz + ' kHz' + (s.if_auto ? ' <span class="dim">auto</span>' : '') + nb
+        + '<td>' + s.if_bandwidth_khz + ' kHz' + (s.if_auto ? ' <span class="dim">auto</span>' : '')
+        + (s.if_below_khz !== s.if_above_khz ? '<div class="dim" title="the passband is moved away from the neighbour: narrow on its side, wide on the other (mono)">' + s.if_below_khz + ' below, ' + s.if_above_khz + ' above</div>' : '') + nb
         + (s.spectrum ? '<span class="specslot" data-f="' + (s.home_frequency || s.frequency) + '"></span>' : '') + '</td>'
         + '<td>' + stereoCell(s) + (s.multipath_percent >= 8 ? '<div class="dim">multipath ' + Math.round(s.multipath_percent) + '%</div>' : '') + '</td>'
         + '<td class="num">' + (s.pilot_db > 0 ? '+' : '') + f1(s.pilot_db) + ' dB</td>'
