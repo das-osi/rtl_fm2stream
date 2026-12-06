@@ -16,6 +16,8 @@ h2 { font-size:14px; margin:18px 0 6px; color:var(--dim); text-transform:upperca
 .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap }
 input[type=text] { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); width:7em }
 button { font:inherit; padding:6px 12px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); cursor:pointer }
+select { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); max-width:100% }
+details > summary { cursor:pointer; color:var(--dim); margin:6px 0 }
 button.primary { background:var(--acc); border-color:var(--acc); color:#fff }
 button:disabled { opacity:.5; cursor:default }
 table { border-collapse:collapse; width:100%; font-size:13px }
@@ -108,6 +110,8 @@ function nowShow() {
   const sc = scanStations.find(s => Math.abs(s.mhz - playing) < 0.01);
   const ps = (live && live.rds && live.rds.ps || sc && sc.ps || '').trim();
   $('nowname').textContent = ps + (live && live.frequency !== live.home_frequency ? ' (on ' + f1(live.frequency / 1e6) + ')' : '');
+  const sel = $('scansel');
+  if (sel) sel.value = sc ? String(scanStations.indexOf(sc)) : '';
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function seekUrl(cur, dir) { return '/api/seek?from=' + f1(cur) + '&dir=' + dir; }
@@ -350,6 +354,9 @@ function download(name, text) {
 }
 function plAll() { download('fm_stations.m3u8', m3u8(scanStations)); }
 function plOne(i) { const s = scanStations[i]; download(fileName(f1(s.mhz) + '_' + plName(s)) + '.m3u8', m3u8([s])); }
+/* the dropdown of the scan's stations: choosing one plays it */
+function scanPick() { const i = $('scansel').value; if (i !== '') play(scanStations[+i].mhz); }
+function plSel() { const i = $('scansel').value; if (i !== '') plOne(+i); }
 function mmss(t) { t = Math.max(0, Math.round(t)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); }
 /* progress of a running scan, from the status (also for a scan started on another device) */
 let scanWasRunning = false, scanOwn = false;
@@ -386,8 +393,13 @@ function showScan(d, label) {
     h += '<td><button onclick="play(' + s.mhz + ')">play</button> <button onclick="plOne(' + d.stations.indexOf(s) + ')" title="playlist with this station">m3u8</button></td></tr>';
   }
   scanStations = d.stations;
-  $('scanres').innerHTML = (d.stations.length ? '<div class="row" style="margin:8px 0"><button onclick="plAll()">Download playlist (.m3u8, ' + d.stations.length + ' stations)</button>'
-    + (withRds ? '' : '<span class="dim">names come with "identify stations"; without, they are "FM … MHz"</span>') + '</div>' : '') + h + '</table>';
+  const opts = '<option value="">' + d.stations.length + ' stations: choose one to play</option>' + d.stations.map((s, i) => '<option value="' + i + '">'
+    + f1(s.mhz) + ' MHz' + ((s.ps || '').trim() ? ' · ' + esc(s.ps.trim()) : '') + ' · ' + Math.round(s.above_floor_db) + ' dB over the floor</option>').join('');
+  $('scanres').innerHTML = d.stations.length ? '<div class="row" style="margin:8px 0"><select id="scansel" onchange="scanPick()">' + opts + '</select>'
+    + '<button onclick="plSel()" title="playlist with the chosen station">m3u8</button>'
+    + '<button onclick="plAll()">Download playlist (.m3u8, ' + d.stations.length + ' stations)</button></div>'
+    + (withRds ? '' : '<div class="dim">names come with "identify stations"; without, they are "FM … MHz"</div>')
+    + '<details><summary>all stations with their readings</summary>' + h + '</table></details>' : '';
   nowShow();
 }
 async function loadLastScan() {
