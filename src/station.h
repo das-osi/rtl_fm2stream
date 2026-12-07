@@ -7,6 +7,13 @@
  *
  * One DSP thread per station processes the chunks of both chains; the HTTP
  * thread opens and closes the sticks (see the hand-over fields in struct af).
+ *
+ * Sharing: a station with AF following whose programme (PI) an older one with
+ * AF following already receives takes that one's output instead (its "lead"):
+ * the two audio streams are aligned and cross-faded like at an AF switch, then
+ * its own sticks are given back. It keeps its own encoder, listeners and home
+ * frequency; the lead lives on while a follower has listeners, and when the
+ * lead fails or stops carrying the programme, the followers end too.
  */
 #ifndef STATION_H
 #define STATION_H
@@ -146,7 +153,7 @@ struct station
 	pthread_cond_t qc;
 	struct rx rx[2];
 	int act;						/* rx[act] feeds the output; rx[!act] is the AF probe when it has a device */
-	struct device *release[2];		/* receivers the DSP thread is done with; the HTTP thread closes them */
+	struct device *release[4];		/* receivers the DSP thread is done with; the HTTP thread closes them */
 	int nrelease;
 	struct af af;
 	/* output: frames of rx[act]'s ring -> FLAC */
@@ -155,6 +162,22 @@ struct station
 	struct { int active, from, to, len; int64_t k; uint64_t start; } xf;	/* cross-fade: frame i of rx[from] = frame i + k of rx[to] */
 	struct flacenc *enc;
 	int32_t pcm[2 * 1024];
+	/* the output as encoded (for stations that share this one's reception) */
+	float *oring;					/* RX_RING_FRAMES frames, L,R */
+	uint64_t oproduced;				/* frames written to it (atomic: the followers' DSP threads read it) */
+	/* sharing, as the follower: lead, follow_req and share_pi are set by the HTTP thread (under qm) */
+	struct station *lead;			/* the station whose output this one sends, NULL = its own */
+	int follow_req;					/* HTTP -> DSP: switch over to lead's output */
+	int following;					/* DSP: switched over, the own sticks given back */
+	uint16_t share_pi;				/* the programme it was shared for */
+	int share_bad_s;				/* (HTTP) seconds the lead has had another PI */
+	uint64_t lead_pos;				/* next frame of lead->oring */
+	struct { int active, len, aligned; int64_t k; uint64_t start; float score, lead_ms; } fx;	/* own rx[act] frame i = lead frame i + k */
+	double follow_second_at;
+	double follow_until, follow_try_at;	/* the alignment is tried until then (then: without), next try */
+	/* as the lead (HTTP thread) */
+	int nfollowers;
+	uint32_t followers_home[MAX_STATIONS];
 	/* the RDS texts of the programme, kept across a change of frequency until the new one has its own */
 	char text_ps[RDS_PS_LEN * 3 + 1], text_rt[RDS_RT_LEN * 3 + 1];
 	uint16_t text_pi;

@@ -896,9 +896,12 @@ void af_json(struct station *s, struct jbuf *j)
 #define AL_MIN_SCORE	0.5f
 #define AL_MIN_RMS		0.003f		/* -50 dBFS (L+R): quieter than that, there is nothing to correlate */
 
-static inline float mono(const struct rx *r, uint64_t i) { const float *p = r->ring + 2 * (i % RX_RING_FRAMES); return p[0] + p[1]; }
+/* an audio ring as the alignment sees it: a receiver chain's, or a station's output (sharing) */
+struct aring { const float *ring; uint64_t produced, tuned_at; };
 
-static float mono8(const struct rx *r, uint64_t i0)
+static inline float mono(const struct aring *r, uint64_t i) { const float *p = r->ring + 2 * (i % RX_RING_FRAMES); return p[0] + p[1]; }
+
+static float mono8(const struct aring *r, uint64_t i0)
 {
 	float v = 0;
 	int q;
@@ -906,7 +909,7 @@ static float mono8(const struct rx *r, uint64_t i0)
 	return v * (1.0f / AL_DEC);
 }
 
-int af_align(const struct rx *a, const struct rx *b, int64_t *k_out, float *score_out, float *lead_ms)
+static int align_rings(const struct aring *a, const struct aring *b, int64_t *k_out, float *score_out, float *lead_ms)
 {
 	uint64_t aend = a->produced, bend = b->produced, a0, b0, i0;
 	const int ny = AL_W + 2 * AL_L;
@@ -966,4 +969,16 @@ out:
 	free(xr);
 	free(ey);
 	return rc;
+}
+
+int af_align(const struct rx *a, const struct rx *b, int64_t *k_out, float *score_out, float *lead_ms)
+{
+	struct aring x = { a->ring, a->produced, a->tuned_at }, y = { b->ring, b->produced, b->tuned_at };
+	return align_rings(&x, &y, k_out, score_out, lead_ms);
+}
+
+int af_align_ring(const struct rx *a, const float *ring, uint64_t produced, int64_t *k_out, float *score_out, float *lead_ms)
+{
+	struct aring x = { a->ring, a->produced, a->tuned_at }, y = { ring, produced, 0 };
+	return align_rings(&x, &y, k_out, score_out, lead_ms);
 }

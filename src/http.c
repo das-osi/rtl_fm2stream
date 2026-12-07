@@ -120,23 +120,118 @@ static void end_timed_streams(void)
  */
 static struct station *station_find(uint32_t freq, int no_af)
 {
+	int i, pass;
+	for (pass = 0; pass < 2; pass++)		/* a station with its own reception first, then one sharing another's */
+		for (i = 0; i < MAX_STATIONS; i++)
+		{
+			struct station *s = &H.stations[i];
+			if (!H.active[i] || (pass == 0) != (s->lead == NULL)) continue;
+			if (no_af ? (s->freq == freq && !s->cfg.af) : (s->freq == freq || (s->cfg.af && s->home_freq == freq))) return s;
+		}
+	return NULL;
+}
+
+/* --- sharing (see station.h): a station whose programme an older one already receives takes its output --- */
+
+static uint16_t station_pi(struct station *s)
+{
+	uint16_t pi;
+	pthread_mutex_lock(&s->hm);
+	pi = s->text_pi;
+	pthread_mutex_unlock(&s->hm);
+	return pi;
+}
+
+/* someone listens to it, or to a station that sends its output */
+static int station_listened(struct station *s)
+{
+	int i;
+	if (s->nclients) return 1;
+	for (i = 0; i < MAX_STATIONS; i++)
+		if (H.active[i] && H.stations[i].lead == s && H.stations[i].nclients) return 1;
+	return 0;
+}
+
+static void station_destroy(struct station *s);
+
+/* the stations sending s's output end with it; their listeners are told why */
+static void drop_followers(struct station *s, const char *why)
+{
 	int i;
 	for (i = 0; i < MAX_STATIONS; i++)
 	{
-		struct station *s = &H.stations[i];
-		if (!H.active[i]) continue;
-		if (no_af ? (s->freq == freq && !s->cfg.af) : (s->freq == freq || (s->cfg.af && s->home_freq == freq))) return s;
+		struct station *f = &H.stations[i];
+		struct client *c, *next;
+		if (!H.active[i] || f->lead != s) continue;
+		LOGI("station %.1f MHz: %s", f->home_freq / 1e6, why);
+		for (c = H.clients; c; c = next) { next = c->gnext; if (c->station == f) client_close(c, why); }
+		station_destroy(f);
 	}
-	return NULL;
 }
 
 static void station_destroy(struct station *s)
 {
 	struct device *d = station_device(s);
-	int i = (int) (s - H.stations);
+	struct station *lead = s->lead;
+	int i = (int) (s - H.stations), k;
+	if (s->nfollowers) drop_followers(s, "the station whose reception it shared has stopped");
 	station_stop(s);
 	if (d) device_release(d);
 	H.active[i] = 0;
+	if (lead)
+	{
+		for (k = 0; k < lead->nfollowers && lead->followers_home[k] != s->home_freq; k++) ;
+		if (k < lead->nfollowers) { lead->followers_home[k] = lead->followers_home[lead->nfollowers - 1]; lead->nfollowers--; }
+	}
+}
+
+#define SHARE_AFTER_S		3.0		/* a station shares only after this long (the lead's output ring must hold 2.5 s for the alignment) */
+#define SHARE_BAD_S			10		/* the lead with another PI this long: the follower ends (its players reconnect to a station of their own) */
+
+/* once a second */
+static void share_check(void)
+{
+	int i, j;
+	double now = now_s();
+	for (i = 0; i < MAX_STATIONS; i++)
+	{
+		struct station *f = &H.stations[i], *lead = NULL;
+		uint16_t pi;
+		if (!H.active[i]) continue;
+		if (f->lead)
+		{
+			/* the lead still on the programme? */
+			if (station_pi(f->lead) == f->share_pi) f->share_bad_s = 0;
+			else if (++f->share_bad_s >= SHARE_BAD_S)
+			{
+				struct client *c, *next;
+				LOGI("station %.1f MHz: the %.1f MHz station whose reception it shared carries another programme now", f->home_freq / 1e6, f->lead->home_freq / 1e6);
+				for (c = H.clients; c; c = next) { next = c->gnext; if (c->station == f) client_close(c, "programme changed, reconnect"); }
+				station_destroy(f);
+			}
+			continue;
+		}
+		/* only between stations that follow their programme (af=0 asks for a frequency), with a receiver, settled */
+		if (!f->cfg.af || f->nfollowers || !station_device(f) || now - f->started_at < SHARE_AFTER_S) continue;
+		if (!(pi = station_pi(f))) continue;
+		for (j = 0; j < MAX_STATIONS; j++)
+		{
+			struct station *l = &H.stations[j];
+			if (j == i || !H.active[j] || l->lead || !l->cfg.af || !station_device(l) || l->started_at >= f->started_at || now - l->started_at < SHARE_AFTER_S) continue;
+			if (station_pi(l) == pi) { lead = l; break; }
+		}
+		if (!lead) continue;
+		LOGI("station %.1f MHz: the %.1f MHz station already receives this programme (PI %04X): taking its audio, which frees a stick", f->home_freq / 1e6,
+				lead->home_freq / 1e6, pi);
+		pthread_mutex_lock(&f->qm);
+		f->lead = lead;
+		f->share_pi = pi;
+		f->share_bad_s = 0;
+		f->follow_req = 1;
+		pthread_cond_signal(&f->qc);
+		pthread_mutex_unlock(&f->qm);
+		if (lead->nfollowers < MAX_STATIONS) lead->followers_home[lead->nfollowers++] = f->home_freq;
+	}
 }
 
 /* --- AF: spare receivers for the stations' checks --- */
@@ -144,7 +239,7 @@ static void station_destroy(struct station *s)
 /* close what the DSP threads are done with */
 static void af_close_released(struct station *s)
 {
-	struct device *rel[2];
+	struct device *rel[4];
 	int n, i;
 	pthread_mutex_lock(&s->qm);
 	n = s->nrelease;
@@ -179,7 +274,7 @@ static void af_broker(void)
 		d = device_try_acquire();
 		p = &s->rx[!s->act];
 		pthread_mutex_lock(&s->qm);
-		if (d && !p->dev)
+		if (d && !p->dev && !s->lead)		/* (a station that shares another's reception checks nothing itself) */
 		{
 			p->dev = d;
 			d->rx = p;
@@ -237,7 +332,7 @@ static struct station *station_find_idle(void)
 	struct station *idle = NULL;
 	int i;
 	for (i = 0; i < MAX_STATIONS; i++)
-		if (H.active[i] && H.stations[i].nclients == 0 && (!idle || H.stations[i].idle_since < idle->idle_since))
+		if (H.active[i] && station_device(&H.stations[i]) && !station_listened(&H.stations[i]) && (!idle || H.stations[i].idle_since < idle->idle_since))
 			idle = &H.stations[i];
 	return idle;
 }
@@ -256,6 +351,7 @@ static struct station *station_create(uint32_t freq, const struct station_config
 		{
 			d = station_device(idle);
 			LOGI("station %.1f MHz has no listeners, giving %s to %.1f MHz", idle->freq / 1e6, d->name, freq / 1e6);
+			if (idle->nfollowers) drop_followers(idle, "the station whose reception it shared has stopped");
 			station_stop(idle);
 			H.active[idle - H.stations] = 0;
 		}
@@ -280,17 +376,19 @@ static void reap_idle_stations(void)
 	{
 		struct station *s = &H.stations[i];
 		if (!H.active[i]) continue;
-		if (s->nclients == 0 && now - s->idle_since > H.cfg.idle_timeout_s)
+		if (!station_listened(s) && now - s->idle_since > H.cfg.idle_timeout_s)
 		{
-			LOGI("station %.1f MHz idle for %.0f s, releasing %s", s->freq / 1e6, H.cfg.idle_timeout_s, station_device(s)->name);
+			if (station_device(s)) LOGI("station %.1f MHz idle for %.0f s, releasing %s", s->freq / 1e6, H.cfg.idle_timeout_s, station_device(s)->name);
+			else LOGI("station %.1f MHz idle for %.0f s", s->home_freq / 1e6, H.cfg.idle_timeout_s);
 			station_destroy(s);
 		}
-		else if (now - station_rx(s)->last_chunk_at > RECEIVER_TIMEOUT_S)
+		else if (!s->following && now - station_rx(s)->last_chunk_at > RECEIVER_TIMEOUT_S)
 		{
 			/* the stick stopped delivering (unplugged, USB error): drop the listeners so their players
 			 * reconnect, and close the receiver so the next request opens it afresh */
 			struct client *c, *next;
-			LOGE("station %.1f MHz: no samples from %s for %.0f s, receiver failed", s->freq / 1e6, station_device(s)->name, RECEIVER_TIMEOUT_S);
+			LOGE("station %.1f MHz: no samples from %s for %.0f s, receiver failed", s->freq / 1e6, station_device(s) ? station_device(s)->name : "its receiver", RECEIVER_TIMEOUT_S);
+			if (s->nfollowers) drop_followers(s, "receiver failed");
 			for (c = H.clients; c; c = next) { next = c->gnext; if (c->station == s) client_close(c, "receiver failed"); }
 			station_destroy(s);
 		}
@@ -728,6 +826,7 @@ static void *http_thread(void *arg)
 		end_timed_streams();
 		reap_idle_stations();
 		af_broker();
+		share_check();
 		if (stations_alive()) watchdog_kick();
 	}
 	return NULL;

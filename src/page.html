@@ -313,7 +313,9 @@ async function refresh() {
     for (const s of d.stations) {
       const nb = (s.neighbours || []).length ? '<div class="dim" title="stations next to this one, level against it">' + s.neighbours.slice(0, 3).map(n => f1(n.mhz) + ' ' + (n.db > 0 ? '+' : '') + Math.round(n.db) + ' dB').join(' · ') + '</div>' : '';
       const home = s.home_frequency || s.frequency;
-      h += '<tr><td class="mono"><b>' + f1(s.frequency / 1e6) + '</b>' + (home !== s.frequency ? '<div class="dim">from ' + f1(home / 1e6) + '</div>' : '') + '<div class="dim">' + esc(s.device) + '</div>'
+      const share = s.shared_from_mhz ? '<div class="dim" title="the same programme: this stream sends that station\'s audio, its own stick is free">' + (s.sharing === 'on' ? 'shares' : 'switching to') + ' the ' + f1(s.shared_from_mhz) + ' MHz station\'s receiver</div>'
+        : (s.shared_to_mhz && s.shared_to_mhz.length ? '<div class="dim" title="stations with the same programme send this one\'s audio">also feeds ' + s.shared_to_mhz.map(f1).join(', ') + '</div>' : '');
+      h += '<tr><td class="mono"><b>' + f1(s.frequency / 1e6) + '</b>' + (home !== s.frequency ? '<div class="dim">from ' + f1(home / 1e6) + '</div>' : '') + '<div class="dim">' + esc(s.device) + '</div>' + share
         + tuneInfo(s) + '</td>'
         + '<td>' + s.listeners + (s.clients.length ? '<div class="dim mono">' + s.clients.map(c => esc(c.peer) + (c.icy ? ' icy' : '') + (c.rec ? ' rec' : '')).join('<br>') + '</div>' : '') + '</td>'
         + '<td>' + f1(s.gain_db) + ' dB' + (s.agc ? '<div class="dim">AGC</div>' : '') + agcNote(s) + '</td>'

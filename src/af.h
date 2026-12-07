@@ -137,4 +137,6 @@ const char *af_state_name(int state);
  * enough audio yet.
  */
 int af_align(const struct rx *a, const struct rx *b, int64_t *k, float *score, float *lead_ms);
+/* the same against another station's output ring (RX_RING_FRAMES frames, produced so far) */
+int af_align_ring(const struct rx *a, const float *ring, uint64_t produced, int64_t *k, float *score, float *lead_ms);
 #endif

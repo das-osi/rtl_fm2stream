@@ -337,6 +337,25 @@ programme, not lined up), and for a cross-fade the audio offset and the
 correlation found, for a retune the length of the pause, `gap_s`). The log has a line for every switch; `-v`
 adds every measurement.
 
+Two stations with AF following that turn out to carry the same programme
+(the same PI, 3 s or more after both started; say `/stream/100.8.flac` in a
+player and `/stream/93.8.flac` started on the page, which then moved to
+100.8 as well) share one stick: the newer one aligns its audio with the
+older one's output and cross-fades onto it as at an AF switch (or, when
+the audio cannot be lined up within 10 s, cuts over in 50 ms), then gives
+its own stick back. It keeps its URL, its listeners and its stream; AF
+following is the older one's business from then on, for both. The older
+one runs as long as either has listeners; when its receiver fails, or it
+carries another programme for 10 s, the sharing stations end with it (their
+players reconnect and get a station of their own). Stations with `af=0`
+never share. Status: `shared_from_mhz` and `sharing` (`switching` or `on`)
+on the sharing station, which shows the older one's reception, and
+`shared_to_mhz` on the older one; the page says "shares the … MHz
+station's receiver" and "also feeds …". Tested with two recordings of one
+programme, 250 ms apart (`tools/synth_af.py --delay-ms 250`, band mode):
+"aligned: it ran 250 ms behind, correlation 1.00", and `tools/af_check.py`
+finds the stream without a jump across the switch.
+
 ### Log
 
 The service log (journal) reports, per station: start with IF bandwidth

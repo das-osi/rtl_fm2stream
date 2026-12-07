@@ -12,7 +12,8 @@ src/devices.c/h     registry of receivers (sticks or replay files); sticks are e
 src/source.h        source interface (start/stop/set_freq/set_gain/close, IQ callback)
 src/source_rtlsdr.c librtlsdr async reader, tune offset and tuner filter per station, manual gain, gain table
 src/source_file.c   real-time paced loop replay of rtl_sdr recordings; PATH@MHZ: a band of them that receivers tune between
-src/station.c/h     one station = up to two receiver chains (struct rx) + DSP thread + output (cross-fade, mute) + FLAC encoder + clients
+src/station.c/h     one station = up to two receiver chains (struct rx) + DSP thread + output (cross-fade, mute) + FLAC encoder + clients;
+                    the output ring and follow_*: a station sending another one's output (same programme, one stick)
 src/af.c/h          AF following: the check on a spare stick, the single-stick search, the audio alignment
 src/fft.c/h         radix-2 complex FFT (the alignment's cross-correlation)
 src/channel.c/h     u8 IQ 1.536 MS/s -> complex 384 kHz, IF filter (two FIR stages)
@@ -22,7 +23,7 @@ src/agc.c/h         software AGC on the ADC histogram
 src/rds.c/h         RDS decoder (from the rtl_fm_streamer work; soft-decision block repair)
 src/flacenc.c/h     libFLAC stream encoder wrapper (header kept for late joiners)
 src/broadcast.c/h   refcounted buffers, per-client queues, ICY metadata insertion
-src/http.c/h        epoll HTTP server thread, routes, station lookup/creation, idle reaping
+src/http.c/h        epoll HTTP server thread, routes, station lookup/creation, idle reaping, share_check (who shares whose reception)
 src/watchdog.c/h    systemd's service watchdog (sd_notify READY=1 / WATCHDOG=1 over $NOTIFY_SOCKET, no libsystemd)
 src/json.c/h        tiny JSON writer
 src/fir.c/h         windowed-sinc FIR design (Hamming / Blackman)

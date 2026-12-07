@@ -478,7 +478,7 @@ void station_release_rx(struct station *s, struct rx *r)
 	if (r->dev)
 	{
 		r->dev->rx = NULL;
-		if (s->nrelease < 2) s->release[s->nrelease++] = r->dev;
+		if (s->nrelease < 4) s->release[s->nrelease++] = r->dev;
 		r->dev = NULL;
 		r->qr = r->qw = r->qcount = 0;
 	}
@@ -800,12 +800,122 @@ static void auto_offset_second(struct station *s, struct rx *r)
 static void emit(struct station *s, const float *lr, int n, float gain)
 {
 	int i;
+	uint64_t p = s->oproduced;
 	for (i = 0; i < 2 * n; i++)
 	{
 		float v = lr[i] * gain * 32767.0f;
 		s->pcm[i] = v > 32767.0f ? 32767 : (v < -32768.0f ? -32768 : (int32_t) v);
+		s->oring[2 * ((p + (uint64_t) (i >> 1)) % RX_RING_FRAMES) + (i & 1)] = lr[i] * gain;
 	}
+	__atomic_store_n(&s->oproduced, p + (uint64_t) n, __ATOMIC_RELEASE);		/* the frames first, then the count */
 	flacenc_process(s->enc, s->pcm, n);
+}
+
+/* --- sharing: sending another station's output (see station.h) --- */
+
+#define SHARE_XF_FRAMES		4096		/* cross-fade onto the lead's audio, 85 ms */
+#define SHARE_CUT_FRAMES	2400		/* ... when it could not be aligned: 50 ms */
+#define SHARE_ALIGN_S		10.0		/* how long the alignment is tried */
+
+/* the switch-over: once AF following is quiet, the own audio is aligned with the lead's output and
+   cross-faded onto it (output_pump); AF following is the lead's business from now on */
+static void follow_start(struct station *s)
+{
+	struct station *L = s->lead;
+	struct rx *r = station_rx(s);
+	uint64_t lp = __atomic_load_n(&L->oproduced, __ATOMIC_ACQUIRE);
+	int64_t k = 0;
+	float score = 0, lead_ms = 0;
+	int rc;
+	double now = now_s();
+
+	if (s->fx.active || s->xf.active) return;
+	if (s->af.state == AF_XFADE || s->af.state == AF_HUNT_FADE || s->af.state == AF_HUNT || s->af.state == AF_HUNT_SETTLE) return;
+	if (s->af.state != AF_OFF)
+	{
+		pthread_mutex_lock(&s->qm);
+		s->af.want_probe = 0;
+		pthread_mutex_unlock(&s->qm);
+		if (s->rx[!s->act].dev) station_release_rx(s, &s->rx[!s->act]);
+		s->af.state = AF_OFF;
+		s->follow_until = now + SHARE_ALIGN_S;
+	}
+	if (r->skip || r->fresh || now < s->follow_try_at) return;
+	rc = af_align_ring(r, L->oring, lp, &k, &score, &lead_ms);
+	if (rc != 0 && now < s->follow_until) { s->follow_try_at = now + (rc == -3 ? 0.1 : 0.5); return; }
+	if (rc == 0) { s->fx.aligned = 1; s->fx.len = SHARE_XF_FRAMES; }
+	else
+	{
+		/* nothing to line up (quiet, or no match): on from the lead's newest audio */
+		s->fx.aligned = 0;
+		s->fx.len = SHARE_CUT_FRAMES;
+		k = (int64_t) lp - SHARE_CUT_FRAMES - (int64_t) s->out_pos;
+	}
+	s->fx.k = k;
+	s->fx.start = s->out_pos;
+	s->fx.score = score;
+	s->fx.lead_ms = lead_ms;
+	s->fx.active = 1;
+}
+
+/* the cross-fade is through: from now on the lead's output, and the own sticks go back */
+static void follow_done(struct station *s, uint64_t lead_pos)
+{
+	char names[200];
+	int i;
+	names[0] = 0;
+	for (i = 0; i < 2; i++)
+		if (s->rx[i].dev)
+		{
+			snprintf(names + strlen(names), sizeof(names) - strlen(names), "%s%s", names[0] ? ", " : "", s->rx[i].dev->name);
+			station_release_rx(s, &s->rx[i]);
+		}
+	s->fx.active = 0;
+	s->lead_pos = lead_pos;
+	s->following = 1;
+	if (s->fx.aligned)
+		LOGI("%.1f MHz: sends the audio of the %.1f MHz station now (aligned: it ran %.0f ms %s, correlation %.2f); %s given back", s->home_freq / 1e6,
+				s->lead->home_freq / 1e6, fabs(s->fx.lead_ms), s->fx.lead_ms >= 0 ? "ahead" : "behind", s->fx.score, names[0] ? names : "nothing");
+	else LOGI("%.1f MHz: sends the audio of the %.1f MHz station now (could not be aligned); %s given back", s->home_freq / 1e6, s->lead->home_freq / 1e6,
+				names[0] ? names : "nothing");
+}
+
+/* the lead's output as it comes */
+static void follow_pump(struct station *s)
+{
+	struct station *L = s->lead;
+	for (;;)
+	{
+		uint64_t lp = __atomic_load_n(&L->oproduced, __ATOMIC_ACQUIRE);
+		int64_t n = (int64_t) (lp - s->lead_pos);
+		int pos;
+		if (n <= 0) return;
+		if (n > RX_RING_FRAMES - 4096) { s->lead_pos = lp - 4096; continue; }	/* fell behind (cannot happen): never read overwritten audio */
+		pos = (int) (s->lead_pos % RX_RING_FRAMES);
+		if (n > 1024) n = 1024;
+		if (n > RX_RING_FRAMES - pos) n = RX_RING_FRAMES - pos;
+		emit(s, L->oring + 2 * pos, (int) n, 1.0f);
+		s->lead_pos += (uint64_t) n;
+	}
+}
+
+/* once a second: the lead's frequency and texts */
+static void follow_second(struct station *s)
+{
+	struct station *L = s->lead;
+	char ps[sizeof(s->text_ps)], rt[sizeof(s->text_rt)];
+	uint16_t pi;
+	s->freq = L->freq;
+	pthread_mutex_lock(&L->hm);
+	pi = L->text_pi;
+	memcpy(ps, L->text_ps, sizeof(ps));
+	memcpy(rt, L->text_rt, sizeof(rt));
+	pthread_mutex_unlock(&L->hm);
+	pthread_mutex_lock(&s->hm);
+	s->text_pi = pi;
+	memcpy(s->text_ps, ps, sizeof(ps));
+	memcpy(s->text_rt, rt, sizeof(rt));
+	pthread_mutex_unlock(&s->hm);
 }
 
 #define MUTE_STEP	(1.0f / 1024.0f)	/* fade out/in over 21 ms */
@@ -813,9 +923,37 @@ static void emit(struct station *s, const float *lr, int n, float gain)
 static void output_pump(struct station *s)
 {
 	float buf[2 * 1024];
+	if (s->following) { follow_pump(s); return; }
 	for (;;)
 	{
-		if (s->xf.active)
+		if (s->fx.active)
+		{
+			/* onto the lead's output: frame i of the own chain = frame i + k of the lead's */
+			struct rx *a = station_rx(s);
+			const float *lr = s->lead->oring;
+			uint64_t lp = __atomic_load_n(&s->lead->oproduced, __ATOMIC_ACQUIRE);
+			uint64_t i = s->out_pos, end = s->fx.start + (uint64_t) s->fx.len, bi = (uint64_t) ((int64_t) i + s->fx.k);
+			int64_t na, nb, n;
+			int j;
+			if (i >= end) { follow_done(s, bi); follow_pump(s); return; }
+			na = (int64_t) (a->produced - i);
+			nb = lp > bi ? (int64_t) (lp - bi) : 0;
+			n = (int64_t) (end - i);
+			if (na < n) n = na;
+			if (nb < n) n = nb;
+			if (n > 1024) n = 1024;
+			if (n <= 0) return;			/* the lead's audio runs late: wait for it */
+			for (j = 0; j < n; j++)
+			{
+				const float *pa = a->ring + 2 * ((i + (uint64_t) j) % RX_RING_FRAMES), *pb = lr + 2 * ((bi + (uint64_t) j) % RX_RING_FRAMES);
+				float g = 0.5f - 0.5f * cosf((float) M_PI * (float) (i + (uint64_t) j - s->fx.start) / (float) s->fx.len);
+				buf[2 * j] = pa[0] + g * (pb[0] - pa[0]);
+				buf[2 * j + 1] = pa[1] + g * (pb[1] - pa[1]);
+			}
+			s->out_pos += (uint64_t) n;
+			emit(s, buf, (int) n, 1.0f);
+		}
+		else if (s->xf.active)
 		{
 			struct rx *a = &s->rx[s->xf.from], *b = &s->rx[s->xf.to];
 			uint64_t i = s->out_pos, end = s->xf.start + (uint64_t) s->xf.len, bi = (uint64_t) ((int64_t) i + s->xf.k);
@@ -905,16 +1043,29 @@ static void *dsp_thread(void *arg)
 
 	while (s->running)
 	{
-		size_t len;
+		size_t len = 0;
 		struct rx *r;
-		int probe_result, give_up;
+		int probe_result, give_up, follow;
 
 		pthread_mutex_lock(&s->qm);
 		while (s->running && s->rx[0].qcount == 0 && s->rx[1].qcount == 0 && !s->af.probe_result && !s->af.give_up)
+		{
+			if (s->lead)
+			{
+				/* sharing: the lead's audio comes without a wake-up; looked for every 20 ms */
+				struct timespec ts;
+				clock_gettime(CLOCK_REALTIME, &ts);
+				ts.tv_nsec += 20000000;
+				if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
+				pthread_cond_timedwait(&s->qc, &s->qm, &ts);
+				break;
+			}
 			pthread_cond_wait(&s->qc, &s->qm);
+		}
 		if (!s->running) { pthread_mutex_unlock(&s->qm); break; }
 		probe_result = s->af.probe_result; s->af.probe_result = 0;
 		give_up = s->af.give_up; s->af.give_up = 0;
+		follow = s->follow_req && !s->following;
 		r = s->rx[s->act].qcount ? &s->rx[s->act] : (s->rx[!s->act].qcount ? &s->rx[!s->act] : NULL);
 		if (r)
 		{
@@ -926,10 +1077,26 @@ static void *dsp_thread(void *arg)
 		pthread_mutex_unlock(&s->qm);
 		s->dsp_beat++;
 		if (probe_result || give_up) af_events(s, probe_result, give_up);
-		if (!r) continue;
+		if (s->following)
+		{
+			double w1 = now_s();
+			output_pump(s);
+			if (w1 >= s->follow_second_at)
+			{
+				double t1 = thread_cpu_s();
+				s->follow_second_at = w1 + 1.0;
+				s->cpu_percent = 100.0 * (t1 - t0) / (w1 - w0 + 1e-9);
+				t0 = t1; w0 = w1;
+				s->seconds++;
+				follow_second(s);
+			}
+			continue;
+		}
+		if (follow) follow_start(s);
+		if (!r) { if (s->fx.active) output_pump(s); continue; }
 
 		rx_process(s, r, chunk, len);
-		af_chunk(s, r);
+		af_chunk(s, r);				/* (a search under way when sharing begins finishes first; see follow_start) */
 		output_pump(s);
 
 		if (r == station_rx(s) && ++active_chunks % 94 == 0)		/* once a second */
@@ -939,10 +1106,10 @@ static void *dsp_thread(void *arg)
 			t0 = t1; w0 = w1;
 			s->seconds++;
 			if (r->st.warm >= 3 && !r->skip && !r->fresh) agc_quality(&r->agc, r->st.n21_db);
-			if (s->af.state < AF_HUNT_FADE && s->af.state != AF_XFADE) auto_offset_second(s, r);
+			if (!s->lead && s->af.state < AF_HUNT_FADE && s->af.state != AF_XFADE) auto_offset_second(s, r);
 			update_texts(s);
 			log_state(s, w1);
-			af_second(s);
+			if (s->af.state != AF_OFF) af_second(s);
 		}
 	}
 	free(chunk);
@@ -1071,7 +1238,8 @@ int station_start(struct station *s, struct device *dev, uint32_t freq, const st
 	s->out_gain = s->out_target = 1.0f;
 
 	if (cfg->dump_mpx) s->dump = fopen(cfg->dump_mpx, "wb");
-	if (rx_alloc(s, &s->rx[0]) || rx_alloc(s, &s->rx[1])) { LOGE("station %u: out of resources", freq); return -1; }
+	s->oring = calloc((size_t) RX_RING_FRAMES * 2, sizeof(float));
+	if (!s->oring || rx_alloc(s, &s->rx[0]) || rx_alloc(s, &s->rx[1])) { LOGE("station %u: out of resources", freq); return -1; }
 	s->enc = flacenc_create(cfg->flac_level, cfg->flac_blocksize, on_flac, s);
 	if (!s->enc) { LOGE("station %u: out of resources", freq); return -1; }
 
@@ -1099,7 +1267,7 @@ int station_start(struct station *s, struct device *dev, uint32_t freq, const st
 void station_stop(struct station *s)
 {
 	struct client *c;
-	struct device *close_these[4];
+	struct device *close_these[6];
 	int nclose = 0, i;
 
 	/* stop every receiver first, so that no callback can come in any more */
@@ -1125,12 +1293,14 @@ void station_stop(struct station *s)
 	flacenc_destroy(s->enc);
 	rx_free(&s->rx[0]);
 	rx_free(&s->rx[1]);
+	free(s->oring);
 	if (s->flac_header) sbuf_unref(s->flac_header);
 	pthread_mutex_destroy(&s->qm);
 	pthread_cond_destroy(&s->qc);
 	pthread_mutex_destroy(&s->hm);
 	pthread_mutex_destroy(&s->cm);
-	if (s->home_freq != s->freq) LOGI("station %.1f MHz (on %.1f MHz) stopped (%u s, %d AF switch%s)", s->home_freq / 1e6, s->freq / 1e6, s->seconds,
+	if (s->following) LOGI("station %.1f MHz (sending the %.1f MHz station's audio) stopped (%u s)", s->home_freq / 1e6, s->lead->home_freq / 1e6, s->seconds);
+	else if (s->home_freq != s->freq) LOGI("station %.1f MHz (on %.1f MHz) stopped (%u s, %d AF switch%s)", s->home_freq / 1e6, s->freq / 1e6, s->seconds,
 			s->af.switches, s->af.switches == 1 ? "" : "es");
 	else LOGI("station %.1f MHz stopped (%u s, %u chunks dropped)", s->freq / 1e6, s->seconds, s->rx[0].chunk_drops + s->rx[1].chunk_drops);
 	memset(s, 0, sizeof(*s));
@@ -1187,7 +1357,8 @@ double station_latency_ms(struct station *s)
 void station_json(struct station *s, struct jbuf *j)
 {
 	struct rds_info info;
-	struct rx *r = station_rx(s);
+	struct station *src = s->following ? s->lead : s;		/* sharing: the reception is the lead's */
+	struct rx *r = station_rx(src);
 	struct device *d = r->dev;
 	char pi[16];
 	int i;
@@ -1197,10 +1368,22 @@ void station_json(struct station *s, struct jbuf *j)
 
 	rds_get(r->rds, &info);
 	jb_obj_begin(j);
-	jb_key(j, "frequency"); jb_int(j, s->freq);
+	jb_key(j, "frequency"); jb_int(j, src->freq);
 	jb_key(j, "home_frequency"); jb_int(j, s->home_freq);
 	jb_key(j, "device"); jb_str(j, d ? d->name : "");
 	jb_key(j, "listeners"); jb_int(j, s->nclients);
+	if (s->lead)
+	{
+		/* sends the output of the station that already received its programme (or is switching over to it) */
+		jb_key(j, "shared_from_mhz"); jb_num(j, s->lead->home_freq / 1e6);
+		jb_key(j, "sharing"); jb_str(j, s->following ? "on" : "switching");
+	}
+	if (s->nfollowers)
+	{
+		jb_key(j, "shared_to_mhz"); jb_arr_begin(j);
+		for (i = 0; i < s->nfollowers; i++) jb_num(j, s->followers_home[i] / 1e6);
+		jb_arr_end(j);
+	}
 	jb_key(j, "uptime_s"); jb_num(j, up);
 	jb_key(j, "gain_db"); jb_num(j, agc_gain(&r->agc) / 10.0);
 	jb_key(j, "agc"); jb_bool(j, r->agc.enabled);
@@ -1248,7 +1431,7 @@ void station_json(struct station *s, struct jbuf *j)
 	for (i = 0; i < r->nb_count && i < WIDE_NB; i++)
 	{
 		jb_obj_begin(j);
-		jb_key(j, "mhz"); jb_num(j, (s->freq + r->nb_list[i].khz * 1000.0) / 1e6);
+		jb_key(j, "mhz"); jb_num(j, (src->freq + r->nb_list[i].khz * 1000.0) / 1e6);
 		jb_key(j, "khz"); jb_int(j, r->nb_list[i].khz);
 		jb_key(j, "db"); jb_num(j, r->nb_list[i].db);
 		jb_obj_end(j);
@@ -1275,8 +1458,8 @@ void station_json(struct station *s, struct jbuf *j)
 	jb_key(j, "stereo_high_percent"); jb_num(j, 100.0 * ghi);
 	jb_key(j, "dsp_cpu_percent"); jb_num(j, s->cpu_percent);
 	jb_key(j, "chunk_queue"); jb_int(j, r->qcount);
-	jb_key(j, "chunk_drops"); jb_int(j, s->rx[0].chunk_drops + s->rx[1].chunk_drops);
-	jb_key(j, "latency_ms_estimate"); jb_num(j, station_latency_ms(s));
+	jb_key(j, "chunk_drops"); jb_int(j, src->rx[0].chunk_drops + src->rx[1].chunk_drops);
+	jb_key(j, "latency_ms_estimate"); jb_num(j, station_latency_ms(src));
 	jb_key(j, "flac_kbps"); jb_num(j, up > 0 ? 8.0 * s->flac_bytes / up / 1000.0 : 0);
 	jb_key(j, "rds"); jb_obj_begin(j);
 	jb_key(j, "synced"); jb_bool(j, info.synced);
@@ -1321,7 +1504,7 @@ void station_json(struct station *s, struct jbuf *j)
 	}
 	jb_obj_end(j);
 	jb_obj_end(j);
-	jb_key(j, "af"); af_json(s, j);
+	jb_key(j, "af"); af_json(src, j);
 	jb_key(j, "clients"); jb_arr_begin(j);
 	pthread_mutex_lock(&s->cm);
 	for (c = s->clients; c; c = c->next)
