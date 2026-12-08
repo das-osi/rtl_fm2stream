@@ -397,9 +397,12 @@ function histUpdate(d) {
 /* a y scale over [lo, hi] with at least 'min' dB and lines every 'step' */
 function yScale(lo, hi, min, top, bot) {
   if (hi - lo < min) { const c = (hi + lo) / 2; lo = c - min / 2; hi = c + min / 2; }
-  const step = [1, 2, 5, 10, 20, 50].find(v => (hi - lo) / v <= (bot - top) / 18) || 50;   /* lines at least 18 px apart */
-  lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
-  return { lo, hi, step, y: v => top + (hi - v) / (hi - lo) * (bot - top) };
+  let step, a, b;
+  for (step of [1, 2, 5, 10, 20, 50]) {     /* lines at least 18 px apart, counted after rounding out */
+    a = Math.floor(lo / step) * step; b = Math.ceil(hi / step) * step;
+    if ((b - a) / step <= (bot - top) / 18) break;
+  }
+  return { lo: a, hi: b, step, y: v => top + (b - v) / (b - a) * (bot - top) };
 }
 function drawHist(h) {
   const cv = h.cv, dpr = window.devicePixelRatio || 1, W = Math.max(240, h.el.clientWidth), H = 190;
