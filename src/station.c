@@ -289,9 +289,22 @@ static void auto_if_update(struct rx *s)
 	{
 		if (++s->if_wider_count >= 5)
 		{
-			if (moved_w) { snprintf(bandtxt, sizeof(bandtxt), " (%d below, %d above)", lo_w, hi_w); }
+			if (moved_w)
+			{
+				/* which side opened: the neighbour's (it has weakened) or the other one (free now) */
+				int side = hi_w < lo_w, near_wider = side ? hi_w > cur_hi : lo_w > cur_lo, far_wider = side ? lo_w > cur_lo : hi_w > cur_hi;
+				snprintf(bandtxt, sizeof(bandtxt), " (%d below, %d above)", lo_w, hi_w);
+				if (!near_wider) why = "the other side is free";
+				else
+				{
+					if (near_khz[side]) snprintf(nbtxt, sizeof(nbtxt), "neighbour at %+d kHz weaker, %+.0f dB", near_khz[side], near_db[side]);
+					else snprintf(nbtxt, sizeof(nbtxt), "the neighbour has gone");
+					if (far_wider) snprintf(nbtxt + strlen(nbtxt), sizeof(nbtxt) - strlen(nbtxt), ", the other side free");
+					why = nbtxt;
+				}
+			}
 			else bandtxt[0] = 0;
-			RXLOG(s, "%.1f MHz: IF %d -> %d kHz%s (%s)%s", s->freq / 1e6, current, lo_w + hi_w, bandtxt, moved_w ? "the other side is free" : why,
+			RXLOG(s, "%.1f MHz: IF %d -> %d kHz%s (%s)%s", s->freq / 1e6, current, lo_w + hi_w, bandtxt, why,
 					(lo_w < hi_w ? lo_w : hi_w) <= 40 ? ", mono" : "");
 			set_band(s, lo_w, hi_w);
 			s->if_wider_count = 0;
