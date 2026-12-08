@@ -175,7 +175,9 @@ floor; with less gain in front of the stick they were gone. A scan therefore
 marks a channel as a probable mixing product (`"mixing_of": [f1, f2]`, and
 `"mixing_products"`, their count) when it sits at 2 f1 - f2 of two stations
 at most 1 MHz apart, f1 at least 35 dB over the floor, the channel at least
-10 dB weaker than f1 and not more than 3 dB stronger than f2. With `rds=1`
+10 dB weaker than f1 and not more than 3 dB stronger than f2, and the pair's
+other product (2 f2 - f1, weaker than this one by as much as f2 is weaker
+than f1) is there where it should stand out clearly. With `rds=1`
 a channel that has a programme of its own (a PI neither of the two has) is
 not marked, and the marked ones are left out of the page's playlist of all
 stations; without identification a real station can sit on such a

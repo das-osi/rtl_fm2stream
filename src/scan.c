@@ -27,11 +27,18 @@
    100.0 19 (100.8 itself 19). With identification, a channel with a programme of its own (a PI neither of
    the two has) is a station whatever its frequency; without, a real station can sit where a product would
    (with the band as it was then, at 2 MHz apart two stations with RDS of their own, at 1 MHz one), so the
-   pair is kept close: the products seen came from stations 0.4..0.6 MHz apart. */
+   pair is kept close: the products seen came from stations 0.4..0.6 MHz apart. And a pair makes two
+   products, 2 f1 - f2 and 2 f2 - f1, the second weaker than the first by as much as f2 is weaker than f1
+   (99.8 30 dB over the floor, 101.6 23, with 100.4 and 101.0 7 dB apart): where the other one should
+   stand out clearly and is not there, it is not a product (107.2 with RDS of its own, 20 dB over the
+   floor, 2 x 106.2 - 105.2 by frequency, when its RDS did not come in during the identification: 104.2
+   would have been 16 dB over the floor). */
 #define MIX_STRONG_DB	35.0f		/* the one taken twice: this far over the floor */
 #define MIX_BELOW_DB	10.0f		/* the product: this much weaker than it */
 #define MIX_OVER_DB		3.0f		/* and at most this much stronger than the other one (the readings' spread) */
 #define MIX_SPAN		10			/* the two at most 1 MHz apart (channels) */
+#define MIX_OTHER_DB	14.0f		/* the pair's other product, where it should be this far over the floor ... */
+#define MIX_OTHER_TOL	6.0f		/* ... must be there, at most this much weaker than it should be */
 
 struct ident
 {
@@ -55,6 +62,11 @@ static void find_mixing(const float *level, float floor_db, const int *is_statio
 			if (a == p || !is_station[a] || level[a] - floor_db < MIX_STRONG_DB) continue;
 			if (b < 0 || b >= nchan || b == a || !is_station[b] || abs(a - b) > MIX_SPAN) continue;
 			if (level[p] > level[a] - MIX_BELOW_DB || level[p] > level[b] + MIX_OVER_DB) continue;
+			{
+				int o = 2 * b - a;									/* the pair's other product */
+				float lo = level[p] - (level[a] - level[b]);		/* where it should be */
+				if (lo - floor_db >= MIX_OTHER_DB && o >= 0 && o < nchan && (!is_station[o] || level[o] < lo - MIX_OTHER_TOL)) continue;
+			}
 			if (id && id[p].info.pi && id[p].info.pi != id[a].info.pi && id[p].info.pi != id[b].info.pi) continue;
 			if (2 * level[a] + level[b] > best) { best = 2 * level[a] + level[b]; ma[p] = a; mb[p] = b; }
 		}
