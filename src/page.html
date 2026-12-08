@@ -80,10 +80,10 @@ a { color:var(--acc) }
 
 <h2>Stations</h2>
 <div class="card"><div id="stations" class="dim">no station running</div>
-  <div id="graphs"><div class="row dim" id="graphhdr" style="display:none;margin-top:12px">signal over time:
-    <select id="gspan" onchange="histSpan = +this.value; Object.values(hist).forEach(drawHist)"><option value="300">last 5 min</option><option value="900">last 15 min</option><option value="3600" selected>last hour</option></select>
+  <details id="graphs" style="display:none;margin-top:10px" ontoggle="graphsToggled()"><summary>signal over time</summary>
+    <div class="row dim" style="margin-top:4px"><select id="gspan" onchange="histSpan = +this.value; Object.values(hist).forEach(drawHist)"><option value="300">last 5 min</option><option value="900">last 15 min</option><option value="3600" selected>last hour</option></select>
     <label><input type="checkbox" id="gnb" onchange="Object.values(hist).forEach(drawHist)"> strongest neighbour too</label>
-    <span>(point at it for the readings of a moment)</span></div></div>
+    <span>(point at it for the readings of a moment)</span></div></details>
 </div>
 
 <h2>Band scan</h2>
@@ -389,11 +389,18 @@ function histUpdate(d) {
     if (!h) { h = hist[of] = histNew(of); $('graphs').appendChild(h.el); }
     h.st = s;
     if (s.history_n < h.n) { h.n = 0; HCOLS.forEach(k => h[k] = []); }   /* started anew */
+    if (!$('graphs').open) continue;              /* folded: nothing fetched, nothing drawn */
     if (s.history_n > h.n && !h.busy) histFetch(h); else drawHist(h);
   }
   for (const of in hist) if (!seen.has(+of)) { hist[of].el.remove(); delete hist[of]; }
-  $('graphhdr').style.display = seen.size ? '' : 'none';
+  $('graphs').style.display = seen.size ? '' : 'none';
 }
+/* folded or open, as last time in this browser */
+function graphsToggled() {
+  try { localStorage.setItem('graphsOpen', $('graphs').open ? '1' : '0'); } catch (e) {}
+  if ($('graphs').open && lastStatus) histUpdate(lastStatus);
+}
+try { if (localStorage.getItem('graphsOpen') === '1') $('graphs').open = true; } catch (e) {}
 /* a y scale over [lo, hi] with at least 'min' dB and lines every 'step' */
 function yScale(lo, hi, min, top, bot) {
   if (hi - lo < min) { const c = (hi + lo) / 2; lo = c - min / 2; hi = c + min / 2; }
@@ -405,6 +412,7 @@ function yScale(lo, hi, min, top, bot) {
   return { lo: a, hi: b, step, y: v => top + (b - v) / (b - a) * (bot - top) };
 }
 function drawHist(h) {
+  if (!$('graphs').open) return;
   const cv = h.cv, dpr = window.devicePixelRatio || 1, W = Math.max(240, h.el.clientWidth), H = 190;
   if (cv.width !== Math.round(W * dpr) || cv.height !== H * dpr) { cv.width = Math.round(W * dpr); cv.height = H * dpr; }
   const g = cv.getContext('2d');

@@ -104,8 +104,9 @@ in the browser (Chrome and Firefox play FLAC) with seek buttons, a record
 button, and a band scan with play buttons on the results. It polls
 `/api/status` once a second.
 
-Under the stations, a graph shows each station's signal over the last hour
-(or 15 or 5 minutes), one reading a second: its level as it reaches the stick
+Under the stations, "signal over time" folds out a graph of each station's
+signal over the last hour (or 15 or 5 minutes), one reading a second (the
+page remembers whether it was open, and fetches nothing while it is folded): its level as it reaches the stick
 (the power within +-48 kHz with the tuner gain taken out, so the AGC's steps
 do not show; dB against an arbitrary zero that stays the same on one stick,
 so a fade, a day with better propagation or another amplifier setting shows
