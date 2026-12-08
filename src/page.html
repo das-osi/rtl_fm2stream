@@ -49,6 +49,10 @@ audio { width:100%; margin-top:8px }
 #scanres table { width:auto; min-width:50% }
 #scanres td { white-space:nowrap; padding-right:18px }
 a { color:var(--acc) }
+.graph { margin-top:14px }
+.graph canvas { display:block; width:100%; height:190px; touch-action:pan-y }
+.ginfo { font-size:12px; color:var(--dim); min-height:1.45em }
+.ginfo b { color:var(--fg); font-family:var(--mono) }
 @media (max-width:700px) { th:nth-child(n+6), td:nth-child(n+6) { display:none } #scanres th:nth-child(n+6), #scanres td:nth-child(n+6) { display:table-cell } }
 </style>
 </head>
@@ -75,7 +79,12 @@ a { color:var(--acc) }
 </div>
 
 <h2>Stations</h2>
-<div class="card"><div id="stations" class="dim">no station running</div></div>
+<div class="card"><div id="stations" class="dim">no station running</div>
+  <div id="graphs"><div class="row dim" id="graphhdr" style="display:none;margin-top:12px">signal over time:
+    <select id="gspan" onchange="histSpan = +this.value; Object.values(hist).forEach(drawHist)"><option value="300">last 5 min</option><option value="900">last 15 min</option><option value="3600" selected>last hour</option></select>
+    <label><input type="checkbox" id="gnb" onchange="Object.values(hist).forEach(drawHist)"> strongest neighbour too</label>
+    <span>(point at it for the readings of a moment)</span></div></div>
+</div>
 
 <h2>Band scan</h2>
 <div class="card">
@@ -301,6 +310,7 @@ async function refresh() {
   try {
     const d = await (await fetch('/api/status', {cache: 'no-store'})).json();
     lastStatus = d;
+    histUpdate(d);
     $('recs').innerHTML = recRows(d);
     const nrec = d.stations.reduce((n, s) => n + s.clients.filter(c => c.rec).length, 0);
     $('recled').innerHTML = nrec ? '<span class="led"></span>REC' + (nrec > 1 ? ' ×' + nrec : '') : '';
@@ -341,6 +351,143 @@ async function refresh() {
       if (st) drawSpec(cv, st);
     });
   } catch (e) { $('stations').innerHTML = '<span class="err">status unavailable: ' + esc(e.message) + '</span>'; }
+}
+/* the signal over time: each receiving station's readings of the last hour, one a second (kept by the
+   server: fetched whole once, then each second what is new) */
+const hist = {}, HCOLS = ['t', 'level', 'nb_level', 'noise', 'pilot', 'gain', 'mhz100', 'nb_k'];
+let histSpan = 3600;
+function histNew(of) {
+  const el = document.createElement('div'), cv = document.createElement('canvas');
+  el.className = 'graph'; el.innerHTML = '<div class="ginfo"></div>'; el.appendChild(cv);
+  cv.title = 'signal: the station\'s power (within ±48 kHz) with the tuner gain taken out, so the AGC\'s steps do not show: what reaches the stick (dB, arbitrary zero); grey (if chosen): its strongest neighbour in the samples. '
+    + 'noise: the noise reading, lower is better (dashed: where AF following calls reception poor). Ticks at the top: the gain changed; dashed upright lines: another frequency (AF).';
+  const h = { of, n: 0, t0: 0, busy: false, el, cv, info: el.firstChild, hover: null, st: null };
+  HCOLS.forEach(k => h[k] = []);
+  cv.addEventListener('pointermove', e => { h.hover = e.clientX - cv.getBoundingClientRect().left; drawHist(h); });
+  cv.addEventListener('pointerleave', () => { h.hover = null; drawHist(h); });
+  return h;
+}
+async function histFetch(h) {
+  h.busy = true;
+  try {
+    const r = await (await fetch('/api/history?f=' + h.of + '&after=' + h.n, {cache: 'no-store'})).json();
+    if (r.from !== h.n) HCOLS.forEach(k => h[k] = []);       /* (missed some: the server's hour moved on) */
+    HCOLS.forEach(k => h[k].push(...r[k]));
+    const over = h.t.length - 3600;
+    if (over > 0) HCOLS.forEach(k => h[k].splice(0, over));
+    h.n = r.n; h.t0 = Date.now() - r.started_ago_s * 1000;
+  } catch (e) {} finally { h.busy = false; }
+  drawHist(h);
+}
+function histUpdate(d) {
+  const seen = new Set();
+  for (const s of d.stations) {
+    if (s.history_n === undefined || s.history_of !== (s.home_frequency || s.frequency)) continue;   /* sharing: the lead's graph */
+    const of = s.history_of;
+    let h = hist[of];
+    seen.add(of);
+    if (!h) { h = hist[of] = histNew(of); $('graphs').appendChild(h.el); }
+    h.st = s;
+    if (s.history_n < h.n) { h.n = 0; HCOLS.forEach(k => h[k] = []); }   /* started anew */
+    if (s.history_n > h.n && !h.busy) histFetch(h); else drawHist(h);
+  }
+  for (const of in hist) if (!seen.has(+of)) { hist[of].el.remove(); delete hist[of]; }
+  $('graphhdr').style.display = seen.size ? '' : 'none';
+}
+/* a y scale over [lo, hi] with at least 'min' dB and lines every 'step' */
+function yScale(lo, hi, min, top, bot) {
+  if (hi - lo < min) { const c = (hi + lo) / 2; lo = c - min / 2; hi = c + min / 2; }
+  const step = [1, 2, 5, 10, 20, 50].find(v => (hi - lo) / v <= (bot - top) / 18) || 50;   /* lines at least 18 px apart */
+  lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
+  return { lo, hi, step, y: v => top + (hi - v) / (hi - lo) * (bot - top) };
+}
+function drawHist(h) {
+  const cv = h.cv, dpr = window.devicePixelRatio || 1, W = Math.max(240, h.el.clientWidth), H = 190;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== H * dpr) { cv.width = Math.round(W * dpr); cv.height = H * dpr; }
+  const g = cv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const css = getComputedStyle(document.documentElement), col = v => css.getPropertyValue(v).trim();
+  const s = h.st || {}, name = '<b>' + f1(h.of / 1e6) + '</b> ' + esc(s.rds && s.rds.ps ? s.rds.ps.trim() : '');
+  const n = h.t.length;
+  if (!n) { h.info.innerHTML = name + ' · collecting readings…'; return; }
+  const L = 40, R = W - 6, T1 = 8, B1 = 100, T2 = 112, B2 = 166;
+  const tEnd = h.t[n - 1], span = Math.min(histSpan, Math.max(120, tEnd - h.t[0])), tStart = tEnd - span;
+  const x = t => L + (t - tStart) / span * (R - L);
+  let i0 = n - 1;
+  while (i0 > 0 && h.t[i0 - 1] >= tStart) i0--;
+  const vis = (arr) => { const v = []; for (let i = i0; i < n; i++) if (arr[i] !== null) v.push(arr[i] / 10); return v; };
+  const showNb = $('gnb').checked, lv = vis(h.level).concat(showNb ? vis(h.nb_level) : []), nv = vis(h.noise);
+  const poor = s.af && s.af.enabled ? s.af.poor_db : null;
+  if (poor !== null && nv.length) nv.push(poor);
+  const y1 = lv.length ? yScale(Math.min(...lv) - 2, Math.max(...lv) + 2, 10, T1, B1) : null;
+  const y2 = nv.length ? yScale(Math.min(...nv) - 1, Math.max(...nv) + 1, 6, T2, B2) : null;
+  g.font = '10px system-ui, sans-serif'; g.lineWidth = 1;
+  /* grid and y labels */
+  for (const sc of [y1, y2]) if (sc) for (let v = sc.lo; v <= sc.hi + 1e-6; v += sc.step) {
+    const yy = Math.round(sc.y(v)) + 0.5;
+    g.strokeStyle = col('--line'); g.beginPath(); g.moveTo(L, yy); g.lineTo(R, yy); g.stroke();
+    g.fillStyle = col('--dim'); g.textAlign = 'right'; g.textBaseline = 'middle'; g.fillText(v, L - 4, yy);
+  }
+  /* time axis: whole minutes of the clock */
+  const steps = [60, 120, 300, 600, 900, 1800], st = steps.find(v => span / v <= 6) || 1800;
+  g.textAlign = 'center'; g.textBaseline = 'alphabetic'; g.fillStyle = col('--dim');
+  for (let ms = Math.ceil((h.t0 + tStart * 1000) / (st * 1000)) * st * 1000; ms <= h.t0 + tEnd * 1000; ms += st * 1000) {
+    const xx = Math.round(x((ms - h.t0) / 1000)) + 0.5, d = new Date(ms);
+    g.strokeStyle = col('--line'); g.beginPath(); g.moveTo(xx, B2); g.lineTo(xx, B2 + 4); g.stroke();
+    g.fillText(String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'), xx, H - 6);
+  }
+  /* another frequency (AF): a dashed upright line and the new one; the gain changed: a tick */
+  for (let i = Math.max(i0, 1); i < n; i++) {
+    const xx = Math.round(x(h.t[i])) + 0.5;
+    if (h.mhz100[i] !== h.mhz100[i - 1]) {
+      g.save(); g.setLineDash([3, 3]); g.strokeStyle = col('--fg'); g.globalAlpha = 0.5;
+      g.beginPath(); g.moveTo(xx, T1); g.lineTo(xx, B2); g.stroke(); g.restore();
+      g.fillStyle = col('--fg'); g.textAlign = 'left'; g.fillText(f1(h.mhz100[i] / 100), xx + 3, T1 + 8);
+    } else if (h.gain[i] !== h.gain[i - 1]) {
+      g.strokeStyle = col('--dim'); g.beginPath(); g.moveTo(xx, T1 - 6); g.lineTo(xx, T1 - 1); g.stroke();
+    }
+  }
+  if (poor !== null && y2) {
+    const yy = Math.round(y2.y(poor)) + 0.5;
+    g.save(); g.setLineDash([4, 3]); g.strokeStyle = col('--warn'); g.globalAlpha = 0.6;
+    g.beginPath(); g.moveTo(L, yy); g.lineTo(R, yy); g.stroke(); g.restore();
+  }
+  /* the lines, broken where there is no reading */
+  const line = (arr, sc, c, w) => {
+    if (!sc) return;
+    g.strokeStyle = c; g.lineWidth = w; g.beginPath();
+    let pen = false;
+    for (let i = i0; i < n; i++) {
+      if (arr[i] === null || (i > i0 && h.t[i] - h.t[i - 1] > 3)) { pen = false; if (arr[i] === null) continue; }
+      const xx = x(h.t[i]), yy = sc.y(arr[i] / 10);
+      if (pen) g.lineTo(xx, yy); else g.moveTo(xx, yy);
+      pen = true;
+    }
+    g.stroke(); g.lineWidth = 1;
+  };
+  if (showNb) line(h.nb_level, y1, col('--dim'), 1);
+  line(h.level, y1, col('--acc'), 1.5);
+  line(h.noise, y2, col('--warn'), 1.2);
+  g.fillStyle = col('--dim'); g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+  g.fillText('signal', L + 3, B1 - 3); g.fillText('noise', L + 3, B2 - 3);
+  /* the readings of the moment pointed at (or the latest) */
+  let k = n - 1;
+  if (h.hover !== null && h.hover >= L && h.hover <= R) {
+    const tt = tStart + (h.hover - L) / (R - L) * span;
+    k = i0;
+    for (let i = i0; i < n; i++) if (Math.abs(h.t[i] - tt) < Math.abs(h.t[k] - tt)) k = i;
+    const xx = Math.round(x(h.t[k])) + 0.5;
+    g.strokeStyle = col('--fg'); g.globalAlpha = 0.35; g.beginPath(); g.moveTo(xx, T1); g.lineTo(xx, B2); g.stroke(); g.globalAlpha = 1;
+  }
+  const dk = new Date(h.t0 + h.t[k] * 1000), p2 = v => String(v).padStart(2, '0'), dB = v => v === null ? '–' : f1(v / 10) + ' dB';
+  const x2 = [p2(dk.getHours()) + ':' + p2(dk.getMinutes()) + ':' + p2(dk.getSeconds())];
+  x2.push('<span style="color:var(--acc)">signal ' + dB(h.level[k]) + '</span>');
+  if (h.nb_level[k] !== null) x2.push(f1((h.mhz100[k] + 10 * h.nb_k[k]) / 100) + ' ' + dB(h.nb_level[k]));
+  x2.push('<span style="color:var(--warn)">noise ' + dB(h.noise[k]) + '</span>');
+  x2.push('pilot ' + (h.pilot[k] === null ? '–' : (h.pilot[k] > 0 ? '+' : '') + f1(h.pilot[k] / 10) + ' dB'));
+  x2.push('gain ' + f1(h.gain[k] / 10) + ' dB');
+  if (h.mhz100[k] !== Math.round(h.of / 1e4)) x2.push('on ' + f1(h.mhz100[k] / 100));
+  h.info.innerHTML = name + ' · ' + x2.join(' · ');
 }
 /* playlists of the scan result: #EXTM3U, then per station #EXTINF:0,<name> and its stream URL
    (this server's address as the page was opened, e.g. http://sdr:2346) */

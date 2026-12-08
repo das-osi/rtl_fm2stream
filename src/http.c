@@ -565,6 +565,23 @@ static void handle_request(struct client *c)
 		c->waiting_scan = 1;
 		return;
 	}
+	if (!strncmp(path, "/api/history", 12) && (path[12] == 0 || path[12] == '?'))
+	{
+		/* a station's readings of the last hour (?f=<home frequency, Hz or MHz>&after=<count already fetched>) */
+		char w[16];
+		double f = query_word(path, "f", w, sizeof(w)) ? atof(w) : 0;
+		uint32_t want = f > 0 && f < 1000 ? (uint32_t) (f * 10 + 0.5) * 100000u : (uint32_t) f, after = query_word(path, "after", w, sizeof(w)) ? (uint32_t) strtoul(w, NULL, 10) : 0;
+		struct station *s = NULL;
+		struct jbuf j;
+		int i;
+		for (i = 0; i < MAX_STATIONS && !s; i++) if (H.active[i] && H.stations[i].home_freq == want) s = &H.stations[i];
+		if (!s) { send_simple(c, 404, "Not Found", "application/json", "{\"error\":\"no such station\"}\n"); return; }
+		jb_init(&j);
+		station_history_json(s, &j, after);
+		send_simple(c, 200, "OK", "application/json", j.p);
+		jb_free(&j);
+		return;
+	}
 	if (!strcmp(path, "/api/scan/last"))
 	{
 		char *last = scan_last();
@@ -637,6 +654,7 @@ static void handle_request(struct client *c)
 				"  /api/scan            JSON: band scan on a free receiver (?from=87.5&to=108&rds=1 to identify)\n"
 				"  /api/seek?from=MHZ&dir=1|-1  JSON: the next station up or down, measured now on a free receiver\n"
 				"  /api/scan/last       JSON: the result of the last scan (progress of a running one: \"scan\" in /api/status)\n"
+				"  /api/history?f=MHZ   JSON: a station's readings of the last hour, one a second (&after=N: only newer ones)\n"
 				"  /api/record/stop     ends the recording with ?id=<id>\n\n"
 				"Options when a station is started, e.g. /stream/100.4.flac?if=150&blend=0&gain=28:\n"
 				"  if=auto|40|60|80|110|150|200|250  IF bandwidth   blend=0|1  stereo blend   mono=1  mono\n"

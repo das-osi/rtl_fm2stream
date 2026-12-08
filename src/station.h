@@ -42,6 +42,19 @@
 #define WIDE_SHOW		235			/* shown: 6 kHz bins over +-702 kHz around the tuner (its edges roll off) */
 #define WIDE_NB			4			/* neighbours listed */
 #define CHUNK_FRAMES	(SOURCE_CHUNK_BYTES / 2 / CHAN_DECIM / MPX_DECIM / ST_DECIM)	/* 512 audio frames per chunk */
+#define HIST_N			3600		/* readings kept for the status page's graph: one a second, the last hour */
+#define HIST_NONE		INT16_MIN	/* no reading (retuning, the audio paused for an AF search, the gain just changed) */
+
+/* one second of a station's reception, tenths of dB (the level with the tuner's gain taken out, so that
+   the AGC's steps do not show: what reaches the stick, against an arbitrary zero) */
+struct hist_sample
+{
+	uint32_t t;						/* seconds since the station started */
+	int16_t level, nb_level;		/* the station (+-48 kHz) and its strongest neighbour in the samples */
+	int16_t noise, pilot, gain;		/* as in the status: noise_db, pilot_db; the tuner gain */
+	uint16_t mhz100;				/* the frequency it was received on, 10 kHz units */
+	int8_t nb_k;					/* where that neighbour is: +-100 kHz steps */
+};
 
 struct station_config
 {
@@ -106,6 +119,7 @@ struct rx
 	unsigned ao_rails, ao_bytes;	/* the ADC counts at the start of a step */
 	int if_natural;					/* the width the rules would choose without the floor (0 = not decided yet) */
 	float wide_station_db;			/* the wide view: the channel itself (+-48 kHz) against the band's floor, dB */
+	float wide_level_db;			/* ... and its power, dB against a full-scale tone (-99 = not seen) */
 	int if_wider_count;				/* consecutive evaluations that allowed a wider IF */
 	int nb_khz;						/* strongest adjacent station: offset and level relative to the wanted signal */
 	float nb_db;
@@ -199,6 +213,10 @@ struct station
 	unsigned beat_seen;
 	double beat_at;
 	int beat_reported;
+	/* the readings of the last hour, once a second (DSP thread; the HTTP thread reads them for /api/history) */
+	struct hist_sample *hist;		/* HIST_N, a ring */
+	uint32_t hist_n;				/* written so far (atomic: written after the sample) */
+	int hist_gain, hist_gain_s;		/* the gain at the last reading, and for how many seconds it has been so */
 	/* stats */
 	double cpu_s, wall_s;
 	double cpu_percent;
@@ -217,6 +235,8 @@ void station_add_client(struct station *s, struct client *c);
 void station_remove_client(struct station *s, struct client *c);
 void station_icy_title(struct station *s, char *out, size_t size);
 void station_json(struct station *s, struct jbuf *j);
+/* the readings since 'after' (a count of them, as hist_n in the status; older ones than the last HIST_N are gone) */
+void station_history_json(struct station *s, struct jbuf *j, uint32_t after);
 double station_latency_ms(struct station *s);
 
 /* the sources' sample callback; ctx is the struct device (its rx says which chain gets the chunk) */

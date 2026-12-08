@@ -3,12 +3,14 @@
 #include <string.h>
 #include <time.h>
 #include <math.h>
+#include <stddef.h>
 #include "station.h"
 #include "fft.h"
 #include "log.h"
 
 extern void http_wake(void);	/* ask the HTTP thread to flush queues / close released receivers */
 static void log_state(struct station *s, double now);
+static void hist_second(struct station *s, struct rx *r, double now);
 
 /* the probe's chain logs at debug level: it hops between frequencies */
 #define RXLOG(r, ...) do { if ((r) == station_rx((r)->owner)) LOGI(__VA_ARGS__); else LOGD(__VA_ARGS__); } while (0)
@@ -421,7 +423,7 @@ static void rx_reset_chain(struct station *s, struct rx *r)
 	r->if_wider_count = r->weak_count = 0;
 	r->weak_ref_db = 0;
 	r->nb_khz = 0; r->nb_db = -99;
-	r->wide_ok = 0; r->nb_count = 0; r->wide_station_db = -99;
+	r->wide_ok = 0; r->nb_count = 0; r->wide_station_db = r->wide_level_db = -99;
 	r->if_level_db = -60; r->ripple_percent = 0;
 	r->blocks_seen = 0;
 	r->qn = r->qpos = 0;
@@ -605,6 +607,7 @@ static void wide_update(struct rx *r, const uint8_t *chunk, size_t len)
 	   alike on both sides), so a neighbour there counts from -10 dB and 6 dB over the other side */
 	r->nb_count = 0;
 	r->wide_station_db = wpos[7] > 0 && floor_p > 0 ? (float) (10.0 * log10(wpos[7] / (33.0 * floor_p))) : -99;
+	r->wide_level_db = wpos[7] > 0 ? (float) (10.0 * log10(wpos[7])) : -99;
 	if (wpos[7] > 0)
 	{
 		int cand[14], nc = 0, i2, j2;
@@ -1107,6 +1110,7 @@ static void *dsp_thread(void *arg)
 			s->seconds++;
 			if (r->st.warm >= 3 && !r->skip && !r->fresh) agc_quality(&r->agc, r->st.n21_db);
 			if (!s->lead && s->af.state < AF_HUNT_FADE && s->af.state != AF_XFADE) auto_offset_second(s, r);
+			hist_second(s, r, w1);
 			update_texts(s);
 			log_state(s, w1);
 			if (s->af.state != AF_OFF) af_second(s);
@@ -1114,6 +1118,79 @@ static void *dsp_thread(void *arg)
 	}
 	free(chunk);
 	return NULL;
+}
+
+/* --- the readings of the last hour, for the status page's graph --- */
+
+static int16_t tenths(float db) { return db > -3000 && db < 3000 ? (int16_t) lrintf(10 * db) : HIST_NONE; }
+
+/* once a second (DSP thread): what the output's receiver reads now */
+static void hist_second(struct station *s, struct rx *r, double now)
+{
+	struct hist_sample h;
+	int g = agc_gain(&r->agc);
+	/* the level only once the samples are all at the gain it is corrected by: a change takes effect
+	   with the transfers in flight, and the wide view is smoothed over a couple of seconds */
+	if (g != s->hist_gain || !s->hist_n) { s->hist_gain = g; s->hist_gain_s = 0; }
+	else s->hist_gain_s++;
+	memset(&h, 0, sizeof(h));
+	h.t = (uint32_t) lrint(now - s->started_at);
+	h.level = h.nb_level = h.noise = h.pilot = HIST_NONE;
+	h.gain = (int16_t) g;
+	h.mhz100 = (uint16_t) (r->freq / 10000);
+	if (r->st.warm >= 3 && !r->skip && !r->fresh && s->af.state < AF_HUNT_FADE)		/* (not while the audio is paused for an AF search) */
+	{
+		h.noise = tenths(r->st.n62_db);
+		h.pilot = tenths(r->st.p19_db - r->st.n62_db);
+		if (r->wide_ok && r->wide_level_db > -99 && s->hist_gain_s >= 3)
+		{
+			float lv = r->wide_level_db - g / 10.0f;
+			h.level = tenths(lv);
+			if (r->nb_count) { h.nb_level = tenths(lv + r->nb_list[0].db); h.nb_k = (int8_t) (r->nb_list[0].khz / 100); }
+		}
+	}
+	s->hist[s->hist_n % HIST_N] = h;
+	__atomic_store_n(&s->hist_n, s->hist_n + 1, __ATOMIC_RELEASE);
+}
+
+static void hist_col(struct jbuf *j, const char *key, const struct station *src, uint32_t from, uint32_t n, size_t off)
+{
+	uint32_t i;
+	jb_key(j, key); jb_arr_begin(j);
+	for (i = from; i < n; i++)
+	{
+		int16_t v = *(const int16_t *) ((const char *) &src->hist[i % HIST_N] + off);
+		if (v == HIST_NONE) { if (j->need_comma) jb_raw(j, ","); jb_raw(j, "null"); j->need_comma = 1; }
+		else jb_int(j, v);
+	}
+	jb_arr_end(j);
+}
+
+void station_history_json(struct station *s, struct jbuf *j, uint32_t after)
+{
+	struct station *src = s->following ? s->lead : s;		/* sharing: the reception is the lead's */
+	uint32_t n = __atomic_load_n(&src->hist_n, __ATOMIC_ACQUIRE), from = n > HIST_N ? n - HIST_N : 0, i;
+	if (after > from && after <= n) from = after;
+	jb_obj_begin(j);
+	jb_key(j, "of"); jb_int(j, src->home_freq);				/* whose readings */
+	jb_key(j, "n"); jb_int(j, n);
+	jb_key(j, "from"); jb_int(j, from);
+	jb_key(j, "started_ago_s"); jb_num(j, now_s() - src->started_at);
+	jb_key(j, "t"); jb_arr_begin(j);
+	for (i = from; i < n; i++) jb_int(j, src->hist[i % HIST_N].t);
+	jb_arr_end(j);
+	hist_col(j, "level", src, from, n, offsetof(struct hist_sample, level));
+	hist_col(j, "nb_level", src, from, n, offsetof(struct hist_sample, nb_level));
+	hist_col(j, "noise", src, from, n, offsetof(struct hist_sample, noise));
+	hist_col(j, "pilot", src, from, n, offsetof(struct hist_sample, pilot));
+	hist_col(j, "gain", src, from, n, offsetof(struct hist_sample, gain));
+	jb_key(j, "mhz100"); jb_arr_begin(j);
+	for (i = from; i < n; i++) jb_int(j, src->hist[i % HIST_N].mhz100);
+	jb_arr_end(j);
+	jb_key(j, "nb_k"); jb_arr_begin(j);
+	for (i = from; i < n; i++) jb_int(j, src->hist[i % HIST_N].nb_k);
+	jb_arr_end(j);
+	jb_obj_end(j);
 }
 
 /* --- log --- */
@@ -1239,7 +1316,8 @@ int station_start(struct station *s, struct device *dev, uint32_t freq, const st
 
 	if (cfg->dump_mpx) s->dump = fopen(cfg->dump_mpx, "wb");
 	s->oring = calloc((size_t) RX_RING_FRAMES * 2, sizeof(float));
-	if (!s->oring || rx_alloc(s, &s->rx[0]) || rx_alloc(s, &s->rx[1])) { LOGE("station %u: out of resources", freq); return -1; }
+	s->hist = calloc(HIST_N, sizeof(*s->hist));
+	if (!s->oring || !s->hist || rx_alloc(s, &s->rx[0]) || rx_alloc(s, &s->rx[1])) { LOGE("station %u: out of resources", freq); return -1; }
 	s->enc = flacenc_create(cfg->flac_level, cfg->flac_blocksize, on_flac, s);
 	if (!s->enc) { LOGE("station %u: out of resources", freq); return -1; }
 
@@ -1294,6 +1372,7 @@ void station_stop(struct station *s)
 	rx_free(&s->rx[0]);
 	rx_free(&s->rx[1]);
 	free(s->oring);
+	free(s->hist);
 	if (s->flac_header) sbuf_unref(s->flac_header);
 	pthread_mutex_destroy(&s->qm);
 	pthread_cond_destroy(&s->qc);
@@ -1385,6 +1464,8 @@ void station_json(struct station *s, struct jbuf *j)
 		jb_arr_end(j);
 	}
 	jb_key(j, "uptime_s"); jb_num(j, up);
+	jb_key(j, "history_n"); jb_int(j, __atomic_load_n(&src->hist_n, __ATOMIC_ACQUIRE));	/* readings for /api/history so far */
+	jb_key(j, "history_of"); jb_int(j, src->home_freq);
 	jb_key(j, "gain_db"); jb_num(j, agc_gain(&r->agc) / 10.0);
 	jb_key(j, "agc"); jb_bool(j, r->agc.enabled);
 	jb_key(j, "if_bandwidth_khz"); jb_int(j, r->chan.if_bw_khz);

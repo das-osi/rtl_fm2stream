@@ -104,6 +104,26 @@ in the browser (Chrome and Firefox play FLAC) with seek buttons, a record
 button, and a band scan with play buttons on the results. It polls
 `/api/status` once a second.
 
+Under the stations, a graph shows each station's signal over the last hour
+(or 15 or 5 minutes), one reading a second: its level as it reaches the stick
+(the power within +-48 kHz with the tuner gain taken out, so the AGC's steps
+do not show; dB against an arbitrary zero that stays the same on one stick,
+so a fade, a day with better propagation or another amplifier setting shows
+as it is), on request its strongest neighbour in the samples on the same scale, and
+the noise reading (`noise_db`; dashed: the AF following's "poor" line).
+Pointing at the graph gives the readings of that moment (with pilot, gain
+and the neighbour's frequency); ticks along the top mark gain changes, dashed
+upright lines a change of frequency. The server keeps the hour per station
+(about 70 KB each, nothing measurable in CPU): `GET
+/api/history?f=100.8` returns it as columns in tenths of dB (`t` seconds
+since the station started, `level`, `nb_level`, `noise`, `pilot`, `gain`,
+`mhz100` in 10 kHz, `nb_k` the neighbour in 100 kHz steps; `null` where there
+was no reading: retuning, the audio paused for an AF search, or the first
+3 s after a gain change), `&after=N` only the readings after the first N
+(the status has `history_n`, the count so far), which is how the page fetches
+just what is new each second. It starts when the station starts; a station
+sharing another's receiver shows that one's graph.
+
 While a station plays in the page, "◀◀ seek" and "seek ▶▶" go to the next
 station down or up, like a car radio: a free stick measures from the current
 frequency onwards, only as far as the next channel that stands out (the band
