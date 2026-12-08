@@ -500,6 +500,7 @@ static void status_json(struct jbuf *j)
 	for (i = 0; i < devices_count(); i++)
 	{
 		struct device *d = devices_get(i);
+		if (!d->present && !d->in_use) continue;		/* unplugged (as of the last look for a free stick) */
 		jb_obj_begin(j);
 		jb_key(j, "name"); jb_str(j, d->name);
 		jb_key(j, "in_use"); jb_bool(j, d->in_use);

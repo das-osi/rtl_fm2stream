@@ -43,7 +43,13 @@ static void enumerate_sticks(void)
 	for (i = 0; i < n; i++)
 	{
 		char serial[256] = "";
-		source_rtlsdr_serial(i, serial, sizeof(serial));
+		if (source_rtlsdr_serial(i, serial, sizeof(serial))) serial[0] = 0;
+		/* no serial: librtlsdr gives an empty one when it cannot read the stick's strings, as for a stick in
+		   the middle of a USB reset; if a stick with a serial was at this index, it is that one (else such
+		   a moment added a second entry "rtlsdr:1:" for it, which then stayed in the list) */
+		if (!serial[0])
+			for (k = 0; k < ndevs; k++)
+				if (!devs[k].is_file && devs[k].index == i && devs[k].serial[0]) { snprintf(serial, sizeof(serial), "%s", devs[k].serial); break; }
 		if (!stick_selected(selection, i, serial)) continue;
 		for (k = 0; k < ndevs; k++)
 			if (!devs[k].is_file && !strcmp(devs[k].serial, serial)) break;
