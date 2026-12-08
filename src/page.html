@@ -53,6 +53,7 @@ a { color:var(--acc) }
 .graph canvas { display:block; width:100%; height:190px; touch-action:pan-y }
 .ginfo { font-size:12px; color:var(--dim); min-height:1.45em }
 .ginfo b { color:var(--fg); font-family:var(--mono) }
+.mixnote { font-family:system-ui, sans-serif; font-size:11px; white-space:nowrap; cursor:help }
 @media (max-width:700px) { th:nth-child(n+6), td:nth-child(n+6) { display:none } #scanres th:nth-child(n+6), #scanres td:nth-child(n+6) { display:table-cell } }
 </style>
 </head>
@@ -512,7 +513,12 @@ function download(name, text) {
   a.download = name; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
-function plAll() { download('fm_stations.m3u8', m3u8(scanStations)); }
+/* the whole list: without what is probably a mixing product, when the identification backs that (no
+   programme of its own); without identification such a channel is only marked */
+function plList() { return scanStations.filter(s => !(s.mixing_of && 'pi' in s)); }
+function plAll() { download('fm_stations.m3u8', m3u8(plList())); }
+function mixTxt(s) { return s.mixing_of ? '2×' + f1(s.mixing_of[0]) + ' − ' + f1(s.mixing_of[1]) : ''; }
+const MIX_TITLE = 'probably not a station: a mixing product of two strong stations (2 × the first − the second), made in an overdriven antenna amplifier or tuner. Less gain in front of the stick makes it go away.';
 function plOne(i) { const s = scanStations[i]; download(fileName(f1(s.mhz) + '_' + plName(s)) + '.m3u8', m3u8([s])); }
 /* the dropdown of the scan's stations: choosing one plays it */
 function scanPick() { const i = $('scansel').value; if (i !== '') play(scanStations[+i].mhz); }
@@ -545,19 +551,22 @@ function scanProgress(p) {
 }
 function showScan(d, label) {
   const withRds = d.stations.some(s => 'pi' in s);
-  $('scanmsg').textContent = (label ? label + ': ' : '') + d.stations.length + ' stations, ' + d.captures + ' captures, ' + f1(d.duration_s) + ' s, gain ' + f1(d.gain_db) + ' dB, floor ' + f1(d.noise_floor_db) + ' dB';
+  const nmix = d.stations.filter(s => s.mixing_of).length;
+  $('scanmsg').textContent = (label ? label + ': ' : '') + d.stations.length + ' stations' + (nmix ? ' (' + nmix + ' of them ' + (withRds ? 'probably' : 'possibly') + ' mixing products)' : '') + ', ' + d.captures + ' captures, ' + f1(d.duration_s) + ' s, gain ' + f1(d.gain_db) + ' dB, floor ' + f1(d.noise_floor_db) + ' dB';
   let h = '<table><tr><th>MHz</th><th class="num">level</th><th class="num">above floor</th>' + (withRds ? '<th>RDS</th><th class="num">pilot</th><th class="num">noise</th><th>stereo</th><th>IF</th>' : '') + '<th></th></tr>';
   for (const s of d.stations) {
-    h += '<tr><td class="mono"><b>' + f1(s.mhz) + '</b></td><td class="num">' + f1(s.level_db) + ' dB</td><td class="num">' + f1(s.above_floor_db) + ' dB</td>';
+    h += '<tr><td class="mono"><b>' + f1(s.mhz) + '</b>' + (s.mixing_of ? '<br><span class="dim mixnote" title="' + MIX_TITLE + '">mixing product?<br>' + mixTxt(s).replace(/ /g, '') + '</span>' : '') + '</td><td class="num">' + f1(s.level_db) + ' dB</td><td class="num">' + f1(s.above_floor_db) + ' dB</td>';
     if (withRds) h += '<td>' + rds(s) + '</td><td class="num">' + (s.pilot_db > 0 ? '+' : '') + f1(s.pilot_db) + '</td><td class="num">' + f1(s.noise_db) + '</td><td>' + (s.stereo ? 'yes' : '<span class="dim">no</span>') + '</td><td>' + s.if_bandwidth_khz + (s.neighbour_db > -10 ? '<span class="dim"> nb ' + (s.neighbour_khz > 0 ? '+' : '') + s.neighbour_khz + ' kHz ' + Math.round(s.neighbour_db) + ' dB</span>' : '') + '</td>';
     h += '<td><button onclick="play(' + s.mhz + ')">play</button> <button onclick="plOne(' + d.stations.indexOf(s) + ')" title="playlist with this station">m3u8</button></td></tr>';
   }
   scanStations = d.stations;
   const opts = '<option value="">' + d.stations.length + ' stations: choose one to play</option>' + d.stations.map((s, i) => '<option value="' + i + '">'
-    + f1(s.mhz) + ' MHz' + ((s.ps || '').trim() ? ' · ' + esc(s.ps.trim()) : '') + ' · ' + Math.round(s.above_floor_db) + ' dB over the floor</option>').join('');
+    + f1(s.mhz) + ' MHz' + ((s.ps || '').trim() ? ' · ' + esc(s.ps.trim()) : '') + ' · ' + Math.round(s.above_floor_db) + ' dB over the floor'
+    + (s.mixing_of ? ' · mixing product? (' + mixTxt(s) + ')' : '') + '</option>').join('');
+  const pl = plList(), left = d.stations.length - pl.length;
   $('scanres').innerHTML = d.stations.length ? '<div class="row" style="margin:8px 0"><select id="scansel" onchange="scanPick()">' + opts + '</select>'
     + '<button onclick="plSel()" title="playlist with the chosen station">m3u8</button>'
-    + '<button onclick="plAll()">Download playlist (.m3u8, ' + d.stations.length + ' stations)</button></div>'
+    + '<button onclick="plAll()"' + (left ? ' title="without ' + left + ' probable mixing product' + (left > 1 ? 's' : '') + ' (no programme of their own)"' : '') + '>Download playlist (.m3u8, ' + pl.length + ' stations)</button></div>'
     + (withRds ? '' : '<div class="dim">names come with "identify stations"; without, they are "FM … MHz"</div>')
     + '<details><summary>all stations with their readings</summary>' + h + '</table></details>' : '';
   nowShow();

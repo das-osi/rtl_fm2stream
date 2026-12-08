@@ -167,6 +167,22 @@ After a scan the page offers the result as playlists: all stations in one
 when the scan did not identify the stations) and the stream URL on the address
 the page was opened with.
 
+An overdriven antenna amplifier (or tuner) makes stations of its own: two
+strong ones at f1 and f2 give third-order mixing products at 2 f1 - f2 and
+2 f2 - f1, which a scan finds like any station. With an 18 dB amplifier in
+line, 99.8 (2 x 100.4 - 101.0), 101.6 and 100.0 came in 19..30 dB over the
+floor; with less gain in front of the stick they were gone. A scan therefore
+marks a channel as a probable mixing product (`"mixing_of": [f1, f2]`, and
+`"mixing_products"`, their count) when it sits at 2 f1 - f2 of two stations
+at most 1 MHz apart, f1 at least 35 dB over the floor, the channel at least
+10 dB weaker than f1 and not more than 3 dB stronger than f2. With `rds=1`
+a channel that has a programme of its own (a PI neither of the two has) is
+not marked, and the marked ones are left out of the page's playlist of all
+stations; without identification a real station can sit on such a
+frequency, so they are only marked ("possibly"). The page shows the mark
+in the dropdown and the table. If a scan finds them, turn the amplifier
+down: they cost reception on the real stations around them too.
+
 `GET /api/scan` scans the band on a free receiver: 1.5 MHz captures every
 1.1 MHz, the power of each 100 kHz channel and the channels that stand out
 as stations, about 3 s for 87.5-108 MHz. `?rds=1` then tunes each found
@@ -176,7 +192,8 @@ its RDS (two to three minutes for a full band); `?from=&to=` limit the range,
 receiver is free. Levels are dB relative to a full-scale tone per 1.5 kHz
 bin, i.e. only comparable with each other.
 
-`GET /api/status` returns JSON with the receivers, the running stations and
+`GET /api/status` returns JSON with the receivers (the sticks present at the
+last look for a free one, and those in use), the running stations and
 their listeners:
 
 ```json

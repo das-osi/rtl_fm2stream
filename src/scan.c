@@ -19,6 +19,47 @@
 #define USE_CHUNKS		6								/* 64 ms of signal per capture */
 #define MAX_CHANNELS	256
 #define IDENT_MAX_S		3.0
+/* a third-order mixing product (2 f1 - f2) of two stations, made in an overdriven amplifier or tuner, looks
+   like a station of its own. The one taken twice must be strong, the product much weaker than it and not
+   stronger than the other one (it is that one's level times the square of the first's, against the
+   amplifier's intercept point): with an 18 dB antenna amplifier in line, 2 x 100.4 - 101.0 = 99.8 came in
+   30 dB over the floor (100.4 45 dB over, 101.0 38), 2 x 101.0 - 100.4 = 101.6 23, 2 x 100.4 - 100.8 =
+   100.0 19 (100.8 itself 19). With identification, a channel with a programme of its own (a PI neither of
+   the two has) is a station whatever its frequency; without, a real station can sit where a product would
+   (with the band as it was then, at 2 MHz apart two stations with RDS of their own, at 1 MHz one), so the
+   pair is kept close: the products seen came from stations 0.4..0.6 MHz apart. */
+#define MIX_STRONG_DB	35.0f		/* the one taken twice: this far over the floor */
+#define MIX_BELOW_DB	10.0f		/* the product: this much weaker than it */
+#define MIX_OVER_DB		3.0f		/* and at most this much stronger than the other one (the readings' spread) */
+#define MIX_SPAN		10			/* the two at most 1 MHz apart (channels) */
+
+struct ident
+{
+	float pilot, noise, nb_db;
+	int stereo, if_bw, nb_khz;
+	struct rds_info info;
+};
+
+/* for every station: the two stations (channel indices, -1 = none) it may be a mixing product of */
+static void find_mixing(const float *level, float floor_db, const int *is_station, int nchan, const struct ident *id, int *ma, int *mb)
+{
+	int p, a;
+	for (p = 0; p < nchan; p++)
+	{
+		float best = -1e9f;
+		ma[p] = mb[p] = -1;
+		if (!is_station[p]) continue;
+		for (a = 0; a < nchan; a++)
+		{
+			int b = 2 * a - p;
+			if (a == p || !is_station[a] || level[a] - floor_db < MIX_STRONG_DB) continue;
+			if (b < 0 || b >= nchan || b == a || !is_station[b] || abs(a - b) > MIX_SPAN) continue;
+			if (level[p] > level[a] - MIX_BELOW_DB || level[p] > level[b] + MIX_OVER_DB) continue;
+			if (id && id[p].info.pi && id[p].info.pi != id[a].info.pi && id[p].info.pi != id[b].info.pi) continue;
+			if (2 * level[a] + level[b] > best) { best = 2 * level[a] + level[b]; ma[p] = a; mb[p] = b; }
+		}
+	}
+}
 
 extern void http_wake(void);
 
@@ -172,9 +213,11 @@ static void *scan_thread(void *arg)
 	float *level = calloc((size_t) nchan, sizeof(float));		/* dBFS per channel, 0 = not measured */
 	float *dist = calloc((size_t) nchan, sizeof(float));		/* distance of the channel from the capture centre it was taken from */
 	int *is_station = calloc((size_t) nchan, sizeof(int));
+	int *mix_a = calloc((size_t) nchan, sizeof(int)), *mix_b = calloc((size_t) nchan, sizeof(int));
+	struct ident *id = p.identify ? calloc((size_t) nchan, sizeof(*id)) : NULL;
 	struct timespec t0, t1;
 	uint32_t fc;
-	int i, k, captures = 0, nst = 0;
+	int i, k, captures = 0, nst = 0, nmix = 0;
 	struct jbuf j;
 	char tmp[64];
 
@@ -214,6 +257,43 @@ static void *scan_thread(void *arg)
 			is_station[i] = dist[i] < 1e8f && l > floor_db + 8 && l > lo && l >= hi;
 			nst += is_station[i];
 		}
+		/* identification: each station tuned like a listener would, long enough for the RDS to come in */
+		for (i = 0, k = 0; id && i < nchan; i++)
+		{
+			struct station *st;
+			struct station_config cfg = p.cfg;
+			struct timespec ts, te;
+			uint32_t freq = p.from_hz + (uint32_t) i * 100000u;
+			if (!is_station[i]) continue;
+			progress(2, k++, nst, freq);
+			st = calloc(1, sizeof(*st));
+			cfg.dump_mpx = NULL;
+			cfg.af = 0;
+			if (st && station_start(st, dev, freq, &cfg) == 0)
+			{
+				clock_gettime(CLOCK_MONOTONIC, &ts);
+				for (;;)
+				{
+					struct timespec nap = { 0, 100000000 };
+					nanosleep(&nap, NULL);
+					rds_get(st->rx[0].rds, &id[i].info);
+					clock_gettime(CLOCK_MONOTONIC, &te);
+					if ((id[i].info.pi && id[i].info.ps[0]) || te.tv_sec - ts.tv_sec + (te.tv_nsec - ts.tv_nsec) * 1e-9 > IDENT_MAX_S) break;
+				}
+				id[i].pilot = st->rx[0].st.p19_db - st->rx[0].st.n62_db;
+				id[i].noise = st->rx[0].st.n62_db;
+				id[i].stereo = st->rx[0].st.pilot;
+				id[i].if_bw = st->rx[0].chan.if_bw_khz;
+				id[i].nb_khz = st->rx[0].nb_khz;
+				id[i].nb_db = st->rx[0].nb_db;
+				station_stop(st);
+			}
+			else id[i].if_bw = -1;		/* (could not tune it) */
+			free(st);
+		}
+		find_mixing(level, floor_db, is_station, nchan, id, mix_a, mix_b);
+		for (i = 0; i < nchan; i++) nmix += mix_a[i] >= 0;
+
 		jb_init(&j);
 		jb_obj_begin(&j);
 		jb_key(&j, "from_mhz"); jb_num(&j, p.from_hz / 1e6);
@@ -222,55 +302,41 @@ static void *scan_thread(void *arg)
 		jb_key(&j, "receiver"); jb_str(&j, dev->name);
 		jb_key(&j, "captures"); jb_int(&j, captures);
 		jb_key(&j, "noise_floor_db"); jb_num(&j, floor_db);
+		jb_key(&j, "mixing_products"); jb_int(&j, nmix);
 		pthread_mutex_lock(&S.m);
 		S.last_floor = floor_db;
 		pthread_mutex_unlock(&S.m);
 		jb_key(&j, "stations"); jb_arr_begin(&j);
-		for (i = 0, k = 0; i < nchan; i++)
+		for (i = 0; i < nchan; i++)
 		{
 			uint32_t freq = p.from_hz + (uint32_t) i * 100000u;
 			if (!is_station[i]) continue;
-			if (p.identify) progress(2, k++, nst, freq);
 			jb_obj_begin(&j);
 			jb_key(&j, "frequency"); jb_int(&j, (int) freq);
 			snprintf(tmp, sizeof(tmp), "%.1f", freq / 1e6); jb_key(&j, "mhz"); jb_raw(&j, tmp); j.need_comma = 1;
 			jb_key(&j, "level_db"); jb_num(&j, level[i]);
 			jb_key(&j, "above_floor_db"); jb_num(&j, level[i] - floor_db);
-			if (p.identify)
+			if (mix_a[i] >= 0)
 			{
-				/* tune it like a listener would, long enough for the RDS to come in */
-				struct station *st = calloc(1, sizeof(*st));
-				struct station_config cfg = p.cfg;
-				struct rds_info info;
-				struct timespec ts, te;
-				cfg.dump_mpx = NULL;
-				cfg.af = 0;
-				if (st && station_start(st, dev, freq, &cfg) == 0)
-				{
-					clock_gettime(CLOCK_MONOTONIC, &ts);
-					for (;;)
-					{
-						struct timespec nap = { 0, 100000000 };
-						nanosleep(&nap, NULL);
-						rds_get(st->rx[0].rds, &info);
-						clock_gettime(CLOCK_MONOTONIC, &te);
-						if ((info.pi && info.ps[0]) || te.tv_sec - ts.tv_sec + (te.tv_nsec - ts.tv_nsec) * 1e-9 > IDENT_MAX_S) break;
-					}
-					jb_key(&j, "pilot_db"); jb_num(&j, st->rx[0].st.p19_db - st->rx[0].st.n62_db);
-					jb_key(&j, "noise_db"); jb_num(&j, st->rx[0].st.n62_db);
-					jb_key(&j, "stereo"); jb_bool(&j, st->rx[0].st.pilot);
-					jb_key(&j, "if_bandwidth_khz"); jb_int(&j, st->rx[0].chan.if_bw_khz);
-					jb_key(&j, "neighbour_khz"); jb_int(&j, st->rx[0].nb_khz);
-					jb_key(&j, "neighbour_db"); jb_num(&j, st->rx[0].nb_db);
-					snprintf(tmp, sizeof(tmp), "%04X", info.pi);
-					jb_key(&j, "pi"); jb_str(&j, info.pi ? tmp : "");
-					jb_key(&j, "ps"); jb_str(&j, info.ps);
-					jb_key(&j, "country"); jb_str(&j, info.pi ? rds_country(info.pi, info.ecc) : "");
-					jb_key(&j, "pty_name"); jb_str(&j, info.pi ? rds_pty_name(info.pty) : "");
-					jb_key(&j, "radiotext"); jb_str(&j, info.rt);
-					station_stop(st);
-				}
-				free(st);
+				/* probably not a station: 2 x the first - the second */
+				snprintf(tmp, sizeof(tmp), "[%.1f,%.1f]", (p.from_hz + mix_a[i] * 100000.0) / 1e6, (p.from_hz + mix_b[i] * 100000.0) / 1e6);
+				jb_key(&j, "mixing_of"); jb_raw(&j, tmp); j.need_comma = 1;
+			}
+			if (id && id[i].if_bw >= 0)
+			{
+				const struct rds_info *info = &id[i].info;
+				jb_key(&j, "pilot_db"); jb_num(&j, id[i].pilot);
+				jb_key(&j, "noise_db"); jb_num(&j, id[i].noise);
+				jb_key(&j, "stereo"); jb_bool(&j, id[i].stereo);
+				jb_key(&j, "if_bandwidth_khz"); jb_int(&j, id[i].if_bw);
+				jb_key(&j, "neighbour_khz"); jb_int(&j, id[i].nb_khz);
+				jb_key(&j, "neighbour_db"); jb_num(&j, id[i].nb_db);
+				snprintf(tmp, sizeof(tmp), "%04X", info->pi);
+				jb_key(&j, "pi"); jb_str(&j, info->pi ? tmp : "");
+				jb_key(&j, "ps"); jb_str(&j, info->ps);
+				jb_key(&j, "country"); jb_str(&j, info->pi ? rds_country(info->pi, info->ecc) : "");
+				jb_key(&j, "pty_name"); jb_str(&j, info->pi ? rds_pty_name(info->pty) : "");
+				jb_key(&j, "radiotext"); jb_str(&j, info->rt);
 			}
 			jb_obj_end(&j);
 		}
@@ -280,8 +346,9 @@ static void *scan_thread(void *arg)
 		jb_obj_end(&j);
 	}
 	device_release(dev);
-	LOGI("scan %.1f-%.1f MHz done: %d captures, %d stations, %.1f s", p.from_hz / 1e6, p.to_hz / 1e6, captures, nst,
-			t1.tv_sec - t0.tv_sec + (t1.tv_nsec - t0.tv_nsec) * 1e-9);
+	snprintf(tmp, sizeof(tmp), " (%d of them probably mixing products)", nmix);
+	LOGI("scan %.1f-%.1f MHz done: %d captures, %d stations%s, %.1f s", p.from_hz / 1e6, p.to_hz / 1e6,
+			captures, nst, nmix ? tmp : "", t1.tv_sec - t0.tv_sec + (t1.tv_nsec - t0.tv_nsec) * 1e-9);
 
 	pthread_mutex_lock(&S.m);
 	S.result = j.p;				/* handed to the HTTP thread, which frees it */
@@ -291,7 +358,7 @@ static void *scan_thread(void *arg)
 	S.phase = 0;
 	S.kind = 0;
 	pthread_mutex_unlock(&S.m);
-	free(chunk); free(level); free(dist); free(is_station);
+	free(chunk); free(level); free(dist); free(is_station); free(mix_a); free(mix_b); free(id);
 	http_wake();
 	return NULL;
 }
