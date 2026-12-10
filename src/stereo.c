@@ -175,7 +175,7 @@ int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
 				 * delayed to match. The highs go to mono over the first half of the blend range, the lows,
 				 * which carry most of the stereo image, over the second. */
 				float lo = 0, glo, ghi, dc;
-				int k, p = s->split_pos;
+				int p = s->split_pos;
 				stereo_gains(s, g, &glo, &ghi);
 				s->split_d[p] = s->split_d[p + ST_SPLIT_TAPS] = d;
 				s->split_l[p] = l;

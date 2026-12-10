@@ -580,13 +580,20 @@ static void rx_process(struct station *s, struct rx *r, const uint8_t *chunk, si
  * 100 kHz raster around this one (power within +-40 kHz of each raster point, local maxima,
  * 10 dB above the floor) and a coarse spectrum for the status page.
  */
+static float wide_win[WIDE_N];		/* Hann window of the wide view, built once (wide_init) */
+static pthread_once_t wide_once = PTHREAD_ONCE_INIT;
+static void wide_init(void)
+{
+	int k;
+	for (k = 0; k < WIDE_N; k++) wide_win[k] = 0.5f - 0.5f * cosf(2.0f * (float) M_PI * k / WIDE_N);
+}
+
 static void wide_update(struct rx *r, const uint8_t *chunk, size_t len)
 {
-	static float win[WIDE_N];
+	const float *win = wide_win;
 	float re[WIDE_N], im[WIDE_N], acc[WIDE_N] = { 0 }, sorted[WIDE_N], floor_p, peak = 0;
 	int k, n, b, nfft = 0, toff = r->dev ? (int) r->dev->src.tune_offset : 0;
 	double wpos[15];
-	if (!win[1]) for (k = 0; k < WIDE_N; k++) win[k] = 0.5f - 0.5f * cosf(2.0f * (float) M_PI * k / WIDE_N);
 	for (n = 0; n + 2 * WIDE_N <= (int) len && nfft < 16; n += 2 * WIDE_N, nfft++)
 	{
 		for (k = 0; k < WIDE_N; k++) { re[k] = (chunk[n + 2 * k] - 127.5f) * win[k]; im[k] = (chunk[n + 2 * k + 1] - 127.5f) * win[k]; }
@@ -773,13 +780,13 @@ static void auto_offset_second(struct station *s, struct rx *r)
 	}
 	if (!r->ao_done_at && r->ao_step_at && r->ao_secs == r->ao_step_at + AO_STEP_S)
 	{
-		float q = ao_mean_n(r, 3);
+		float qs = ao_mean_n(r, 3);
 		unsigned bytes = r->bytes - r->ao_bytes;
 		double clip = bytes ? (double) (r->rails - r->ao_rails) / bytes : 0;
-		int stop = clip > 0.0005 || q > r->ao_best_q + 1.0f;
-		LOGD("%.1f MHz: tuning trial at %.1f dB: noise %.1f dB, %.3f%% clipping", r->freq / 1e6, agc_gain(&r->agc) / 10.0, q, 100 * clip);
+		int stop = clip > 0.0005 || qs > r->ao_best_q + 1.0f;
+		LOGD("%.1f MHz: tuning trial at %.1f dB: noise %.1f dB, %.3f%% clipping", r->freq / 1e6, agc_gain(&r->agc) / 10.0, qs, 100 * clip);
 		r->ao_steps++;
-		if (!stop && q < r->ao_best_q - 0.3f) { r->ao_best_index = r->agc.index; r->ao_best_q = q; }
+		if (!stop && qs < r->ao_best_q - 0.3f) { r->ao_best_index = r->agc.index; r->ao_best_q = qs; }
 		if (!stop && r->ao_steps < AO_MAX_STEPS && r->agc.index + 1 < r->agc.src->gain_count && r->agc.src->gains[r->agc.index + 1] <= r->agc.max_gain)
 		{
 			ao_step(r, r->agc.index + 1);
@@ -1315,9 +1322,29 @@ static void log_state(struct station *s, double now)
 
 /* --- lifecycle --- */
 
+/* station_start went wrong before the DSP thread ran: give back what it had taken, the device untouched */
+static int start_failed(struct station *s, struct device *dev)
+{
+	if (dev->rx == &s->rx[0]) dev->rx = NULL;
+	if (s->dump) fclose(s->dump);
+	flacenc_destroy(s->enc);
+	rx_free(&s->rx[0]);
+	rx_free(&s->rx[1]);
+	free(s->oring);
+	free(s->hist);
+	if (s->flac_header) sbuf_unref(s->flac_header);
+	pthread_mutex_destroy(&s->qm);
+	pthread_cond_destroy(&s->qc);
+	pthread_mutex_destroy(&s->hm);
+	pthread_mutex_destroy(&s->cm);
+	memset(s, 0, sizeof(*s));
+	return -1;
+}
+
 int station_start(struct station *s, struct device *dev, uint32_t freq, const struct station_config *cfg)
 {
 	struct rx *r;
+	pthread_once(&wide_once, wide_init);
 	memset(s, 0, sizeof(*s));
 	s->freq = s->home_freq = freq;
 	s->cfg = *cfg;
@@ -1330,9 +1357,9 @@ int station_start(struct station *s, struct device *dev, uint32_t freq, const st
 	if (cfg->dump_mpx) s->dump = fopen(cfg->dump_mpx, "wb");
 	s->oring = calloc((size_t) RX_RING_FRAMES * 2, sizeof(float));
 	s->hist = calloc(HIST_N, sizeof(*s->hist));
-	if (!s->oring || !s->hist || rx_alloc(s, &s->rx[0]) || rx_alloc(s, &s->rx[1])) { LOGE("station %u: out of resources", freq); return -1; }
+	if (!s->oring || !s->hist || rx_alloc(s, &s->rx[0]) || rx_alloc(s, &s->rx[1])) { LOGE("station %u: out of resources", freq); return start_failed(s, dev); }
 	s->enc = flacenc_create(cfg->flac_level, cfg->flac_blocksize, on_flac, s);
-	if (!s->enc) { LOGE("station %u: out of resources", freq); return -1; }
+	if (!s->enc) { LOGE("station %u: the FLAC encoder did not start", freq); return start_failed(s, dev); }
 
 	r = &s->rx[0];
 	r->dev = dev;
@@ -1347,7 +1374,7 @@ int station_start(struct station *s, struct device *dev, uint32_t freq, const st
 	s->running = 1;
 	s->started_at = r->last_chunk_at = now_s();
 	s->idle_since = s->started_at;
-	if (pthread_create(&s->thread, NULL, dsp_thread, s)) { s->running = 0; return -1; }
+	if (pthread_create(&s->thread, NULL, dsp_thread, s)) { LOGE("station %u: no DSP thread", freq); return start_failed(s, dev); }
 	if (dev->src.ops->start(&dev->src, station_on_chunk, dev)) { LOGE("station %u: source failed to start", freq); station_stop(s); return -1; }
 	s->was_running = 1;
 	LOGI("station %.1f MHz started on %s (IF %d kHz%s, %d us de-emphasis, FLAC level %d%s)", freq / 1e6, dev->name, r->chan.if_bw_khz, r->if_auto ? " auto" : "",
@@ -1585,8 +1612,8 @@ void station_json(struct station *s, struct jbuf *j)
 		char ct[48];
 		struct timespec now;
 		clock_gettime(CLOCK_MONOTONIC, &now);
-		snprintf(ct, sizeof(ct), "%04d-%02d-%02dT%02d:%02d%+03d:%02d", info.ct_year, info.ct_month, info.ct_day, info.ct_hour, info.ct_min,
-				info.ct_offset_min / 60, abs(info.ct_offset_min) % 60);
+		snprintf(ct, sizeof(ct), "%04d-%02d-%02dT%02d:%02d%c%02d:%02d", info.ct_year, info.ct_month, info.ct_day, info.ct_hour, info.ct_min,
+				info.ct_offset_min < 0 ? '-' : '+', abs(info.ct_offset_min) / 60, abs(info.ct_offset_min) % 60);
 		jb_key(j, "clock"); jb_str(j, ct);
 		jb_key(j, "clock_age_s"); jb_num(j, now.tv_sec + now.tv_nsec * 1e-9 - info.ct_received_at);
 	}
