@@ -307,7 +307,15 @@ function drawSpec(cv, s) {
   g.fillStyle = col('--dim');
   for (const n of s.neighbours || []) if (n.khz > lo + 30 && n.khz < hi - 30) g.fillText(f1(n.mhz), x(n.khz), 10);
 }
+/* one status request at a time: when the server is slow to answer (a stick being reset over USB takes
+   seconds), the requests would pile up and their answers could come in out of order */
+let refreshing = false;
 async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
+  try { await refreshOnce(); } finally { refreshing = false; }
+}
+async function refreshOnce() {
   try {
     const d = await (await fetch('/api/status', {cache: 'no-store'})).json();
     lastStatus = d;

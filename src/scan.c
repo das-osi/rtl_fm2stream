@@ -17,7 +17,7 @@
 #define CHAN_HALF_HZ	40000							/* channel power: +-40 kHz around the raster frequency */
 #define SKIP_CHUNKS		4								/* after retuning: PLL settling plus transfers in flight */
 #define USE_CHUNKS		6								/* 64 ms of signal per capture */
-#define MAX_CHANNELS	256
+#define MAX_CHANNELS	512							/* 64..108 MHz is 441 channels */
 #define IDENT_MAX_S		3.0
 /* a third-order mixing product (2 f1 - f2) of two stations, made in an overdriven amplifier or tuner, looks
    like a station of its own. The one taken twice must be strong, the product much weaker than it and not

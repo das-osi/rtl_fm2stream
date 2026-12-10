@@ -66,7 +66,7 @@ A receiver is released a few seconds after its last listener leaves
       --max-gain DB     highest gain the AGC may use (default 40.2)
       --if-bw KHZ       IF bandwidth: auto (default), 40, 60, 80, 110, 150, 200 or 250
       --flac-level N    FLAC compression level 0..8 (default 2)
-      --flac-block N    FLAC block size in samples (default 2048 = 43 ms)
+      --flac-block N    FLAC block size in samples, 16..4608 (default 2048 = 43 ms)
       --no-blend        full stereo regardless of signal quality
       --mono            mono for every station
       --flat-blend      blend all of L-R to mono equally instead of the highs first

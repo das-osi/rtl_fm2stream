@@ -15,6 +15,7 @@
 
 #define USB_BUFFERS		8		/* 8 x 10.7 ms in flight */
 #define FIRST_SAMPLES_S	1.5		/* a started stream that has delivered nothing by then is stuck */
+#define STOP_GIVE_UP_S	5.0		/* a stream that has not stopped by then is left running (rtl_stop) */
 
 struct rtl_priv
 {
@@ -25,6 +26,7 @@ struct rtl_priv
 	volatile int stopping;		/* rtl_stop() wants the stream ended */
 	volatile int finished;		/* rtlsdr_read_async() has returned */
 	int started;				/* the thread exists and has to be joined */
+	int abandoned;				/* its stream would not stop: thread and handle left alone (see rtl_stop) */
 	iq_callback_t cb;
 	void *ctx;
 	uint32_t applied_bw;
@@ -173,10 +175,11 @@ static int rtl_start(struct source *s, iq_callback_t cb, void *ctx)
 	struct rtl_priv *p = s->priv;
 	p->cb = cb;
 	p->ctx = ctx;
-	if (!p->dev || stream_start(s)) return -1;
+	if (!p->dev || p->abandoned || stream_start(s)) return -1;
 	if (first_samples(p)) return 0;
 	LOGE("%s: no samples %.1f s after starting, resetting it over USB", s->name, FIRST_SAMPLES_S);
 	rtl_stop(s);
+	if (p->abandoned) return -1;			/* (its reader still holds the handle: no reset under it) */
 	if (reset_and_reopen(s) == 0 && stream_start(s) == 0)
 	{
 		if (first_samples(p)) { LOGI("%s: delivers again after the USB reset", s->name); return 0; }
@@ -189,7 +192,10 @@ static int rtl_start(struct source *s, iq_callback_t cb, void *ctx)
 /*
  * rtlsdr_cancel_async() is ignored while the stream is still starting up, and a stream started
  * after that runs until the next cancel: so cancel until the reader has returned (the callback
- * cancels too, from inside the stream, as soon as the first transfer arrives).
+ * cancels too, from inside the stream, as soon as the first transfer arrives). A reader that has
+ * not returned after STOP_GIVE_UP_S is hung in libusb: waiting on would hang the server (the HTTP
+ * thread stops sticks), so it is left as it is, with its handle and state (a small leak; the stick
+ * stays busy until the program restarts, and a station asking for it is told so).
  */
 static void rtl_stop(struct source *s)
 {
@@ -201,9 +207,16 @@ static void rtl_stop(struct source *s)
 	for (i = 0; !p->finished; i++)
 	{
 		struct timespec nap = { 0, 10000000 };
+		if (i >= (int) (STOP_GIVE_UP_S * 100))
+		{
+			LOGE("%s: the USB stream has not stopped after %.0f s, leaving it (the stick stays busy until a restart)", s->name, STOP_GIVE_UP_S);
+			pthread_detach(p->thread);
+			p->started = 0;
+			p->abandoned = 1;
+			return;
+		}
 		if (p->dev) rtlsdr_cancel_async(p->dev);
 		nanosleep(&nap, NULL);
-		if (i == 300) LOGE("%s: the USB stream does not stop", s->name);
 	}
 	pthread_join(p->thread, NULL);
 	p->started = 0;
@@ -246,6 +259,7 @@ static void rtl_close(struct source *s)
 {
 	struct rtl_priv *p = s->priv;
 	rtl_stop(s);
+	if (p->abandoned) { s->priv = NULL; return; }		/* its reader may still be inside libusb with them */
 	if (p->dev) rtlsdr_close(p->dev);
 	pthread_mutex_destroy(&p->tuner_m);
 	free(p);
