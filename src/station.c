@@ -1064,7 +1064,7 @@ static void *dsp_thread(void *arg)
 	double t0 = thread_cpu_s(), w0 = now_s();
 	unsigned active_chunks = 0;
 
-	while (s->running)
+	for (;;)		/* (ends below, where s->running is read under qm) */
 	{
 		size_t len = 0;
 		struct rx *r;

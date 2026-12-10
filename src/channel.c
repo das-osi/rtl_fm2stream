@@ -1,13 +1,16 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
 #include "channel.h"
 #include "fir.h"
 
 #include "spectrum.h"
 
 const int chan_if_bandwidths[CHAN_IF_CHOICES] = { 250, 200, 150, 110, 80, 60, 40 };
-static float u8_table[256];
+static float u8_table[256];			/* u8 sample -> float, built once (every station's thread reads it) */
+static pthread_once_t u8_once = PTHREAD_ONCE_INIT;
+static void u8_init(void) { int i; for (i = 0; i < 256; i++) u8_table[i] = (i - 127.5f) / 128.0f; }
 static float if_h2[CHAN_IF_CHOICES][SPEC_N];		/* |H(f)|^2 of each IF filter per spectrum bin */
 static float decim_eq[SPEC_N];						/* 1/|H(f)|^2 of the stage-1 filter: the spectrum is taken after it */
 static int if_h2_ready;
@@ -29,8 +32,7 @@ static inline float dot(const float *h, const float *x, int n)
 
 void channel_init(struct channel *c, int if_bw_khz, int shift_hz)
 {
-	int i;
-	for (i = 0; i < 256; i++) u8_table[i] = (i - 127.5f) / 128.0f;
+	pthread_once(&u8_once, u8_init);
 	memset(c, 0, sizeof(*c));
 	c->shift_hz = shift_hz;
 	c->osc_re = 1;
