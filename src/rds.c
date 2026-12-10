@@ -335,7 +335,7 @@ static void handle_group(struct rds_state *s)
 		int hour = ((c & 1) << 4) | (d >> 12);
 		int minute = (d >> 6) & 0x3F;
 		int offset = (d & 0x1F) * 30 * ((d >> 5) & 1 ? -1 : 1);
-		if (mjd > 15000 && hour < 24 && minute < 60)
+		if (mjd >= 51544 && mjd <= 88127 && hour < 24 && minute < 60)		/* 2000-01-01 .. 2100-02-28, where the date formula holds */
 		{
 			int year, month, day;
 			struct timespec now;
