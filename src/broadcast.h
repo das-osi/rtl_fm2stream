@@ -58,6 +58,8 @@ struct client
 	uint64_t sent_bytes;
 	struct client *next;			/* station list */
 	struct client *gnext;			/* global list */
+	int closed;						/* closed, freed once the HTTP thread is through its current batch of events */
+	struct client *dead_next;		/* the closed ones waiting for that */
 };
 
 enum { CL_REQUEST, CL_STREAM, CL_RESPONSE, CL_WAIT };

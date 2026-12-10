@@ -7,6 +7,12 @@
 #include "broadcast.h"
 #include "log.h"
 
+#if EAGAIN == EWOULDBLOCK
+#define WOULD_BLOCK(e)	((e) == EAGAIN)
+#else
+#define WOULD_BLOCK(e)	((e) == EAGAIN || (e) == EWOULDBLOCK)
+#endif
+
 struct sbuf *sbuf_new(const void *data, size_t len)
 {
 	struct sbuf *b = malloc(sizeof(*b) + len);
@@ -149,7 +155,7 @@ int client_flush(struct client *c)
 		ssize_t n = send(c->fd, q->buf->data + q->off, q->len, MSG_NOSIGNAL | MSG_DONTWAIT);
 		if (n < 0)
 		{
-			if (errno == EAGAIN || errno == EWOULDBLOCK) { result = 1; break; }
+			if (WOULD_BLOCK(errno)) { result = 1; break; }
 			if (errno == EINTR) continue;
 			result = -1;
 			break;

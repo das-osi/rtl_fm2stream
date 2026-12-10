@@ -33,6 +33,7 @@ static struct
 	struct station stations[MAX_STATIONS];
 	int active[MAX_STATIONS];
 	struct client *clients;
+	struct client *dead;			/* closed during this batch of events, freed after it */
 	int port;
 } H;
 
@@ -53,21 +54,44 @@ static void epoll_set(struct client *c, int out)
 	c->want_out = out;
 }
 
+/*
+ * A client is closed at once (out of its station, out of epoll, the connection shut) but freed only
+ * after the batch of events being worked through: closing one can happen while handling another's
+ * event (an audio push that finds the connection gone, a recording stopped, a shared station's
+ * listeners dropped), and the closed one's own events may still be further down the same batch.
+ * Its gnext stays as it was, so a walk along the global list that is standing on it goes on.
+ */
 static void client_close(struct client *c, const char *why)
 {
 	struct client **pp;
+	if (c->closed) return;
 	LOGI("%s: %s", c->peer, why);
 	if (c->station) station_remove_client(c->station, c);
 	epoll_ctl(H.epoll_fd, EPOLL_CTL_DEL, c->fd, NULL);
 	for (pp = &H.clients; *pp; pp = &(*pp)->gnext)
 		if (*pp == c) { *pp = c->gnext; break; }
-	client_free(c);
+	close(c->fd);
+	c->fd = -1;
+	c->closed = 1;
+	c->dead_next = H.dead;
+	H.dead = c;
+}
+
+static void free_closed_clients(void)
+{
+	while (H.dead)
+	{
+		struct client *c = H.dead;
+		H.dead = c->dead_next;
+		client_free(c);
+	}
 }
 
 /* push queued data; manage EPOLLOUT; close on error or overflow */
 static int service_client(struct client *c)
 {
 	int r;
+	if (c->closed) return -1;
 	if (c->overflow) { client_close(c, "client too slow, dropped"); return -1; }
 	r = client_flush(c);
 	if (r < 0) { client_close(c, "connection lost"); return -1; }
@@ -107,7 +131,7 @@ static void end_timed_streams(void)
 	for (c = H.clients; c; c = next)
 	{
 		next = c->gnext;
-		if (c->state == CL_STREAM && c->end_at > 0 && now >= c->end_at) client_finish(c, "time is up, stream ended");
+		if (!c->closed && c->state == CL_STREAM && c->end_at > 0 && now >= c->end_at) client_finish(c, "time is up, stream ended");
 	}
 }
 
@@ -164,19 +188,20 @@ static void drop_followers(struct station *s, const char *why)
 		struct client *c, *next;
 		if (!H.active[i] || f->lead != s) continue;
 		LOGI("station %.1f MHz: %s", f->home_freq / 1e6, why);
-		for (c = H.clients; c; c = next) { next = c->gnext; if (c->station == f) client_close(c, why); }
+		for (c = H.clients; c; c = next) { next = c->gnext; if (!c->closed && c->station == f) client_close(c, why); }
 		station_destroy(f);
 	}
 }
 
-static void station_destroy(struct station *s)
+/* end a station; its receiver is given back (release) or kept by the caller, who hands it on */
+static void station_end(struct station *s, int release)
 {
 	struct device *d = station_device(s);
 	struct station *lead = s->lead;
 	int i = (int) (s - H.stations), k;
 	if (s->nfollowers) drop_followers(s, "the station whose reception it shared has stopped");
 	station_stop(s);
-	if (d) device_release(d);
+	if (d && release) device_release(d);
 	H.active[i] = 0;
 	if (lead)
 	{
@@ -184,6 +209,8 @@ static void station_destroy(struct station *s)
 		if (k < lead->nfollowers) { lead->followers_home[k] = lead->followers_home[lead->nfollowers - 1]; lead->nfollowers--; }
 	}
 }
+
+static void station_destroy(struct station *s) { station_end(s, 1); }
 
 #define SHARE_AFTER_S		3.0		/* a station shares only after this long (the lead's output ring must hold 2.5 s for the alignment) */
 #define SHARE_BAD_S			10		/* the lead with another PI this long: the follower ends (its players reconnect to a station of their own) */
@@ -206,7 +233,7 @@ static void share_check(void)
 			{
 				struct client *c, *next;
 				LOGI("station %.1f MHz: the %.1f MHz station whose reception it shared carries another programme now", f->home_freq / 1e6, f->lead->home_freq / 1e6);
-				for (c = H.clients; c; c = next) { next = c->gnext; if (c->station == f) client_close(c, "programme changed, reconnect"); }
+				for (c = H.clients; c; c = next) { next = c->gnext; if (!c->closed && c->station == f) client_close(c, "programme changed, reconnect"); }
 				station_destroy(f);
 			}
 			continue;
@@ -351,9 +378,7 @@ static struct station *station_create(uint32_t freq, const struct station_config
 		{
 			d = station_device(idle);
 			LOGI("station %.1f MHz has no listeners, giving %s to %.1f MHz", idle->freq / 1e6, d->name, freq / 1e6);
-			if (idle->nfollowers) drop_followers(idle, "the station whose reception it shared has stopped");
-			station_stop(idle);
-			H.active[idle - H.stations] = 0;
+			station_end(idle, 0);		/* (as station_destroy: its followers, and its lead's list if it was switching over to one) */
 		}
 		/* or the spare receiver of an AF check: a station comes first */
 		else if (af_reclaim()) d = device_acquire();
@@ -389,7 +414,7 @@ static void reap_idle_stations(void)
 			struct client *c, *next;
 			LOGE("station %.1f MHz: no samples from %s for %.0f s, receiver failed", s->freq / 1e6, station_device(s) ? station_device(s)->name : "its receiver", RECEIVER_TIMEOUT_S);
 			if (s->nfollowers) drop_followers(s, "receiver failed");
-			for (c = H.clients; c; c = next) { next = c->gnext; if (c->station == s) client_close(c, "receiver failed"); }
+			for (c = H.clients; c; c = next) { next = c->gnext; if (!c->closed && c->station == s) client_close(c, "receiver failed"); }
 			station_destroy(s);
 		}
 	}
@@ -633,7 +658,7 @@ static void handle_request(struct client *c)
 		for (x = H.clients; x; x = next)
 		{
 			next = x->gnext;
-			if (x->state == CL_STREAM && x->rec_id[0] && !strcmp(x->rec_id, id)) { client_finish(x, "recording stopped"); n++; }
+			if (!x->closed && x->state == CL_STREAM && x->rec_id[0] && !strcmp(x->rec_id, id)) { client_finish(x, "recording stopped"); n++; }
 		}
 		snprintf(body, sizeof(body), "{\"stopped\":%d}\n", n);
 		if (n) send_simple(c, 200, "OK", "application/json", body);
@@ -672,26 +697,7 @@ static void handle_request(struct client *c)
 	{
 		char hdr[640], rec_id[sizeof(c->rec_id)], rec_name[100], minutes[16], disposition[160] = "", afw[8];
 		int n, is_rec, no_af = query_word(path, "af", afw, sizeof(afw)) && atoi(afw) == 0;
-		struct station *s = station_find(freq, no_af);
-		if (!s)
-		{
-			struct station_config cfg = H.cfg;
-			parse_stream_options(path, &cfg);
-			s = station_create(freq, &cfg);
-		}
-		else if (strchr(path, '?'))
-		{
-			struct station_config cfg = H.cfg;
-			parse_stream_options(path, &cfg);
-			if (cfg.if_bw_khz != s->cfg.if_bw_khz || cfg.blend != s->cfg.blend || cfg.mono != s->cfg.mono || cfg.agc != s->cfg.agc || cfg.gain_tenth_db != s->cfg.gain_tenth_db || cfg.af != s->cfg.af)
-				LOGI("%s: options in %s ignored, %.1f MHz is already running (IF %d kHz%s, %s, blend %s, AF %s)", c->peer, path, freq / 1e6,
-						station_rx(s)->chan.if_bw_khz, station_rx(s)->if_auto ? " auto" : "", s->cfg.agc ? "AGC" : "fixed gain", s->cfg.blend ? "on" : "off", s->cfg.af ? "on" : "off");
-		}
-		if (!s)
-		{
-			send_simple(c, 503, "Service Unavailable", "text/plain", "all receivers are in use\n");
-			return;
-		}
+		struct station *s;
 		/* a recording is the same stream, sent as a download: the browser writes it to its own disk
 		 * and the server ends it on request, nothing is stored here */
 		is_rec = query_word(path, "rec", rec_id, sizeof(rec_id));
@@ -718,8 +724,30 @@ static void handle_request(struct client *c)
 		n = snprintf(hdr, sizeof(hdr), "HTTP/1.0 200 OK\r\nContent-Type: audio/flac\r\nCache-Control: no-cache\r\n"
 				"Connection: close\r\nicy-name: FM %.1f MHz\r\n%s%s\r\n", freq / 1e6, disposition,
 				c->wants_icy ? "icy-metaint: 16384\r\nicy-pub: 0\r\n" : "");
+		/* HEAD: the headers a GET would get, without starting the station (that would take a stick) */
+		if (!strcmp(method, "HEAD")) { client_enqueue_bytes(c, hdr, (size_t) n); c->state = CL_RESPONSE; c->close_after_flush = 1; return; }
+
+		s = station_find(freq, no_af);
+		if (!s)
+		{
+			struct station_config cfg = H.cfg;
+			parse_stream_options(path, &cfg);
+			s = station_create(freq, &cfg);
+		}
+		else if (strchr(path, '?'))
+		{
+			struct station_config cfg = H.cfg;
+			parse_stream_options(path, &cfg);
+			if (cfg.if_bw_khz != s->cfg.if_bw_khz || cfg.blend != s->cfg.blend || cfg.mono != s->cfg.mono || cfg.agc != s->cfg.agc || cfg.gain_tenth_db != s->cfg.gain_tenth_db || cfg.af != s->cfg.af)
+				LOGI("%s: options in %s ignored, %.1f MHz is already running (IF %d kHz%s, %s, blend %s, AF %s)", c->peer, path, freq / 1e6,
+						station_rx(s)->chan.if_bw_khz, station_rx(s)->if_auto ? " auto" : "", s->cfg.agc ? "AGC" : "fixed gain", s->cfg.blend ? "on" : "off", s->cfg.af ? "on" : "off");
+		}
+		if (!s)
+		{
+			send_simple(c, 503, "Service Unavailable", "text/plain", "all receivers are in use\n");
+			return;
+		}
 		client_enqueue_bytes(c, hdr, (size_t) n);
-		if (!strcmp(method, "HEAD")) { c->state = CL_RESPONSE; c->close_after_flush = 1; return; }
 		c->state = CL_STREAM;
 		c->icy_count = 0;
 		if (is_rec) snprintf(c->rec_id, sizeof(c->rec_id), "%s", rec_id);
@@ -737,7 +765,9 @@ static void handle_request(struct client *c)
 static void on_readable(struct client *c)
 {
 	char buf[4096];
-	ssize_t n = recv(c->fd, buf, sizeof(buf), MSG_DONTWAIT);
+	ssize_t n;
+	if (c->closed) return;
+	n = recv(c->fd, buf, sizeof(buf), MSG_DONTWAIT);
 	if (n == 0) { client_close(c, "closed by peer"); return; }
 	if (n < 0) { if (errno != EAGAIN && errno != EINTR) client_close(c, strerror(errno)); return; }
 	if (c->state != CL_REQUEST) return;		/* ignore anything a streaming client sends */
@@ -827,6 +857,7 @@ static void *http_thread(void *arg)
 						for (c = H.clients; c; c = next)
 						{
 							next = c->gnext;
+							if (c->closed) continue;
 							if (c->state == CL_STREAM) service_client(c);
 							else if (c->state == CL_WAIT && result) { c->waiting_scan = 0; send_simple(c, 200, "OK", "application/json", result); service_client(c); }
 						}
@@ -837,15 +868,17 @@ static void *http_thread(void *arg)
 			}
 			{
 				struct client *c = events[i].data.ptr;
+				if (c->closed) continue;			/* closed while an earlier event of this batch was handled */
 				if (events[i].events & (EPOLLHUP | EPOLLERR)) { client_close(c, "hangup"); continue; }
-				if (events[i].events & EPOLLIN) { on_readable(c); if (!(events[i].events & EPOLLOUT)) continue; }
-				if (events[i].events & EPOLLOUT) service_client(c);
+				if (events[i].events & EPOLLIN) on_readable(c);
+				if ((events[i].events & EPOLLOUT) && !c->closed) service_client(c);
 			}
 		}
 		end_timed_streams();
 		reap_idle_stations();
 		af_broker();
 		share_check();
+		free_closed_clients();
 		if (stations_alive()) watchdog_kick();
 	}
 	return NULL;
@@ -892,6 +925,7 @@ void http_stop(void)
 	http_wake();
 	pthread_join(H.thread, NULL);
 	while (H.clients) client_close(H.clients, "server shutting down");
+	free_closed_clients();
 	for (i = 0; i < MAX_STATIONS; i++) if (H.active[i]) station_destroy(&H.stations[i]);
 	close(H.listen_fd);
 	close(H.wake_fd);
