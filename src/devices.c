@@ -63,7 +63,7 @@ static void enumerate_sticks(void)
 		}
 		devs[k].present = 1;
 		devs[k].index = i;
-		if (!devs[k].in_use) snprintf(devs[k].name, sizeof(devs[k].name), "rtlsdr:%d:%.80s", i, serial);
+		if (!devs[k].in_use) snprintf(devs[k].name, sizeof(devs[k].name), "rtlsdr:%d:%.63s", i, serial);
 	}
 }
 #endif
@@ -183,7 +183,7 @@ void device_release(struct device *d)
 	{
 		d->src.ops->close(&d->src);
 		memset(&d->src, 0, sizeof(d->src));
-		snprintf(d->name, sizeof(d->name), "rtlsdr:%d:%.80s", d->index, d->serial);
+		snprintf(d->name, sizeof(d->name), "rtlsdr:%d:%.63s", d->index, d->serial);
 		LOGI("%s closed", d->name);
 	}
 	d->in_use = 0;

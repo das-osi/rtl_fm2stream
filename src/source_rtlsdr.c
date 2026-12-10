@@ -312,7 +312,7 @@ int source_rtlsdr_open(struct source *s, int index, const char *known_serial)
 	s->tune_offset = SOURCE_RATE / 4;
 	s->tuner_bw = 0;
 	s->priv = p;
-	snprintf(s->name, sizeof(s->name), "rtlsdr:%d:%.80s", index, serial);
+	snprintf(s->name, sizeof(s->name), "rtlsdr:%d:%.63s", index, serial);
 	LOGI("%s: %s, %d gain steps", s->name, rtlsdr_get_device_name(index), s->gain_count);
 	return 0;
 }
