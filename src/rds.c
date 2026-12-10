@@ -393,7 +393,7 @@ static void handle_group(struct rds_state *s)
 		s->rt_mask |= 1 << seg;
 		/* complete? either every segment seen, or a CR terminator with everything before it seen */
 		{
-			int total = version == 0 ? 16 : 8, end = -1, complete;
+			int total = 16, end = -1, complete;		/* 16 segments: of 4 characters in 2A (64), of 2 in 2B (32) */
 			for (i = 0; i < total * (version == 0 ? 4 : 2); i++)
 				if (s->rt_raw[i] == 0x0D) { end = i; break; }
 			if (end >= 0)
@@ -435,20 +435,14 @@ static void handle_group(struct rds_state *s)
 static int soft_l = 6, hard_mode = 0;
 static float soft_cost = 1.0f, soft_each = 0.6f;
 
+static uint16_t synflip[27];		/* symbol k flipped: its syndrome, and the data bits it changes */
+static uint32_t patflip[27];
+
 static uint32_t soft_fix(struct rds_state *s, uint16_t syn, int *off, int *flip_last)
 {
-	static uint16_t synflip[27];
-	static uint32_t patflip[27];
 	int k, j, idx[8], n = 0, mask, best_mask = 0, targets[2], nt = 1, t;
 	float rn[27], best = 1e9f;
-	if (!synflip[1])
-		for (k = 0; k < 27; k++)
-		{
-			patflip[k] = (k >= 1 ? 1u << (26 - k) : 0) | (k <= 25 ? 1u << (25 - k) : 0);
-			synflip[k] = syndrome26(patflip[k]);
-		}
 	if (soft_l <= 0 || s->rel_avg <= 0) return 0;
-	if (soft_l > 8) soft_l = 8;
 	for (k = 0; k < 27; k++) rn[k] = s->rel[(s->sym_n - 27 + k) & 31] / s->rel_avg;
 	/* the soft_l least sure symbols */
 	for (k = 0; k < 27; k++)
@@ -660,30 +654,39 @@ static void symbol_sample(struct rds_state *s, float d)
 
 /* ---- public ---- */
 
+/* the tables every decoder shares, built once (decoders are created in several threads: stations, scans) */
+static pthread_once_t tables_once = PTHREAD_ONCE_INIT;
+static void tables_init(void)
+{
+	int i, pos;
+	for (i = 0; i < 5; i++) offset_syndrome[i] = syndrome26(offset_word[i]);
+	fec_enabled = getenv("RDS_NO_FEC") == NULL;
+	if (getenv("RDS_SOFT_L")) soft_l = atoi(getenv("RDS_SOFT_L"));
+	if (getenv("RDS_SOFT_COST")) soft_cost = (float) atof(getenv("RDS_SOFT_COST"));
+	if (getenv("RDS_SOFT_EACH")) soft_each = (float) atof(getenv("RDS_SOFT_EACH"));
+	if (getenv("RDS_HARD")) hard_mode = atoi(getenv("RDS_HARD"));
+	if (soft_l > 8) soft_l = 8;
+	for (pos = 0; pos < 26; pos++)
+	{
+		uint32_t e1 = 1u << pos, e2 = pos < 25 ? 3u << pos : 0;
+		fec_table[syndrome26(e1)] = e1;
+		if (e2 && !fec_table[syndrome26(e2)]) fec_table[syndrome26(e2)] = e2;
+	}
+	fec_table[0] = 0;
+	for (i = 0; i < 27; i++)
+	{
+		patflip[i] = (i >= 1 ? 1u << (26 - i) : 0) | (i <= 25 ? 1u << (25 - i) : 0);
+		synflip[i] = syndrome26(patflip[i]);
+	}
+}
+
 struct rds_state *rds_create(int mpx_rate)
 {
 	struct rds_state *s = calloc(1, sizeof(*s));
 	float w;
-	int i;
 
 	if (!s) return NULL;
-	for (i = 0; i < 5; i++) offset_syndrome[i] = syndrome26(offset_word[i]);
-	if (!fec_table[1])
-	{
-		int pos;
-		fec_enabled = getenv("RDS_NO_FEC") == NULL;
-		if (getenv("RDS_SOFT_L")) soft_l = atoi(getenv("RDS_SOFT_L"));
-		if (getenv("RDS_SOFT_COST")) soft_cost = (float) atof(getenv("RDS_SOFT_COST"));
-		if (getenv("RDS_SOFT_EACH")) soft_each = (float) atof(getenv("RDS_SOFT_EACH"));
-		if (getenv("RDS_HARD")) hard_mode = atoi(getenv("RDS_HARD"));
-		for (pos = 0; pos < 26; pos++)
-		{
-			uint32_t e1 = 1u << pos, e2 = pos < 25 ? 3u << pos : 0;
-			fec_table[syndrome26(e1)] = e1;
-			if (e2 && !fec_table[syndrome26(e2)]) fec_table[syndrome26(e2)] = e2;
-		}
-		fec_table[0] = 0;
-	}
+	pthread_once(&tables_once, tables_init);
 
 	s->rate = mpx_rate;
 	w = PI2 * 19000.0f / (float) mpx_rate;
