@@ -198,6 +198,7 @@ static void station_end(struct station *s, int release)
 {
 	struct device *d = station_device(s);
 	struct station *lead = s->lead;
+	uint32_t home = s->home_freq;		/* (station_stop clears the station) */
 	int i = (int) (s - H.stations), k;
 	if (s->nfollowers) drop_followers(s, "the station whose reception it shared has stopped");
 	station_stop(s);
@@ -205,7 +206,7 @@ static void station_end(struct station *s, int release)
 	H.active[i] = 0;
 	if (lead)
 	{
-		for (k = 0; k < lead->nfollowers && lead->followers_home[k] != s->home_freq; k++) ;
+		for (k = 0; k < lead->nfollowers && lead->followers_home[k] != home; k++) ;
 		if (k < lead->nfollowers) { lead->followers_home[k] = lead->followers_home[lead->nfollowers - 1]; lead->nfollowers--; }
 	}
 }
@@ -386,12 +387,36 @@ static struct station *station_create(uint32_t freq, const struct station_config
 	}
 	for (i = 0; i < MAX_STATIONS; i++) if (!H.active[i]) break;
 	if (i == MAX_STATIONS) { device_release(d); return NULL; }
-	if (station_start(&H.stations[i], d, freq, cfg)) { device_release(d); return NULL; }
+	{
+		/* a stick that opens but will not start (silent even after a USB reset) is held while the next
+		   free one is tried, so that the next try does not get it again; all are given back after */
+		struct device *failed[MAX_DEVICES];
+		int nfailed = 0, k, ok;
+		while (!(ok = station_start(&H.stations[i], d, freq, cfg) == 0))
+		{
+			failed[nfailed++] = d;
+			if (nfailed == MAX_DEVICES || !(d = device_acquire())) break;
+			LOGI("station %.1f MHz: trying %s instead", freq / 1e6, d->name);
+		}
+		for (k = 0; k < nfailed; k++) device_release(failed[k]);
+		if (!ok) return NULL;
+	}
 	H.active[i] = 1;
 	return &H.stations[i];
 }
 
 #define RECEIVER_TIMEOUT_S	2.0
+
+/* when the station's receiver delivered last (written under qm by the source thread: a double, which
+   a 32-bit processor may not read in one piece) */
+static double last_chunk(struct station *s)
+{
+	double t;
+	pthread_mutex_lock(&s->qm);
+	t = station_rx(s)->last_chunk_at;
+	pthread_mutex_unlock(&s->qm);
+	return t;
+}
 
 static void reap_idle_stations(void)
 {
@@ -407,7 +432,7 @@ static void reap_idle_stations(void)
 			else LOGI("station %.1f MHz idle for %.0f s", s->home_freq / 1e6, H.cfg.idle_timeout_s);
 			station_destroy(s);
 		}
-		else if (!s->following && now - station_rx(s)->last_chunk_at > RECEIVER_TIMEOUT_S)
+		else if (!s->following && now - last_chunk(s) > RECEIVER_TIMEOUT_S)
 		{
 			/* the stick stopped delivering (unplugged, USB error): drop the listeners so their players
 			 * reconnect, and close the receiver so the next request opens it afresh */
@@ -820,7 +845,7 @@ static int stations_alive(void)
 	{
 		struct station *s = &H.stations[i];
 		if (!H.active[i]) continue;
-		if (s->dsp_beat != s->beat_seen || s->beat_at == 0 || now - station_rx(s)->last_chunk_at > 2.0)
+		if (s->dsp_beat != s->beat_seen || s->beat_at == 0 || now - last_chunk(s) > 2.0)
 		{
 			s->beat_seen = s->dsp_beat;
 			s->beat_at = now;
