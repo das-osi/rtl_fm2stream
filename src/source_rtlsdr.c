@@ -35,12 +35,14 @@ struct rtl_priv
 	int last_gain, have_freq, have_gain;
 	int index;
 	char serial[256];
+	char name[96];				/* the source's name, for the reader thread's log */
 };
 
+/* the reader thread and its callback know only the private part: a reader left running by rtl_stop
+   keeps it (it is never freed), while the source itself is cleared and used for the next open */
 static void rtl_cb(unsigned char *buf, uint32_t len, void *ctx)
 {
-	struct source *s = ctx;
-	struct rtl_priv *p = s->priv;
+	struct rtl_priv *p = ctx;
 	if (p->stopping) { rtlsdr_cancel_async(p->dev); return; }	/* from inside the stream: always heard */
 	p->got++;
 	if (p->running) p->cb(buf, len, p->ctx);
@@ -48,11 +50,10 @@ static void rtl_cb(unsigned char *buf, uint32_t len, void *ctx)
 
 static void *rtl_thread(void *arg)
 {
-	struct source *s = arg;
-	struct rtl_priv *p = s->priv;
+	struct rtl_priv *p = arg;
 	rtlsdr_reset_buffer(p->dev);
-	if (!p->stopping) rtlsdr_read_async(p->dev, rtl_cb, s, USB_BUFFERS, SOURCE_CHUNK_BYTES);
-	if (p->running && !p->stopping) LOGE("%s: USB stream ended unexpectedly", s->name);
+	if (!p->stopping) rtlsdr_read_async(p->dev, rtl_cb, p, USB_BUFFERS, SOURCE_CHUNK_BYTES);
+	if (p->running && !p->stopping) LOGE("%s: USB stream ended unexpectedly", p->name);
 	p->running = 0;
 	p->finished = 1;
 	return NULL;
@@ -67,7 +68,8 @@ static int stream_start(struct source *s)
 	p->stopping = p->finished = 0;
 	p->got = 0;
 	p->running = 1;
-	if (pthread_create(&p->thread, NULL, rtl_thread, s)) { p->running = 0; return -1; }
+	snprintf(p->name, sizeof(p->name), "%s", s->name);
+	if (pthread_create(&p->thread, NULL, rtl_thread, p)) { p->running = 0; return -1; }
 	p->started = 1;
 	return 0;
 }
@@ -278,7 +280,7 @@ int source_rtlsdr_serial(int index, char *out, size_t size)
 	return 0;
 }
 
-int source_rtlsdr_open(struct source *s, int index)
+int source_rtlsdr_open(struct source *s, int index, const char *known_serial)
 {
 	struct rtl_priv *p = calloc(1, sizeof(*p));
 	char serial[256] = "";
@@ -301,14 +303,16 @@ int source_rtlsdr_open(struct source *s, int index)
 			free(all);
 		}
 	}
-	source_rtlsdr_serial(index, serial, sizeof(serial));
+	/* the serial the caller knows the stick by: reading it now can come back empty (a USB reset under way) */
+	if (known_serial && known_serial[0]) snprintf(serial, sizeof(serial), "%s", known_serial);
+	else source_rtlsdr_serial(index, serial, sizeof(serial));
 	snprintf(p->serial, sizeof(p->serial), "%s", serial);
 	p->index = index;
 	s->ops = &rtl_ops;
 	s->tune_offset = SOURCE_RATE / 4;
 	s->tuner_bw = 0;
 	s->priv = p;
-	snprintf(s->name, sizeof(s->name), "rtlsdr:%d:%s", index, serial);
+	snprintf(s->name, sizeof(s->name), "rtlsdr:%d:%.80s", index, serial);
 	LOGI("%s: %s, %d gain steps", s->name, rtlsdr_get_device_name(index), s->gain_count);
 	return 0;
 }

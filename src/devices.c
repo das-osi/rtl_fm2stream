@@ -44,6 +44,7 @@ static void enumerate_sticks(void)
 	{
 		char serial[256] = "";
 		if (source_rtlsdr_serial(i, serial, sizeof(serial))) serial[0] = 0;
+		serial[sizeof(devs[0].serial) - 1] = 0;		/* as long as it is kept, so that it matches itself next time */
 		/* no serial: librtlsdr gives an empty one when it cannot read the stick's strings, as for a stick in
 		   the middle of a USB reset; if a stick with a serial was at this index, it is that one (else such
 		   a moment added a second entry "rtlsdr:1:" for it, which then stayed in the list) */
@@ -57,12 +58,12 @@ static void enumerate_sticks(void)
 		{
 			if (ndevs >= MAX_DEVICES) break;
 			memset(&devs[k], 0, sizeof(devs[k]));
-			snprintf(devs[k].serial, sizeof(devs[k].serial), "%s", serial);
+			snprintf(devs[k].serial, sizeof(devs[k].serial), "%.63s", serial);
 			ndevs++;
 		}
 		devs[k].present = 1;
 		devs[k].index = i;
-		if (!devs[k].in_use) snprintf(devs[k].name, sizeof(devs[k].name), "rtlsdr:%d:%s", i, serial);
+		if (!devs[k].in_use) snprintf(devs[k].name, sizeof(devs[k].name), "rtlsdr:%d:%.80s", i, serial);
 	}
 }
 #endif
@@ -141,7 +142,7 @@ static struct device *acquire(int quiet)
 			{
 				if (devs[i].is_file || !devs[i].present || devs[i].in_use) continue;
 				if (quiet && devs[i].avoid_until > mono_now()) continue;		/* an AF check: not the stick that stayed silent */
-				if (source_rtlsdr_open(&devs[i].src, devs[i].index) == 0)
+				if (source_rtlsdr_open(&devs[i].src, devs[i].index, devs[i].serial) == 0)
 				{
 					devs[i].in_use = 1;
 					memcpy(devs[i].name, devs[i].src.name, sizeof(devs[i].name));
@@ -182,7 +183,7 @@ void device_release(struct device *d)
 	{
 		d->src.ops->close(&d->src);
 		memset(&d->src, 0, sizeof(d->src));
-		snprintf(d->name, sizeof(d->name), "rtlsdr:%d:%s", d->index, d->serial);
+		snprintf(d->name, sizeof(d->name), "rtlsdr:%d:%.80s", d->index, d->serial);
 		LOGI("%s closed", d->name);
 	}
 	d->in_use = 0;

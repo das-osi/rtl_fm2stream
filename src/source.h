@@ -41,7 +41,7 @@ int source_file_open(struct source *s, const char *path);
 int source_file_band_add(const char *path, uint32_t freq_hz);
 int source_file_band_open(struct source *s, int index);
 #ifdef WITH_RTLSDR
-int source_rtlsdr_open(struct source *s, int index);
+int source_rtlsdr_open(struct source *s, int index, const char *known_serial);
 int source_rtlsdr_count(void);
 int source_rtlsdr_serial(int index, char *out, size_t size);
 #endif
