@@ -123,7 +123,8 @@ int devices_init(const char **file_sources, int n_files, int max_sticks_arg, con
 	return ndevs;
 }
 
-static struct device *acquire(int quiet)
+/* quiet: log at debug level only; af: an AF check, which leaves a stick that stayed silent alone */
+static struct device *acquire(int quiet, int af)
 {
 	struct device *d = NULL;
 	int i;
@@ -141,7 +142,7 @@ static struct device *acquire(int quiet)
 			for (i = 0; i < ndevs && !d; i++)
 			{
 				if (devs[i].is_file || !devs[i].present || devs[i].in_use) continue;
-				if (quiet && devs[i].avoid_until > mono_now()) continue;		/* an AF check: not the stick that stayed silent */
+				if (af && devs[i].avoid_until > mono_now()) continue;		/* an AF check: not the stick that stayed silent */
 				if (source_rtlsdr_open(&devs[i].src, devs[i].index, devs[i].serial) == 0)
 				{
 					devs[i].in_use = 1;
@@ -173,8 +174,9 @@ void device_avoid(struct device *d, double seconds)
 	pthread_mutex_unlock(&devs_m);
 }
 
-struct device *device_acquire(void) { return acquire(0); }
-struct device *device_try_acquire(void) { return acquire(1); }
+struct device *device_acquire(void) { return acquire(0, 0); }
+struct device *device_acquire_again(void) { return acquire(1, 0); }
+struct device *device_try_acquire(void) { return acquire(1, 1); }
 
 void device_release(struct device *d)
 {

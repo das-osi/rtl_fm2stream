@@ -35,6 +35,10 @@ static struct
 	struct client *clients;
 	struct client *dead;			/* closed during this batch of events, freed after it */
 	int port;
+	unsigned closes;				/* connections closed so far */
+	int rx_waiting;					/* a stream request waits for a receiver (CL_WAIT_RX) */
+	double rx_tried_at;				/* when the waiting ones last tried */
+	unsigned rx_closes_seen, rx_released_seen;	/* closes and devices_released() then */
 } H;
 
 void http_wake(void)
@@ -75,6 +79,7 @@ static void client_close(struct client *c, const char *why)
 	c->closed = 1;
 	c->dead_next = H.dead;
 	H.dead = c;
+	H.closes++;
 }
 
 static void free_closed_clients(void)
@@ -365,10 +370,11 @@ static struct station *station_find_idle(void)
 	return idle;
 }
 
-static struct station *station_create(uint32_t freq, const struct station_config *cfg)
+/* again: a waiting request trying once more (logged at debug level); *no_rx is set when no receiver could be had */
+static struct station *station_create(uint32_t freq, const struct station_config *cfg, int again, int *no_rx)
 {
 	int i;
-	struct device *d = device_acquire();
+	struct device *d = again ? device_acquire_again() : device_acquire();
 	if (!d)
 	{
 		/* every receiver is taken, but one whose station has no listeners left is only kept warm
@@ -383,7 +389,7 @@ static struct station *station_create(uint32_t freq, const struct station_config
 		}
 		/* or the spare receiver of an AF check: a station comes first */
 		else if (af_reclaim()) d = device_acquire();
-		if (!d) return NULL;
+		if (!d) { *no_rx = 1; return NULL; }
 	}
 	for (i = 0; i < MAX_STATIONS; i++) if (!H.active[i]) break;
 	if (i == MAX_STATIONS) { device_release(d); return NULL; }
@@ -564,6 +570,8 @@ static void status_json(struct jbuf *j)
 	jb_obj_end(j);
 }
 
+#define RX_WAIT_S	2.0		/* how long a stream request waits for a receiver when all are taken */
+
 static void handle_request(struct client *c)
 {
 	char method[8] = "", path[256] = "";
@@ -721,7 +729,7 @@ static void handle_request(struct client *c)
 
 	{
 		char hdr[640], rec_id[sizeof(c->rec_id)], rec_name[100], minutes[16], disposition[160] = "", afw[8];
-		int n, is_rec, no_af = query_word(path, "af", afw, sizeof(afw)) && atoi(afw) == 0;
+		int n, is_rec, no_af = query_word(path, "af", afw, sizeof(afw)) && atoi(afw) == 0, no_rx = 0;
 		struct station *s;
 		/* a recording is the same stream, sent as a download: the browser writes it to its own disk
 		 * and the server ends it on request, nothing is stored here */
@@ -757,7 +765,7 @@ static void handle_request(struct client *c)
 		{
 			struct station_config cfg = H.cfg;
 			parse_stream_options(path, &cfg);
-			s = station_create(freq, &cfg);
+			s = station_create(freq, &cfg, c->rx_wait_until > 0, &no_rx);
 		}
 		else if (strchr(path, '?'))
 		{
@@ -767,11 +775,25 @@ static void handle_request(struct client *c)
 				LOGI("%s: options in %s ignored, %.1f MHz is already running (IF %d kHz%s, %s, blend %s, AF %s)", c->peer, path, freq / 1e6,
 						station_rx(s)->chan.if_bw_khz, station_rx(s)->if_auto ? " auto" : "", s->cfg.agc ? "AGC" : "fixed gain", s->cfg.blend ? "on" : "off", s->cfg.af ? "on" : "off");
 		}
+		if (!s && no_rx)
+		{
+			/* every receiver is taken: a player changing stations may open the new stream a moment before
+			   it closes the old one, whose receiver is then free to be handed over; the request waits for that */
+			double now = now_s();
+			if (c->rx_wait_until == 0)
+			{
+				c->rx_wait_until = now + RX_WAIT_S;
+				LOGI("%s: every receiver is in use, waiting up to %.0f s for one", c->peer, RX_WAIT_S);
+			}
+			if (now < c->rx_wait_until) { c->state = CL_WAIT_RX; H.rx_waiting = 1; return; }
+			LOGI("%s: no receiver came free within %.0f s", c->peer, RX_WAIT_S);
+		}
 		if (!s)
 		{
 			send_simple(c, 503, "Service Unavailable", "text/plain", "all receivers are in use\n");
 			return;
 		}
+		if (c->rx_wait_until > 0) LOGI("%s: got a receiver after %.2f s", c->peer, now_s() - (c->rx_wait_until - RX_WAIT_S));
 		client_enqueue_bytes(c, hdr, (size_t) n);
 		c->state = CL_STREAM;
 		c->icy_count = 0;
@@ -784,6 +806,34 @@ static void handle_request(struct client *c)
 				c->wants_icy ? " with ICY" : "", s->nclients, s->nclients == 1 ? "" : "s");
 		else LOGI("%s: listening to %.1f MHz%s (%d listener%s)", c->peer, freq / 1e6, c->wants_icy ? " with ICY" : "",
 				s->nclients, s->nclients == 1 ? "" : "s");
+	}
+}
+
+/*
+ * Stream requests waiting for a receiver try again when one may have come free: a connection closed
+ * (its station may have no listeners left now), a receiver was given back, every 0.5 s (a stick
+ * plugged in, another program letting go of one), and once their time is up (answered 503).
+ */
+static void retry_waiting_streams(void)
+{
+	struct client *c, *next;
+	double now = now_s();
+	unsigned released = devices_released();
+	int due = H.closes != H.rx_closes_seen || released != H.rx_released_seen || now - H.rx_tried_at >= 0.5;
+	if (!H.rx_waiting) return;
+	for (c = H.clients; c && !due; c = c->gnext)
+		if (!c->closed && c->state == CL_WAIT_RX && now >= c->rx_wait_until) due = 1;
+	if (!due) return;
+	H.rx_closes_seen = H.closes;
+	H.rx_released_seen = released;
+	H.rx_tried_at = now;
+	H.rx_waiting = 0;					/* set again by each request that still has to wait */
+	for (c = H.clients; c; c = next)
+	{
+		next = c->gnext;
+		if (c->closed || c->state != CL_WAIT_RX) continue;
+		handle_request(c);
+		if (c->state != CL_WAIT_RX) service_client(c);
 	}
 }
 
@@ -866,7 +916,7 @@ static void *http_thread(void *arg)
 	struct epoll_event events[MAX_EVENTS];
 	while (H.running)
 	{
-		int n = epoll_wait(H.epoll_fd, events, MAX_EVENTS, 1000), i;
+		int n = epoll_wait(H.epoll_fd, events, MAX_EVENTS, H.rx_waiting ? 100 : 1000), i;
 		for (i = 0; i < n; i++)
 		{
 			if (events[i].data.ptr == NULL)
@@ -901,6 +951,7 @@ static void *http_thread(void *arg)
 		}
 		end_timed_streams();
 		reap_idle_stations();
+		retry_waiting_streams();		/* (after the closes of this batch and the receivers given back above; before AF checks take one) */
 		af_broker();
 		share_check();
 		free_closed_clients();

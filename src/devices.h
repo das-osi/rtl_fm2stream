@@ -35,6 +35,7 @@ struct device
  */
 int devices_init(const char **file_sources, int n_files, int max_sticks, const char *stick_list);
 struct device *device_acquire(void);		/* opens a free stick; NULL when none is free */
+struct device *device_acquire_again(void);	/* the same, logging only at debug level (a waiting request trying again) */
 struct device *device_try_acquire(void);	/* the same, logging only at debug level (AF checks look every few seconds) */
 void device_release(struct device *d);		/* closes it */
 void device_avoid(struct device *d, double seconds);	/* not for AF checks for a while (stations still try it) */

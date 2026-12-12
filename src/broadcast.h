@@ -35,7 +35,7 @@ struct station;
 struct client
 {
 	int fd;
-	int state;						/* CL_REQUEST, CL_STREAM, CL_RESPONSE */
+	int state;						/* CL_REQUEST, CL_STREAM, CL_RESPONSE, CL_WAIT (scan), CL_WAIT_RX (receiver) */
 	char req[8192];
 	size_t req_len;
 	struct station *station;
@@ -50,6 +50,7 @@ struct client
 	int overflow;
 	int close_after_flush;
 	int waiting_scan;				/* a /api/scan request waiting for the result */
+	double rx_wait_until;			/* a stream request waiting for a receiver to come free: until then, else 0 */
 	char rec_id[32];				/* a recording: the stream is a download, /api/record/stop?id= ends it */
 	double end_at;					/* the stream ends by itself at this time, 0 = never */
 	int want_out;					/* EPOLLOUT armed */
@@ -62,7 +63,7 @@ struct client
 	struct client *dead_next;		/* the closed ones waiting for that */
 };
 
-enum { CL_REQUEST, CL_STREAM, CL_RESPONSE, CL_WAIT };
+enum { CL_REQUEST, CL_STREAM, CL_RESPONSE, CL_WAIT, CL_WAIT_RX };
 
 struct client *client_new(int fd, const char *peer);
 void client_free(struct client *c);

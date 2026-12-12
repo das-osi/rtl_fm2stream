@@ -14,8 +14,10 @@ stick; further listeners of the same station share it, and a different
 station tries the next stick that is neither used here nor by another
 program. A receiver whose station has no listeners left is kept warm for a
 few seconds but handed over at once to a request for another station, so
-changing stations in a player works on a single stick. When no stick can be
-had, the request is refused with HTTP 503.
+changing stations in a player works on a single stick. When every stick is
+taken, a request waits up to 2 s for one to come free (players such as
+Poweramp open the new station a moment before they close the old one, whose
+stick is then handed over) and is refused with HTTP 503 after that.
 
 Works with MPD, VLC, Poweramp and anything else that plays FLAC over HTTP.
 
