@@ -35,7 +35,8 @@ tone = np.sin(2*np.pi*1000*t) * a.level
 if a.mode == "left1k": L, R = tone, np.zeros(n)
 elif a.mode == "mono1k": L, R = tone, tone
 else: L = R = np.zeros(n)
-mpx = 0.9 * (0.5*(L+R) + 0.5*(L-R)*np.cos(2*np.pi*38000*t)) + 0.1 * np.cos(2*np.pi*19000*t)
+# ITU-R BS.450: pilot sin(wt), subcarrier sin(2wt) (both cross zero upwards together)
+mpx = 0.9 * (0.5*(L+R) + 0.5*(L-R)*np.sin(2*np.pi*38000*t)) + 0.1 * np.sin(2*np.pi*19000*t)
 sig = np.exp(1j * 2*np.pi*75000*np.cumsum(mpx)/fs)
 for delay_us, level_db in a.multipath:
     d = int(round(delay_us * 1e-6 * fs)); sig = sig + 10**(level_db/20) * np.roll(sig, d)
@@ -46,7 +47,7 @@ for off_khz, level_db in a.neighbour:
     else:
         prog = rng.standard_normal(n); P = np.fft.rfft(prog); P[np.fft.rfftfreq(n, 1/fs) > 5000] = 0
         prog = np.fft.irfft(P, n); prog = np.clip(prog / prog.std() * (22.0/75.0), -0.9, 0.9)
-    m2 = prog + 0.1 * np.cos(2*np.pi*19000*t)
+    m2 = prog + 0.1 * np.sin(2*np.pi*19000*t)
     sig = sig + 10**(level_db/20) * np.exp(1j * 2*np.pi*75000*np.cumsum(m2)/fs) * np.exp(2j*np.pi*off_khz*1e3*t)
 sig = sig * np.exp(-2j*np.pi*384000*t)
 rng = np.random.default_rng(1)

@@ -113,6 +113,15 @@ contrib/            systemd unit
   FIR (-55 dB at 19 kHz), evaluated every 4th sample (48 kHz), then L/R,
   de-emphasis (50 us default, 75 us option), output scale 0.98 / 2.454 (100 % mono modulation =
   -1.1 dBFS before de-emphasis).
+- 38 kHz subcarrier: -Im(c^2)/|c|^2 of the pilot phasor, i.e. sin(2wt) for a
+  pilot sin(wt) as ITU-R BS.450 has it. Until 2026-12-13 it was cos(2 phi),
+  90 degrees off, and `synth_mpx.py` / `synth_af.py` made their signals
+  with cosine pilot and subcarrier, so every synthetic test passed while
+  real stations lost their L-R programme and kept only its noise: on a
+  recording of a pop station the decoded L and R correlated 0.998 (L-R at
+  -45 dB, the noise floor); with the standard phase 0.676 (L-R at -22 dB).
+  The generators now use sine pilot and subcarrier; left1k gives 57 dB of
+  separation, the old decoder 0 dB on the same file.
 - Blend: pilot gate 6 dB above the 62 kHz noise with 2 dB hysteresis; L-R
   blend position linear in dB between noise -45 dB (full stereo) and
   -33 dB (mono): the highs of L-R (above 2 kHz, linear-phase split) fade
@@ -128,8 +137,9 @@ contrib/            systemd unit
   Why -45: full stereo at -51 (47 dB, an ITU-style quality goal) was
   stricter than car tuners (Silicon Labs' blend patent US8417206 uses -40 dB
   of noise at the last full-stereo level as its example; Si47xx defaults:
-  full stereo above 27 dB RF SNR, mono below 14 dB, i.e. about -44 / -34
-  by the CNR calibration below) and out of reach of a stick whose ADC range
+  full stereo above 27 dB RF SNR, mono below 14 dB, i.e. -46 / -33 by the
+  CNR measured below if that SNR is per 200 kHz, 2..3 dB less negative if
+  it is narrower) and out of reach of a stick whose ADC range
   goes to the neighbours (the "strong local" below reads -42..-45 at the
   best gain), so locals never played full stereo. It was -51/-45/-33
   from 2026-12-01 to 2026-12-13, and before that
@@ -154,10 +164,22 @@ contrib/            systemd unit
   there, and the estimate (3 s floor) still moves -43..-35 dB. The slow
   time constants turn that into a drift of about 10 points per second
   instead of 20..90 % jumps; `?blend=0` forces full stereo on such a
-  station if the listener prefers. The calibration (noise -46 ~ CNR 27 dB,
-  -41 ~ 20 dB, -32 ~ 10 dB) was done with the rtl_fm_streamer chain; the
-  new chain reads about 2 dB more noise on the same recordings (station B
-  -44.0 vs -46), which has not been re-tuned yet.
+  station if the listener prefers.
+  Real stations (2026-12-13, rtl_sdr recordings of seven stations at the
+  service's AGC gain and IF, readings -62..-32, replayed through channel +
+  demod + stereo): CNR in 200 kHz from the IQ spectrum (noise = 10th
+  percentile of the bins) = -N - 19 (+-0.7) on six of them (synthetic:
+  -N - 19.8), so the old rtl_fm_streamer table (-46 ~ 27 dB, -41 ~ 20,
+  -32 ~ 10) still holds and the "2 dB more" did not show. The seventh, a
+  strong station (39 dB CNR), reads 7 dB more noise than its spectrum
+  suggests (noise inside the channel, not under the floor). The stereo
+  S/N of the reading: in those recordings, decoded with the subcarrier
+  still 90 degrees off, L-R held nothing but noise, which measured within
+  0.7 dB of -N - 3.6 for readings -51..-32; the two strongest came out
+  2..3 dB noisier than their readings (-62, -52) say. The MPX gaps agree
+  where they are clean: 16..22 kHz holds about -45 dB of the transmitters'
+  own processing products on strong stations (the 62 kHz probe is right
+  there), 61..66 kHz is fouled on one (there the 21 kHz probe wins).
 - AGC: per 8 chunks, fraction of ADC samples at the rails > 0.05 % -> step
   the tuner gain down 1..3 steps; peak < 64/128 for 2 s -> step up; hold
   1.5 s after a change for the USB pipeline; start 28 dB, cap 40.2 dB.

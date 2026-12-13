@@ -100,9 +100,10 @@ half = (bitpos - np.floor(bitpos)) < 0.5
 sym = np.where(diff[k] == 1, 1.0, -1.0) * np.where(half, 1.0, -1.0)
 S = np.fft.rfft(sym); S[f > 2400] = 0; sym = np.fft.irfft(S, n)
 phi = 2 * np.pi * 19000 * t
-rds = 0.035 * sym / np.abs(sym).max() * np.cos(3 * phi)
+rds = 0.035 * sym / np.abs(sym).max() * np.sin(3 * phi)
 
-mpx = 0.9 * (0.5 * (L + R) + 0.5 * (L - R) * np.cos(2 * phi)) + 0.1 * np.cos(phi) + rds
+# ITU-R BS.450: pilot sin, subcarrier sin(2 phi); RDS in phase with the third harmonic
+mpx = 0.9 * (0.5 * (L + R) + 0.5 * (L - R) * np.sin(2 * phi)) + 0.1 * np.sin(phi) + rds
 mpx -= mpx.mean()
 sig = np.exp(1j * 2 * np.pi * 75000 * np.cumsum(mpx) / fs).astype(np.complex64)
 sig *= np.exp(-2j * np.pi * 384000 * t).astype(np.complex64)

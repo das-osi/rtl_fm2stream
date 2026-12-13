@@ -50,9 +50,10 @@ void stereo_init(struct stereo *s, int deemphasis_us)
 	 * synthetic signals from -62 to -45), mono is 20 dB better. Full stereo down to -45 (41 dB), which
 	 * is where car-radio tuners blend: Silicon Labs' blend patent takes -40 dB of audio noise at the
 	 * last full-stereo level as its example, the Si47xx's default full-stereo threshold is an RF SNR
-	 * of 27 dB (-44 here by the CNR calibration in DEVELOPMENT.md). Then the highs of L-R (above
-	 * 2 kHz, two thirds of its noise) go to mono until -40, which holds the noise at the -45 level,
-	 * then the lows until -33 (the Si47xx's mono threshold, 14 dB RF SNR, is about -34). The flat
+	 * of 27 dB (-46 here if that is per 200 kHz, CNR = -N - 19 measured on real stations, see
+	 * DEVELOPMENT.md; nearer -44 if it is measured in a narrower bandwidth). Then the highs of L-R
+	 * (above 2 kHz, two thirds of its noise) go to mono until -40, which holds the noise at the -45
+	 * level, then the lows until -33 (the Si47xx's mono threshold, 14 dB RF SNR, is -33). The flat
 	 * blend runs from -45 to -33. stereo_set_blend_start() shifts the whole curve.
 	 * (-51/-45/-33 before, i.e. full stereo only at 47 dB: an RTL-SDR seldom gets there even on a
 	 * strong local, whose noise is set by the 8-bit ADC and the neighbours, so locals sat in the
@@ -150,7 +151,7 @@ int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
 	{
 		float x = mpx[i];
 		struct cplx2 c;
-		float mag2, cos2;
+		float mag2, sub38;
 
 		resonate(x, &s->w19, &s->z19, s->a19, s->y19);
 		resonate(x, &s->w62, &s->z62, s->a62, s->y62);
@@ -160,14 +161,20 @@ int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
 		s->n21_acc += s->y21[2].re * s->y21[2].re + s->y21[2].im * s->y21[2].im;
 		s->acc_n++;
 
-		/* pilot phasor c = z19 * y19; cos(2 phi) = Re(c^2)/|c|^2 is the 38 kHz subcarrier */
+		/*
+		 * pilot phasor c = z19 * y19, pilot = cos(phi). ITU-R BS.450 puts the subcarrier in phase with the
+		 * pilot's second harmonic in sine terms (pilot sin wt, subcarrier sin 2wt, both crossing zero upwards
+		 * together), i.e. cos(2 phi + 90 deg) = -sin(2 phi) = -Im(c^2)/|c|^2. (cos(2 phi) until 2026-12-13:
+		 * 90 degrees off, so real stations lost their L-R programme and kept only its noise; the synthetic
+		 * test signals had the same mistake, so the tests passed.)
+		 */
 		c.re = s->z19.re * s->y19[2].re - s->z19.im * s->y19[2].im;
 		c.im = s->z19.re * s->y19[2].im + s->z19.im * s->y19[2].re;
 		mag2 = c.re * c.re + c.im * c.im;
-		cos2 = mag2 > 1e-12f ? (c.re * c.re - c.im * c.im) / mag2 : 0;
+		sub38 = mag2 > 1e-12f ? -2.0f * c.re * c.im / mag2 : 0;
 
 		sum[i] = x;
-		dif[i] = 2.0f * x * cos2;
+		dif[i] = 2.0f * x * sub38;
 
 		if (++s->decim_phase == ST_DECIM)
 		{
