@@ -403,9 +403,16 @@ detector (`realcheck`), against things the synthetic tests cannot know:
 
 1. CPU on the Pi: see above; NEON intrinsics for `dot()` in channel.c and
    the stereo FIR are the next step if a third station is ever wanted.
-2. The blend thresholds (-45/-40/-33 dB, stereo.c) hold the unweighted S/N
-   at about 41 dB on test signals; `--blend-start` shifts them. Not yet
-   checked by ear on the Pi with the new defaults.
+2. Blend thresholds: settled (2026-12-13) at -45/-40/-33 dB by car-radio
+   practice, converted with the calibration measured on real stations
+   (stereo S/N = -N - 3.6, CNR in 200 kHz = -N - 19): Si47xx defaults
+   full stereo above 27 dB SNR -> -46, mono below 14 dB -> -33; Silicon
+   Labs' blend patent, -40 dB of noise at the last full-stereo level ->
+   -43.6. -45 lies between the two (Silicon Labs does not say in what
+   bandwidth its SNR is measured; a narrower one moves that point 2..3 dB
+   towards -44). ITU figures are planning and sensitivity targets, not
+   blend rules. Kept after listening on the Pi; `--blend-start` /
+   `?blendstart=` for other tastes.
 3. Auto IF bandwidth: done (spectrum.c, channel_auto_if, auto_if_update in
    station.c); the thresholds come from the synthetic two-station tests in
    the README. The neighbours come from the wide view (wide_update, every
