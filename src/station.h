@@ -76,6 +76,7 @@ struct station_config
 	double af_interval_s;			/* how often the AFs are checked on a spare receiver */
 	float af_poor_db;				/* noise reading above which reception counts as poor */
 	int af_reg;						/* 1 = only the exact PI (a car radio's REG on); 0 = regional variants too */
+	float blend_start_db;			/* noise reading up to which the stereo blend keeps full stereo */
 };
 
 struct station;

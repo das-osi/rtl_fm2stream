@@ -430,6 +430,7 @@ static void rx_reset_chain(struct station *s, struct rx *r)
 	r->st.force_mono = s->cfg.mono || r->chan.if_bw_khz <= 80;
 	r->st.use_62k = r->chan.if_bw_khz >= 150;
 	r->st.blend_enabled = s->cfg.blend;
+	stereo_set_blend_start(&r->st, s->cfg.blend_start_db);
 	rds_reset(r->rds);
 	memset(&r->mp, 0, sizeof(r->mp));
 	r->multipath_percent = 0;
@@ -1575,6 +1576,7 @@ void station_json(struct station *s, struct jbuf *j)
 	stereo_gains(&r->st, r->st.gain, &glo, &ghi);
 	jb_key(j, "stereo_percent"); jb_num(j, 100.0 * (r->st.hiblend ? r->st.gain : glo));	/* blend position; with the flat blend the L-R gain */
 	jb_key(j, "hiblend"); jb_bool(j, r->st.hiblend);
+	jb_key(j, "blend_start_db"); jb_num(j, r->st.stereo_db);
 	jb_key(j, "stereo_low_percent"); jb_num(j, 100.0 * glo);
 	jb_key(j, "stereo_high_percent"); jb_num(j, 100.0 * ghi);
 	jb_key(j, "dsp_cpu_percent"); jb_num(j, s->cpu_percent);

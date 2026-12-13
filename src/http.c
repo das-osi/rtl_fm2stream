@@ -504,6 +504,7 @@ static void parse_stream_options(const char *path, struct station_config *cfg)
 			else if (klen == 5 && !strncmp(key, "blend", 5)) cfg->blend = v != 0;
 			else if (klen == 4 && !strncmp(key, "mono", 4)) cfg->mono = v != 0;
 			else if (klen == 7 && !strncmp(key, "hiblend", 7)) cfg->flat_blend = v == 0;
+			else if (klen == 10 && !strncmp(key, "blendstart", 10) && v >= -70 && v <= -25) cfg->blend_start_db = (float) v;
 			else if (klen == 3 && !strncmp(key, "tbw", 3) && v >= 0 && v <= 8000) cfg->tuner_bw_khz = (int) v;
 			else if (klen == 6 && !strncmp(key, "centre", 6)) cfg->offset_tune = v == 0;
 			else if (klen == 4 && !strncmp(key, "gain", 4) && v >= 0 && v <= 50) { cfg->agc = 0; cfg->gain_tenth_db = (int) (v * 10 + 0.5); }

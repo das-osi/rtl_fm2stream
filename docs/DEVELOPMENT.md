@@ -114,13 +114,26 @@ contrib/            systemd unit
   de-emphasis (50 us default, 75 us option), output scale 0.98 / 2.454 (100 % mono modulation =
   -1.1 dBFS before de-emphasis).
 - Blend: pilot gate 6 dB above the 62 kHz noise with 2 dB hysteresis; L-R
-  blend position linear in dB between noise -51 dB (full stereo) and
+  blend position linear in dB between noise -45 dB (full stereo) and
   -33 dB (mono): the highs of L-R (above 2 kHz, linear-phase split) fade
-  from -51 to -45, the lows from -45 to -33, which holds the audio noise
-  at about -50 dBFS throughout (table in the README; `stereo_gains()` in
-  stereo.h is the one place that maps position to gains). The flat blend
-  runs -51..-39;
-  it was -44/-32 until it turned out that rtl_fm_streamer, on which that
+  from -45 to -40, the lows from -40 to -33, which holds the unweighted
+  S/N at about 41 dB down to -39 and lets it improve from there (table in
+  the README; `stereo_gains()` in stereo.h is the one place that maps
+  position to gains). The flat blend runs -45..-33. `--blend-start` /
+  `?blendstart=` shift all four thresholds (`stereo_set_blend_start()`).
+  Calibration (2026-12-13, harness of channel + demod + stereo on
+  `synth_mpx.py --mode silence` at noise 0.015..0.34): unweighted S/N in
+  full stereo = -N - 3.6 dB (+-0.3) against a 75 kHz sine, 20 Hz..15 kHz;
+  BS.468 weighting (rms) makes it 7.8 dB worse, quasi-peak a few dB more.
+  Why -45: full stereo at -51 (47 dB, an ITU-style quality goal) was
+  stricter than car tuners (Silicon Labs' blend patent US8417206 uses -40 dB
+  of noise at the last full-stereo level as its example; Si47xx defaults:
+  full stereo above 27 dB RF SNR, mono below 14 dB, i.e. about -44 / -34
+  by the CNR calibration below) and out of reach of a stick whose ADC range
+  goes to the neighbours (the "strong local" below reads -42..-45 at the
+  best gain), so locals never played full stereo. It was -51/-45/-33
+  from 2026-12-01 to 2026-12-13, and before that
+  -44/-32 until it turned out that rtl_fm_streamer, on which that
   was calibrated, decoded L-R at half gain (no factor 2 in the 38 kHz
   demodulation: ~10 dB separation, 7 dB less stereo noise).
   The noise value is min(62 kHz probe, 21.2 kHz guard-band probe + 14.5 dB),
@@ -328,8 +341,9 @@ captured streams pass `flac -t`. No chunk drops in 15 minutes.
 
 1. CPU on the Pi: see above; NEON intrinsics for `dot()` in channel.c and
    the stereo FIR are the next step if a third station is ever wanted.
-2. The blend thresholds (-51/-45/-33 dB, stereo.c) hold the audio noise at
-   about -50 dBFS on test signals; they are constants, not options.
+2. The blend thresholds (-45/-40/-33 dB, stereo.c) hold the unweighted S/N
+   at about 41 dB on test signals; `--blend-start` shifts them. Not yet
+   checked by ear on the Pi with the new defaults.
 3. Auto IF bandwidth: done (spectrum.c, channel_auto_if, auto_if_update in
    station.c); the thresholds come from the synthetic two-station tests in
    the README. The neighbours come from the wide view (wide_update, every

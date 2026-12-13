@@ -45,15 +45,26 @@ void stereo_init(struct stereo *s, int deemphasis_us)
 	fir_lowpass(s->split_h, ST_SPLIT_TAPS, 2000, ST_OUT_RATE);
 	s->use_62k = 1;
 	/*
-	 * A noise reading N means about N dBFS of noise in a channel in full stereo (measured: -45.8 ->
-	 * -45.3 dBFS; full modulation is -1 dBFS), mono is 20 dB quieter. The blend holds the noise at
-	 * about -50 dBFS for as long as it can: full stereo down to -51; then the highs of L-R (above
-	 * 2 kHz, two thirds of its noise) go to mono until -45, which measured -50.8/-50.6/-49.7 dBFS at
-	 * readings of -50.8/-47.7/-44.9; then the lows until -33, where mono itself is at -53 dBFS.
-	 * The flat blend (no frequency split) runs from -51 to -39.
-	 * (-44/-32 at first, calibrated on rtl_fm_streamer, whose L-R channel ran at half gain.)
+	 * A noise reading N means an unweighted signal-to-noise ratio of about -N - 3.6 dB in full stereo
+	 * (each channel, 20 Hz..15 kHz, 50 us, against a 75 kHz deviation sine; measured with pilot-only
+	 * synthetic signals from -62 to -45), mono is 20 dB better. Full stereo down to -45 (41 dB), which
+	 * is where car-radio tuners blend: Silicon Labs' blend patent takes -40 dB of audio noise at the
+	 * last full-stereo level as its example, the Si47xx's default full-stereo threshold is an RF SNR
+	 * of 27 dB (-44 here by the CNR calibration in DEVELOPMENT.md). Then the highs of L-R (above
+	 * 2 kHz, two thirds of its noise) go to mono until -40, which holds the noise at the -45 level,
+	 * then the lows until -33 (the Si47xx's mono threshold, 14 dB RF SNR, is about -34). The flat
+	 * blend runs from -45 to -33. stereo_set_blend_start() shifts the whole curve.
+	 * (-51/-45/-33 before, i.e. full stereo only at 47 dB: an RTL-SDR seldom gets there even on a
+	 * strong local, whose noise is set by the 8-bit ADC and the neighbours, so locals sat in the
+	 * blend. -44/-32 at first, calibrated on rtl_fm_streamer, whose L-R channel ran at half gain.)
 	 */
-	s->stereo_db = -51; s->hi_mono_db = -45; s->mono_db = -33; s->flat_mono_db = -39;
+	s->stereo_db = -45; s->hi_mono_db = -40; s->mono_db = -33; s->flat_mono_db = -33;
+}
+
+void stereo_set_blend_start(struct stereo *s, float db)
+{
+	float d = db - s->stereo_db;
+	s->stereo_db += d; s->hi_mono_db += d; s->mono_db += d; s->flat_mono_db += d;
 }
 
 /* once per block: readings -> target L-R gain */
@@ -118,8 +129,8 @@ static void blend_update(struct stereo *s)
 		if (mp_target < 0) mp_target = 0;
 		if (mp_target < target) target = mp_target;
 	}
-	/* a dead band of +-1.2 dB (0.067 of the 18 dB range) so the gain does not creep with every wobble of the estimate */
-	if (s->warm > 3 && fabsf(target - s->target) < 0.067f && target > 0.001f && target < 0.999f) target = s->target;
+	/* a dead band of +-1.2 dB so the gain does not creep with every wobble of the estimate */
+	if (s->warm > 3 && fabsf(target - s->target) < 1.2f / (s->mono_db - s->stereo_db) && target > 0.001f && target < 0.999f) target = s->target;
 	s->target = target;
 	if (s->warm <= 3) s->gain = target;
 	else if (target < s->gain) s->gain += 0.1f * (target - s->gain);	/* towards mono in ~1 s: the 3 s floor lags anyway */

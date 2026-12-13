@@ -72,6 +72,8 @@ A receiver is released a few seconds after its last listener leaves
       --no-blend        full stereo regardless of signal quality
       --mono            mono for every station
       --flat-blend      blend all of L-R to mono equally instead of the highs first
+      --blend-start DB  noise reading up to which stereo stays full (default -45, about 41 dB
+                        signal-to-noise); the rest of the blend moves with it
       --offset-tune     tune the stick 384 kHz above the station instead of onto it (tuners with a DC spike)
       --tuner-bw KHZ    experimental: analog IF filter of the tuner (R820T: 350, 450, 550, 700, ...)
       --deemphasis US   de-emphasis time constant: 50 (Europe, default) or 75 (Americas, Korea)
@@ -93,7 +95,7 @@ Per-station overrides can be given in the stream URL when the station is
 started (the first listener decides; later listeners share the receiver as it
 is): `/stream/100.4.flac?if=150&blend=0&gain=28` with
 `if=auto|40|60|80|110|150|200|250`, `blend=0|1`, `hiblend=0` (equal instead
-of frequency-dependent blend), `mono=1` (force mono, a DX listener's first
+of frequency-dependent blend), `blendstart=DB` (as `--blend-start`), `mono=1` (force mono, a DX listener's first
 move), `gain=DB` (fixed gain, disables the AGC), `agc=0|1`, `centre=0`
 (tune 384 kHz above the station), `tbw=KHZ` (tuner filter, experimental) and
 `af=0` (no AF following: stay on this frequency).
@@ -238,24 +240,35 @@ away reaches 62 kHz with every loud passage but not 21 kHz, multipath
 products the other way round, so the clean probe wins and the blend does not
 pump with somebody's programme.
 
-The blend holds the audio noise at about -50 dBFS for as long as it can by
-giving up stereo in two steps (`stereo_high_percent`, `stereo_low_percent`;
-`stereo_percent` is the position along the whole range):
+A noise reading N stands for an unweighted signal-to-noise ratio of about
+-N - 3.6 dB in full stereo (each channel, 20 Hz..15 kHz, 50 us, against a
+75 kHz deviation sine); mono is 20 dB better. Full stereo is kept down to
+-45 dB (41 dB), about where car-radio tuners start to blend; then the blend
+holds the audio noise at that level by giving up stereo in two steps
+(`stereo_high_percent`, `stereo_low_percent`; `stereo_percent` is the
+position along the whole range; `blend_start_db` the start in use). Measured with pilot-only synthetic signals:
 
-| noise reading | L-R above 2 kHz | L-R below 2 kHz | measured noise | separation at 1 kHz |
-|--------------:|----------------:|----------------:|---------------:|--------------------:|
-| below -51 dB  | 100 %           | 100 %           | as received    | > 55 dB             |
-| -48 dB        | 44 %            | 100 %           | -50.5 dBFS     | 29 dB               |
-| -45 dB        | 0 %             | 100 %           | -49.7 dBFS     | 23 dB               |
-| -42 dB        | 0 %             | 76 %            | -48.9 dBFS     | 14 dB               |
-| -39 dB        | 0 %             | 51 %            | -48.9 dBFS     | 8 dB                |
-| -36 dB        | 0 %             | 25 %            | -50.5 dBFS     | 4 dB                |
-| above -33 dB  | mono            | mono            | -52 dBFS, rising | 0 dB              |
+| noise reading | L-R above 2 kHz | L-R below 2 kHz | S/N full stereo | S/N with the blend |
+|--------------:|----------------:|----------------:|----------------:|-------------------:|
+| -51.7 dB      | 100 %           | 100 %           | 48.1 dB         | 48.1 dB            |
+| -47.7 dB      | 100 %           | 100 %           | 44.0 dB         | 44.0 dB            |
+| -44.6 dB      | 91 %            | 100 %           | 40.5 dB         | 41.2 dB            |
+| -41.6 dB      | 33 %            | 100 %           | 37.5 dB         | 41.4 dB            |
+| -38.8 dB      | 0 %             | 82 %            | 34.5 dB         | 41.5 dB            |
+| -35.7 dB      | 0 %             | 39 %            | 31.4 dB         | 44.5 dB            |
+| above -33 dB  | mono            | mono            |                 | mono               |
 
 The highs go first because they carry two thirds of the stereo noise and
 little of the image. `--flat-blend` or `?hiblend=0` blends all of L-R
-equally between -51 and -39 dB instead (16 dB of separation at -48 dB, 10 dB
-at -45 dB, mono at -39 dB with the noise at -58 dBFS). `multipath_percent` is the part of the IF envelope's ripple that moves in step
+equally between -45 and -33 dB instead. `--blend-start` (or
+`?blendstart=`) moves the whole curve. Until 2026-12-13 the blend started
+at -51 (full stereo only at 47 dB), which an RTL-SDR seldom reaches even on
+a strong local, because the 8-bit ADC shares its range with
+the neighbours; `blend=0` keeps full stereo regardless. For comparison,
+ITU-R figures are weighted quasi-peak (BS.468), which reads about 11 dB
+worse than these unweighted numbers on FM stereo noise: BS.704 bases
+stereo receiver sensitivity on 40 dB, BS.412's protection ratios aim at
+about 50 dB, a planning goal that a crowded band rarely gives. `multipath_percent` is the part of the IF envelope's ripple that moves in step
 with the station's own modulation: an echo makes the envelope a function of
 the instantaneous frequency, noise and neighbours do not (they show up in
 `envelope_ripple_percent`, the total, instead). With synthetic echoes 5 %

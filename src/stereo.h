@@ -57,6 +57,8 @@ struct stereo
 void stereo_init(struct stereo *s, int deemphasis_us);		/* 50 (Europe) or 75 (Americas, South Korea) */
 /* returns the number of stereo frames written to out (interleaved L,R floats) */
 int stereo_process(struct stereo *s, const float *mpx, int n, float *out);
+/* moves the blend curve so that full stereo ends at noise reading db (default -45); the rest keeps its spacing */
+void stereo_set_blend_start(struct stereo *s, float db);
 /* L-R gains of the low and the high band at blend position p */
 static inline void stereo_gains(const struct stereo *s, float p, float *lo, float *hi)
 {
