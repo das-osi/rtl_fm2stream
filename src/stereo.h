@@ -41,7 +41,7 @@ struct stereo
 	float dif_buf[ST_MAX_IN + ST_TAPS];
 	int decim_phase;
 	/* de-emphasis */
-	float de_a, de_l, de_r;
+	float de_p, de_z, de_g, de_l, de_r, de_xl, de_xr;	/* de-emphasis: pole, zero, gain, outputs, last inputs */
 	float out_scale;
 	/* settings and readings */
 	int blend_enabled;

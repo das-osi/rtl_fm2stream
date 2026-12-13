@@ -108,11 +108,12 @@ contrib/            systemd unit
   (pilot_db, noise_db) compare directly with the old streamer's logs.
 - Stereo decoder: complex resonators (mixer + three one-pole low-passes) at
   19 kHz (300 Hz) and 62 kHz (1 kHz, empty band = receiver noise proxy). The
-  38 kHz carrier is cos(2 phi) from the pilot phasor, normalised per sample.
-  sum = MPX, dif = 2 * MPX * cos(2 phi); both through the same 128-tap 16 kHz
+  38 kHz carrier comes from the pilot phasor, normalised per sample (next
+  item). sum = MPX, dif = 2 * MPX * subcarrier; both through the same 128-tap 16 kHz
   FIR (-55 dB at 19 kHz), evaluated every 4th sample (48 kHz), then L/R,
-  de-emphasis (50 us default, 75 us option), output scale 0.98 / 2.454 (100 % mono modulation =
-  -1.1 dBFS before de-emphasis).
+  de-emphasis (50 us default, 75 us option; matched pole plus a fitted zero,
+  within 0.06 dB of the analogue curve to 15 kHz), output scale 0.98 / 2.454
+  (100 % mono modulation = -1.1 dBFS before de-emphasis).
 - 38 kHz subcarrier: -Im(c^2)/|c|^2 of the pilot phasor, i.e. sin(2wt) for a
   pilot sin(wt) as ITU-R BS.450 has it. Until 2026-12-13 it was cos(2 phi),
   90 degrees off, and `synth_mpx.py` / `synth_af.py` made their signals
@@ -282,6 +283,11 @@ On the synthetic signal RDS fails at about -33 dB (44 % bad blocks at
 -34.8), which is why `--af-poor` defaults there: beyond it the PI and the
 AF list are only known from before. (Measured with the hard-decision
 correction; soft decisions, 2026-12-05, roughly double the blocks there.)
+Real stations do better (2026-12-13, PR3 recorded at -40.9 with noise
+added): 1.5 % bad blocks at -37.0, 3.3 % at -34.2, 5.2 % at -32.9, 12 %
+at -31.7 with PS still complete, 24 % at -30.4 without a PS in 21 s, no
+sync at -24. PR1 live at -32.2: 10 %. So RDS lasts about 3 dB beyond
+`--af-poor`; -33 stays as the point where the audio is mono.
 
 ## Measurements (x86, replay sources)
 
@@ -358,6 +364,40 @@ for the 150..250 kHz settings.
 
 All three live stations decoded RDS (PS and RadioText) within 10 s and the
 captured streams pass `flac -t`. No chunk drops in 15 minutes.
+
+## Real-signal checks (2026-12-13)
+
+rtl_sdr recordings of eight stations (readings -62..-32, both sticks),
+replayed through channel + demod + stereo + RDS + a copy of the multipath
+detector (`realcheck`), against things the synthetic tests cannot know:
+
+- L/R orientation (after the 38 kHz fix): an independent reference decoder
+  (FFT filters, Hilbert pilot, exact analogue de-emphasis) on two stations'
+  MPX gives L-R correlation +0.98 / +1.00 with ours: left is left.
+- De-emphasis: against that reference the one-pole filter was +0.6 dB at
+  10 kHz, +1.0 at 12.5 kHz (identical on synthetic and real signals); the
+  fitted filter is within 0.07 dB to 12.5 kHz, -0.3..-0.7 dB at 14..15 kHz
+  from the 16 kHz low-pass.
+- Clocks: the Polish stations' pilots (four transmitters, apparently
+  GPS-locked) all read 18999.986 Hz: stick 0 runs 0.7 ppm fast; stick 1 on
+  the same station reads the same within 0.3 ppm. German pilots are off by
+  -41..+26 ppm (within the +-2 Hz of BS.450), one wanders by 190 degrees.
+  Tuning errors are 50..350 Hz: nothing to correct.
+- Both sticks on the same station and gain: noise reading -61.9 / -61.6 dB
+  (AF item 7: within 1 dB).
+- Deviation: peaks 69..100 kHz on clean stations, audio peaks -4.0..-1.25
+  dBFS, no clipping except noise clicks on a station at -32 (0.0001 %).
+- Auto IF: on the two stations with neighbours the choice (200, 150 kHz)
+  was the one with the lowest reading and no interference peaks.
+- Multipath: clean stations read 2..6.5 % (threshold 12 %); IF 150 does
+  not raise it on clean stations (3.5 / 6.1 / 11.8 % at 150 against 3.5 /
+  6.1 / 11.1 at 250); a weak station with a neighbour reads more at narrow
+  IF (9.7 -> 15 %), the neighbour's power diluting the figure at wide IF.
+  The 12..30 % calibration (synthetic echoes) has no real reference here.
+- RDS corrections: a corrected block A that is not the PI (false repair)
+  in 0.4..6 % of the corrected A blocks, none uncorrected; the PI guard
+  keeps them out. Adding the hard-decision fallback (`RDS_HARD=2`) repairs
+  4..5 % more blocks on weak stations with no more false PIs.
 
 ## Open items
 

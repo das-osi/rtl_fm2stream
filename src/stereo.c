@@ -37,7 +37,15 @@ void stereo_init(struct stereo *s, int deemphasis_us)
 	s->a62 = 1.0f - expf(-PI2 * 1000.0f / ST_IN_RATE);
 	s->a21 = 1.0f - expf(-PI2 * 300.0f / ST_IN_RATE);		/* narrow: the pilot is only 2.2 kHz away (-52 dB after three poles) */
 	s->p19_db = -20; s->n62_db = -60;
-	s->de_a = 1.0f - expf(-1.0f / (ST_OUT_RATE * deemphasis_us * 1e-6f));	/* 50 us Europe, 75 us Americas */
+	/*
+	 * de-emphasis 1/(1 + jw tau), 50 us Europe, 75 us Americas: the pole matched, exp(-T/tau), and a zero
+	 * fitted so that the response stays within 0.06 dB of the analogue curve up to 15 kHz. The bare one-pole
+	 * filter used until 2026-12-13 was 0.6 dB too bright at 10 kHz and 1.4 dB at 15 kHz (seen against an
+	 * exact reference decoder on real stations, +1.0 dB at 12.5 kHz after the 16 kHz low-pass).
+	 */
+	s->de_p = expf(-1.0f / (ST_OUT_RATE * deemphasis_us * 1e-6f));
+	s->de_z = deemphasis_us == 75 ? -0.1244f : -0.1236f;
+	s->de_g = (1.0f - s->de_p) / (1.0f - s->de_z);
 	/* 75 kHz deviation (2.45 rad/sample) maps to -0.2 dBFS, i.e. full mono modulation (90 %) to -1.1 dBFS */
 	s->out_scale = 0.98f / (PI2 * FULL_DEVIATION / ST_IN_RATE);
 	s->blend_enabled = 1;
@@ -212,8 +220,8 @@ int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
 			g += gstep;
 			left = l + d;
 			right = l - d;
-			s->de_l += s->de_a * (left - s->de_l);
-			s->de_r += s->de_a * (right - s->de_r);
+			s->de_l = s->de_g * (left - s->de_z * s->de_xl) + s->de_p * s->de_l; s->de_xl = left;
+			s->de_r = s->de_g * (right - s->de_z * s->de_xr) + s->de_p * s->de_r; s->de_xr = right;
 			out[2 * nout] = s->de_l * s->out_scale;
 			out[2 * nout + 1] = s->de_r * s->out_scale;
 			nout++;
