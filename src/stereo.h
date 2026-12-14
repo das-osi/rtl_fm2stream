@@ -9,7 +9,7 @@
 #define ST_IN_RATE		192000		/* = MPX_RATE */
 #define ST_OUT_RATE		48000
 #define ST_DECIM		4
-#define ST_TAPS			128
+#define ST_TAPS			192		/* 16.6 kHz low-pass at 192 kHz: flat to 15 kHz, pilot -59 dB */
 #define ST_MAX_IN		4096
 
 struct cplx2 { float re, im; };

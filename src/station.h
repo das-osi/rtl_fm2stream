@@ -130,6 +130,7 @@ struct rx
 	float multipath_percent;
 	int weak_count;					/* consecutive seconds the 62 kHz probe called the signal weak */
 	float weak_ref_db;				/* 21 kHz probe reading when the IF was narrowed for weakness, 0 = not narrowed */
+	int weak150, weak150_count;		/* held at 150 kHz for a weak signal; seconds towards the next change */
 	struct demod dem;
 	struct stereo st;
 	struct agc agc;

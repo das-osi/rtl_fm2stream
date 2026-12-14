@@ -18,7 +18,7 @@ src/af.c/h          AF following: the check on a spare stick, the single-stick s
 src/fft.c/h         radix-2 complex FFT (the alignment's cross-correlation)
 src/channel.c/h     u8 IQ 1.536 MS/s -> complex 384 kHz, IF filter (two FIR stages)
 src/demod.c/h       discriminator + inverse-sinc + decimation -> MPX 192 kHz
-src/stereo.c/h      pilot/noise resonators, blend, 16 kHz FIR, decimation, de-emphasis
+src/stereo.c/h      pilot/noise resonators, blend, 16.6 kHz FIR, decimation, de-emphasis
 src/agc.c/h         software AGC on the ADC histogram
 src/rds.c/h         RDS decoder (from the rtl_fm_streamer work; soft-decision block repair)
 src/flacenc.c/h     libFLAC stream encoder wrapper (header kept for late joiners)
@@ -109,8 +109,10 @@ contrib/            systemd unit
 - Stereo decoder: complex resonators (mixer + three one-pole low-passes) at
   19 kHz (300 Hz) and 62 kHz (1 kHz, empty band = receiver noise proxy). The
   38 kHz carrier comes from the pilot phasor, normalised per sample (next
-  item). sum = MPX, dif = 2 * MPX * subcarrier; both through the same 128-tap 16 kHz
-  FIR (-55 dB at 19 kHz), evaluated every 4th sample (48 kHz), then L/R,
+  item). sum = MPX, dif = 2 * MPX * subcarrier; both through the same
+  192-tap 16.6 kHz FIR (-0.04 dB at 15 kHz, -59 dB at 19 kHz and for anything
+  folding back from above 24 kHz; 128 taps at 16 kHz until 2026-12-14 lost
+  1.7 dB at 15 kHz), evaluated every 4th sample (48 kHz), then L/R,
   de-emphasis (50 us default, 75 us option; matched pole plus a fitted zero,
   within 0.06 dB of the analogue curve to 15 kHz), output scale 0.98 / 2.454
   (100 % mono modulation = -1.1 dBFS before de-emphasis).
@@ -377,7 +379,9 @@ detector (`realcheck`), against things the synthetic tests cannot know:
 - De-emphasis: against that reference the one-pole filter was +0.6 dB at
   10 kHz, +1.0 at 12.5 kHz (identical on synthetic and real signals); the
   fitted filter is within 0.07 dB to 12.5 kHz, -0.3..-0.7 dB at 14..15 kHz
-  from the 16 kHz low-pass.
+  from the 16 kHz low-pass of that time (the 16.6 kHz one since
+  2026-12-14: whole chain within 0.06 dB to 15 kHz on the synthetic test,
+  separation and THD+N unchanged).
 - Clocks: the Polish stations' pilots (four transmitters, apparently
   GPS-locked) all read 18999.986 Hz: stick 0 runs 0.7 ppm fast; stick 1 on
   the same station reads the same within 0.3 ppm. German pilots are off by
@@ -398,6 +402,22 @@ detector (`realcheck`), against things the synthetic tests cannot know:
   in 0.4..6 % of the corrected A blocks, none uncorrected; the PI guard
   keeps them out. Adding the hard-decision fallback (`RDS_HARD=2`) repairs
   4..5 % more blocks on weak stations with no more false PIs.
+- FM threshold clicks (2026-12-14; MPX samples over 100 kHz deviation,
+  grouped within 1 ms): none on four stations at -62..-41 at their IF; the
+  weak one with no neighbours (-32 at 250 kHz) had 81 a second. At fixed IF
+  widths 250 / 200 / 150 / 110 / 80 / 60 kHz: clicks 81 / 2.9 / 0.4 / 0.1 /
+  1.4 / 0.6 per second, RDS 484 / 723 / 720 / 609 / 59 / 0 blocks right,
+  reading -32.2 / -33.6 / -33.8 / -33.6 / -33.4 / -33.2. 150 kHz is the best
+  compromise for stereo, RDS and clicks; 110 still has the RDS and the
+  lowest click rate (the existing step near -27). The automatic IF had
+  picked 130 kHz there (30 below, 100 above) for a "neighbour 100 kHz
+  below", 7 clicks a second: it was a narrow signal 135 kHz below that
+  spilled into the -100 kHz window of the wide view. Both are fixed (150
+  kHz from -44 dB; wide-view candidates must be centred within 20 kHz of
+  their raster point); on the replay it now goes 250 -> 200 (adjacent) ->
+  150 (weak) with 0.9 clicks a second. Six synthetic neighbour cases (+-100,
+  +-200, +150 kHz, -12..+8 dB) gave the same IF as before; the +150 one is
+  now named at its real offset (+153) instead of +100.
 
 ## Open items
 
@@ -418,6 +438,11 @@ detector (`realcheck`), against things the synthetic tests cannot know:
    the README. The neighbours come from the wide view (wide_update, every
    chain, once a second just before the decision), the IF spectrum's own
    reading only off the raster and as the fallback within the hysteresis.
+   A wide-view window (+-48 kHz around a raster point) only counts as a
+   station there when its power-weighted centre is within 20 kHz of the
+   point. Weak signals: 150 kHz from a noise reading of -44 dB (3 dB and
+   5 s hysteresis; on the recordings 150 read 0.2 dB better than 250 at -41
+   and than 200 at -34, well inside it), 110 kHz near the threshold.
    On the Pi: 100.8 MHz with a station 21 dB stronger 200 kHz away plays at
    200 kHz without the crackle it had at 250.
 4. Latency: defaults are 8 USB transfers in flight (only ~2 are latency),

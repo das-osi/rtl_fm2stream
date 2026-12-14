@@ -182,8 +182,17 @@ static int shift_band(struct rx *s, const float *power, float margin_db, int wid
 	return 0;
 }
 
-#define WEAK_NOISE_DB			-27.0f	/* 62 kHz probe: close to the FM threshold; above it the IF width does not change the noise */
+#define WEAK_NOISE_DB			-27.0f	/* 62 kHz probe: close to the FM threshold, 110 kHz */
 #define WEAK_RECOVER_DB			3.0f	/* widen again when the 21 kHz probe has improved this much */
+/*
+ * First step, 150 kHz from a noise reading of -44 dB (where the stereo blend is about to start, and 150 kHz's
+ * distortion, -48 dB, is below the noise): less noise through the discriminator, and no clicks near the FM
+ * threshold. Measured on a recording of PR1 99.0 (no neighbours, -32 dB at 250 kHz): clicks over 100 kHz
+ * deviation 81/s at 250 kHz, 2.9 at 200, 0.4 at 150; RDS bad blocks 91 / 28 / 24 in 18 s; reading -32.2 /
+ * -33.6 / -33.8. Back to the other rules when the reading is 3 dB better, for five seconds.
+ */
+#define WEAKER_NOISE_DB			-44.0f
+#define WEAKER_RECOVER_DB		3.0f
 
 /* whether a band passes what the neighbours (caps per side), an AF measurement (floor), weakness and the spectrum ask for */
 static int band_acceptable(const struct rx *s, const float *power, int lo, int hi, const int *cap)
@@ -191,6 +200,7 @@ static int band_acceptable(const struct rx *s, const float *power, int lo, int h
 	if (2 * lo > cap[0] || 2 * hi > cap[1]) return 0;
 	if (s->if_floor && (2 * lo < s->if_floor || 2 * hi < s->if_floor)) return 0;
 	if (s->weak_ref_db != 0 && lo + hi > 110) return 0;
+	if (s->weak150 && lo + hi > 150) return 0;
 	return channel_band_ok(power, AUTO_IF_MARGIN_DB, lo, hi);
 }
 
@@ -243,6 +253,18 @@ static void auto_if_update(struct rx *s)
 	 */
 	if (s->st.warm >= 3)
 	{
+		/* 150 kHz: judged with the noise reading (its 3 s floor), which needs a 150 kHz or wider filter */
+		if (current >= 150)
+		{
+			int towards = s->weak150 ? s->st.n62_db < WEAKER_NOISE_DB - WEAKER_RECOVER_DB : s->st.n62_db > WEAKER_NOISE_DB;
+			s->weak150_count = towards ? s->weak150_count + 1 : 0;
+			if (s->weak150_count >= 5) { s->weak150 = !s->weak150; s->weak150_count = 0; }
+		}
+		if (s->weak150)
+		{
+			if (narrow > 150) { narrow = 150; why = "weak signal"; }
+			if (wide > 150) wide = 150;
+		}
 		if (s->weak_ref_db == 0)
 		{
 			if (current >= 150 && s->st.n62_raw_db > WEAK_NOISE_DB) s->weak_count++; else s->weak_count = 0;
@@ -434,7 +456,7 @@ static void rx_reset_chain(struct station *s, struct rx *r)
 	rds_reset(r->rds);
 	memset(&r->mp, 0, sizeof(r->mp));
 	r->multipath_percent = 0;
-	r->if_wider_count = r->weak_count = 0;
+	r->if_wider_count = r->weak_count = r->weak150 = r->weak150_count = 0;
 	r->weak_ref_db = 0;
 	r->nb_khz = 0; r->nb_db = -99;
 	r->wide_ok = 0; r->nb_count = 0; r->wide_station_db = r->wide_level_db = -99;
@@ -594,7 +616,7 @@ static void wide_update(struct rx *r, const uint8_t *chunk, size_t len)
 	const float *win = wide_win;
 	float re[WIDE_N], im[WIDE_N], acc[WIDE_N] = { 0 }, sorted[WIDE_N], floor_p, peak = 0;
 	int k, n, b, nfft = 0, toff = r->dev ? (int) r->dev->src.tune_offset : 0;
-	double wpos[15];
+	double wpos[15], wcen[15];
 	for (n = 0; n + 2 * WIDE_N <= (int) len && nfft < 16; n += 2 * WIDE_N, nfft++)
 	{
 		for (k = 0; k < WIDE_N; k++) { re[k] = (chunk[n + 2 * k] - 127.5f) * win[k]; im[k] = (chunk[n + 2 * k + 1] - 127.5f) * win[k]; }
@@ -614,18 +636,30 @@ static void wide_update(struct rx *r, const uint8_t *chunk, size_t len)
 	memcpy(sorted, r->wide_pow, sizeof(sorted));
 	for (k = 1; k < WIDE_N; k++) { float t = sorted[k]; int j = k; while (j > 0 && sorted[j - 1] > t) { sorted[j] = sorted[j - 1]; j--; } sorted[j] = t; }
 	floor_p = sorted[WIDE_N / 5];
-	/* power around each 100 kHz raster point from -700 to +700 kHz of the station (k = -7..7) */
+	/* power around each 100 kHz raster point from -700 to +700 kHz of the station (k = -7..7), and where
+	   in that window it sits (kHz from the raster point, power over the floor) */
 	for (k = -7; k <= 7; k++)
 	{
-		double sum = 0;
+		double sum = 0, wsum = 0, psum = 0;
 		int c = WIDE_N / 2 + (int) lrint((k * 100000.0 - toff) / 3000.0), m = 0;
 		for (b = c - 16; b <= c + 16; b++)
-			if (b >= WIDE_N / 2 - 233 && b <= WIDE_N / 2 + 233) { sum += r->wide_pow[b]; m++; }
+			if (b >= WIDE_N / 2 - 233 && b <= WIDE_N / 2 + 233)
+			{
+				double over = r->wide_pow[b] - floor_p;
+				sum += r->wide_pow[b]; m++;
+				if (over > 0) { wsum += over * (b - c) * 3.0; psum += over; }
+			}
 		wpos[k + 7] = m == 33 ? sum : -1;		/* only where the whole window (+-48 kHz) is in view */
+		wcen[k + 7] = psum > 0 ? wsum / psum : 0;
 	}
 	/* stations: raster points 10 dB over the floor that are local maxima along the raster (looking away
 	   from this station); the points next to it are filled by its own sidebands (-15..-25 dB, about
-	   alike on both sides), so a neighbour there counts from -10 dB and 6 dB over the other side */
+	   alike on both sides), so a neighbour there counts from -10 dB and 6 dB over the other side.
+	   And only what is centred on the raster point (within 20 kHz): a signal off the raster spills into
+	   the window of the nearest point and would be taken for a station there, 100 kHz away where it is
+	   135 (seen on a recording: a 40 kHz wide signal 135 kHz below a weak station got it the 100 kHz
+	   rule, 30 kHz on that side, and clicks from its own deviation, 7/s against 0.5/s at a symmetric
+	   150 kHz, which keeps the signal out). Off the raster, the IF spectrum's own reading decides. */
 	r->nb_count = 0;
 	r->wide_station_db = wpos[7] > 0 && floor_p > 0 ? (float) (10.0 * log10(wpos[7] / (33.0 * floor_p))) : -99;
 	r->wide_level_db = wpos[7] > 0 ? (float) (10.0 * log10(wpos[7])) : -99;
@@ -637,6 +671,7 @@ static void wide_update(struct rx *r, const uint8_t *chunk, size_t len)
 			double p = wpos[k + 7], inner = (k > 1 || k < -1) ? wpos[k + 7 + (k > 0 ? -1 : 1)] : 0, outer = (k < 7 && k > -7) ? wpos[k + 7 + (k > 0 ? 1 : -1)] : 0;
 			if (k == 0 || p <= 0 || p < 330.0 * floor_p || p < inner || p < outer) continue;
 			if ((k == 1 || k == -1) && (p < 0.1 * wpos[7] || p < 4.0 * wpos[7 - k])) continue;	/* and 6 dB over the other side */
+			if (fabs(wcen[k + 7]) > 20.0) continue;		/* off the raster */
 			cand[nc++] = k;
 		}
 		for (i2 = 1; i2 < nc; i2++) for (j2 = i2; j2 > 0 && wpos[cand[j2 - 1] + 7] < wpos[cand[j2] + 7]; j2--) { int t = cand[j2]; cand[j2] = cand[j2 - 1]; cand[j2 - 1] = t; }

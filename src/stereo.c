@@ -28,7 +28,9 @@ void stereo_init(struct stereo *s, int deemphasis_us)
 {
 	float w;
 	memset(s, 0, sizeof(*s));
-	fir_lowpass(s->lpf_h, ST_TAPS, 16000, ST_IN_RATE);
+	/* 16.6 kHz, 192 taps: -0.04 dB at 15 kHz, pilot -59 dB, anything folding back from above 24 kHz -59 dB or less
+	   (128 taps at 16 kHz until 2026-12-14: -1.7 dB at 15 kHz, pilot -55, folding -57.5) */
+	fir_lowpass(s->lpf_h, ST_TAPS, 16600, ST_IN_RATE);
 	w = PI2 * 19000.0f / ST_IN_RATE; s->w19.re = cosf(w); s->w19.im = sinf(w);
 	w = PI2 * 62000.0f / ST_IN_RATE; s->w62.re = cosf(w); s->w62.im = sinf(w);
 	w = PI2 * 21200.0f / ST_IN_RATE; s->w21.re = cosf(w); s->w21.im = sinf(w);

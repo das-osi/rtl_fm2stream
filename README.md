@@ -525,7 +525,7 @@ u8 IQ 1.536 MS/s
   -> phase-difference discriminator
   -> inverse-sinc equaliser + 48-tap FIR, decimate by 2 -> MPX 192 kHz
   -> RDS decoder (57 kHz, from the pilot phasor cubed)
-  -> stereo decoder: pilot and 62 kHz noise resonators, blend, 16 kHz FIR,
+  -> stereo decoder: pilot and 62 kHz noise resonators, blend, 16.6 kHz FIR,
      decimate by 4, de-emphasis (50 us, or 75 us with --deemphasis 75) -> 48 kHz stereo
   -> FLAC encoder -> listeners (one HTTP thread, epoll, per-client queues)
 ```
@@ -643,9 +643,15 @@ The status has `if_below_khz` and `if_above_khz`, the page shows the band
 under the IF width and shades it in the spectrum.
 
 
-A station close to the FM threshold (62 kHz
-noise probe above -27 dB for five seconds) gets 110 kHz; above the threshold
-the IF width does not change the noise, so it is not narrowed for that.
+A weak station gets 150 kHz once its noise reading is worse than -44 dB
+for five seconds (back to the other rules when it is 3 dB better for five):
+where the stereo blend begins, 150 kHz's separation (38 dB) and distortion
+(-48 dB) are below the noise, and it keeps the noise of the wider filters out
+of the discriminator. A real recording of a station with no neighbours at
+-32 dB (PR1, 99.0 MHz) had 81 clicks a second over 100 kHz of deviation at
+250 kHz, 2.9 at 200 and 0.4 at 150, RDS lost 91, 28 and 24 blocks in 18 s,
+and the reading was 1.6 dB better at 150. Close to the FM threshold (62 kHz
+noise probe above -27 dB for five seconds) it goes on to 110 kHz.
 Narrowing happens at once, widening after five clean seconds with
 6 dB of hysteresis; the filters are cross-faded so the switch is silent. At 80 kHz and below the stereo subcarrier's sidebands are cut, so those
 settings play mono (like a real tuner's narrow mode). RDS at 57 kHz suffers
