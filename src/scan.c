@@ -84,7 +84,7 @@ static struct
 	char *result;
 	char *last;					/* the last finished scan's JSON, kept for /api/scan/last */
 	float last_floor;			/* its noise floor (dBFS per bin at the scan gain), 0 = no scan yet */
-	int kind;					/* what runs: 1 = band scan, 2 = seek */
+	int kind;					/* what runs, or has a result not yet taken: 1 = band scan, 2 = seek */
 	struct scan_params p;
 	/* progress, for the status */
 	int phase;					/* 1 = measuring the band, 2 = identifying the stations */
@@ -368,7 +368,7 @@ static void *scan_thread(void *arg)
 	S.last = j.p ? strdup(j.p) : NULL;
 	S.running = 0;
 	S.phase = 0;
-	S.kind = 0;
+	if (!S.result) S.kind = 0;	/* (else until it has been taken) */
 	pthread_mutex_unlock(&S.m);
 	free(chunk); free(level); free(dist); free(is_station); free(mix_a); free(mix_b); free(id);
 	http_wake();
@@ -458,7 +458,7 @@ static void *seek_thread(void *arg)
 	S.result = j.p;
 	S.running = 0;
 	S.phase = 0;
-	S.kind = 0;
+	if (!S.result) S.kind = 0;	/* (else until it has been taken) */
 	pthread_mutex_unlock(&S.m);
 	free(chunk); free(level); free(dist);
 	http_wake();
@@ -468,22 +468,24 @@ static void *seek_thread(void *arg)
 int scan_start(const struct scan_params *p)
 {
 	struct device *dev;
-	pthread_mutex_lock(&S.m);
-	if (S.running) { pthread_mutex_unlock(&S.m); return -1; }
-	pthread_mutex_unlock(&S.m);
+	if (scan_running()) return -1;
 	dev = device_acquire();
 	if (!dev) return -2;
+	pthread_mutex_lock(&S.m);
 	if (!S.chunk) S.chunk = malloc(SOURCE_CHUNK_BYTES);
 	S.p = *p;
 	S.running = 1;
 	S.kind = p->seek_dir ? 2 : 1;
 	S.phase = p->seek_dir ? 3 : 1; S.done = 0; S.total = 0; S.cur_hz = p->seek_dir ? p->start_hz : p->from_hz;
 	S.started = S.phase_started = mono_s();
+	pthread_mutex_unlock(&S.m);
 	if (p->seek_dir) LOGD("seek %s from %.1f MHz on %s", p->seek_dir > 0 ? "up" : "down", p->start_hz / 1e6, dev->name);
 	else LOGI("scan %.1f-%.1f MHz on %s%s", p->from_hz / 1e6, p->to_hz / 1e6, dev->name, p->identify ? ", identifying stations" : "");
 	if (pthread_create(&S.thread, NULL, p->seek_dir ? seek_thread : scan_thread, dev))
 	{
-		S.running = 0;
+		pthread_mutex_lock(&S.m);
+		S.running = S.kind = 0;
+		pthread_mutex_unlock(&S.m);
 		device_release(dev);
 		return -2;
 	}
@@ -495,7 +497,7 @@ int scan_running(void)
 {
 	int r;
 	pthread_mutex_lock(&S.m);
-	r = S.running ? S.kind : 0;
+	r = S.running || S.result ? S.kind : 0;		/* a result not yet handed out counts: the next one's clients must not get it */
 	pthread_mutex_unlock(&S.m);
 	return r;
 }
@@ -506,6 +508,7 @@ char *scan_take_result(void)
 	pthread_mutex_lock(&S.m);
 	r = S.result;
 	S.result = NULL;
+	if (r && !S.running) S.kind = 0;
 	pthread_mutex_unlock(&S.m);
 	return r;
 }
