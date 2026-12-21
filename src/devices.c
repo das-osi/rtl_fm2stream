@@ -38,7 +38,7 @@ static int stick_selected(const char *list, int index, const char *serial)
 /* (re)enumerate the sticks: new ones are added, missing ones marked absent, indices refreshed; devs_m held */
 static void enumerate_sticks(void)
 {
-	int n = source_rtlsdr_count(), i, k;
+	int n = source_rtlsdr_count(), i, k, same;
 	for (k = 0; k < ndevs; k++) if (!devs[k].is_file) devs[k].present = 0;
 	for (i = 0; i < n; i++)
 	{
@@ -52,8 +52,15 @@ static void enumerate_sticks(void)
 			for (k = 0; k < ndevs; k++)
 				if (!devs[k].is_file && devs[k].index == i && devs[k].serial[0]) { snprintf(serial, sizeof(serial), "%s", devs[k].serial); break; }
 		if (!stick_selected(selection, i, serial)) continue;
-		for (k = 0; k < ndevs; k++)
-			if (!devs[k].is_file && !strcmp(devs[k].serial, serial)) break;
+		/* its entry: by the serial, and since sticks may share one (many come with 00000001), one that no
+		   stick has been found for in this look, if possible the one that was at this index */
+		for (k = 0, same = ndevs; k < ndevs; k++)
+		{
+			if (devs[k].is_file || devs[k].present || strcmp(devs[k].serial, serial)) continue;
+			if (devs[k].index == i) { same = k; break; }
+			if (same == ndevs) same = k;
+		}
+		k = same;
 		if (k == ndevs)
 		{
 			if (ndevs >= MAX_DEVICES) break;
