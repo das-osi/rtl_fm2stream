@@ -57,5 +57,5 @@ void jb_num(struct jbuf *j, double v)
 	jb_raw(j, tmp);
 }
 
-void jb_int(struct jbuf *j, long v) { char tmp[32]; comma(j); snprintf(tmp, sizeof(tmp), "%ld", v); jb_raw(j, tmp); }
+void jb_int(struct jbuf *j, long long v) { char tmp[32]; comma(j); snprintf(tmp, sizeof(tmp), "%lld", v); jb_raw(j, tmp); }
 void jb_bool(struct jbuf *j, int v) { comma(j); jb_raw(j, v ? "true" : "false"); }

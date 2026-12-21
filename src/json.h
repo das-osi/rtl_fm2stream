@@ -13,6 +13,6 @@ void jb_arr_end(struct jbuf *j);
 void jb_key(struct jbuf *j, const char *key);
 void jb_str(struct jbuf *j, const char *s);
 void jb_num(struct jbuf *j, double v);
-void jb_int(struct jbuf *j, long v);
+void jb_int(struct jbuf *j, long long v);
 void jb_bool(struct jbuf *j, int v);
 #endif

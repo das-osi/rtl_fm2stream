@@ -104,7 +104,7 @@ struct rds_state
 	int dr_pos;
 	float s1, s2;
 	float mr[8];				/* recent matched filter outputs */
-	long n2;					/* decimated sample counter */
+	int64_t n2;					/* decimated sample counter (24000 a second: 32 bits would last a day) */
 	double t_next;				/* next decision instant (in decimated samples) */
 	int prev_sym;
 	/* soft decisions: |matched filter| of the last 32 symbols (rel[sym_n & 31]) and its running mean */

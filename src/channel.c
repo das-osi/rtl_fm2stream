@@ -13,7 +13,7 @@ static pthread_once_t u8_once = PTHREAD_ONCE_INIT;
 static void u8_init(void) { int i; for (i = 0; i < 256; i++) u8_table[i] = (i - 127.5f) / 128.0f; }
 static float if_h2[CHAN_IF_CHOICES][SPEC_N];		/* |H(f)|^2 of each IF filter per spectrum bin */
 static float decim_eq[SPEC_N];						/* 1/|H(f)|^2 of the stage-1 filter: the spectrum is taken after it */
-static int if_h2_ready;
+static pthread_once_t if_h2_once = PTHREAD_ONCE_INIT;
 
 /* dot product with four accumulators: vectorises well and keeps rounding error low */
 static inline float dot(const float *h, const float *x, int n)
@@ -93,11 +93,10 @@ void channel_if_input(const struct channel *c, const float **re, const float **i
 	*n = c->out_len;
 }
 
-static void prepare_if_h2(void)
+static void if_h2_init(void)
 {
 	int b, k, n;
 	float h[CHAN_IF_TAPS], d[CHAN_DECIM_TAPS];
-	if (if_h2_ready) return;
 	fir_lowpass_win(d, CHAN_DECIM_TAPS, 190000, 1536000, FIR_BLACKMAN);
 	for (k = 0; k < SPEC_N; k++)
 	{
@@ -116,8 +115,8 @@ static void prepare_if_h2(void)
 			if_h2[b][k] = (float) (re * re + im * im);
 		}
 	}
-	if_h2_ready = 1;
 }
+static void prepare_if_h2(void) { pthread_once(&if_h2_once, if_h2_init); }
 
 static int cmp_float(const void *a, const void *b)
 {
