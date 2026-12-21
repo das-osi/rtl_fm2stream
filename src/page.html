@@ -169,10 +169,16 @@ async function record(m) {
   const minutes = parseFloat($('recmin').value) || 0, path = '/stream/' + f1(m) + '.flac';
   const id = Math.random().toString(36).slice(2, 10) || 'rec';
   $('recmsg').textContent = '';
-  try {   /* is a receiver free? (this also starts the station, so the download begins at once) */
-    const r = await fetch(path, { method: 'HEAD', cache: 'no-store' });
+  /* is there a receiver for it? Only starting the station tells (another program may hold a stick), and the
+     download then begins at once; this stream is dropped when the download has had time to join in */
+  const probe = new AbortController();
+  $('recbtn').disabled = true;
+  try {
+    const r = await fetch(path, { signal: probe.signal, cache: 'no-store' });
     if (!r.ok) { $('recmsg').textContent = r.status === 503 ? 'cannot record ' + f1(m) + ' MHz: all receivers are in use' : 'cannot record: HTTP ' + r.status; return; }
   } catch (e) { $('recmsg').textContent = 'cannot record: ' + e.message; return; }
+  finally { $('recbtn').disabled = false; }
+  setTimeout(() => probe.abort(), 2000);
   const a = document.createElement('a');
   a.href = path + '?rec=' + id + '&name=' + encodeURIComponent(recName(m)) + (minutes > 0 ? '&minutes=' + minutes : '');
   a.download = ''; document.body.appendChild(a); a.click(); a.remove();
@@ -340,7 +346,7 @@ async function refreshOnce() {
         + '<td>' + f1(s.gain_db) + ' dB' + (s.agc ? '<div class="dim">AGC</div>' : '') + agcNote(s) + '</td>'
         + '<td>' + s.if_bandwidth_khz + ' kHz' + (s.if_auto ? ' <span class="dim">auto</span>' : '')
         + (s.if_below_khz !== s.if_above_khz ? '<div class="dim" title="the passband is moved away from the neighbour: narrow on its side, wide on the other (mono)">' + s.if_below_khz + ' below, ' + s.if_above_khz + ' above</div>' : '') + nb
-        + (s.spectrum ? '<span class="specslot" data-f="' + (s.home_frequency || s.frequency) + '"></span>' : '') + '</td>'
+        + (s.spectrum ? '<span class="specslot" data-id="' + s.id + '"></span>' : '') + '</td>'
         + '<td>' + stereoCell(s) + (s.multipath_percent >= 8 ? '<div class="dim">multipath ' + Math.round(s.multipath_percent) + '%</div>' : '') + '</td>'
         + '<td class="num">' + (s.pilot_db > 0 ? '+' : '') + f1(s.pilot_db) + ' dB</td>'
         + '<td class="num">' + f1(s.noise_db) + ' dB<div class="dim">' + Math.round(s.if_level_db) + ' dBFS</div></td>'
@@ -353,24 +359,25 @@ async function refreshOnce() {
     /* the graphs: the same canvas per station from one refresh to the next, redrawn in place in this
        same step (a fresh canvas starts at 300x150 and blank: the page would jump every second) */
     document.querySelectorAll('#stations .specslot').forEach(slot => {
-      const st = d.stations.find(x => String(x.home_frequency || x.frequency) === slot.dataset.f);
-      let cv = specCanvases[slot.dataset.f];
-      if (!cv) { cv = specCanvases[slot.dataset.f] = document.createElement('canvas'); cv.className = 'spec'; cv.title = 'what the stick sees around the station (dB against it); shaded: the IF filter'; }
+      const st = d.stations.find(x => String(x.id) === slot.dataset.id);
+      let cv = specCanvases[slot.dataset.id];
+      if (!cv) { cv = specCanvases[slot.dataset.id] = document.createElement('canvas'); cv.className = 'spec'; cv.title = 'what the stick sees around the station (dB against it); shaded: the IF filter'; }
       slot.replaceWith(cv);
       if (st) drawSpec(cv, st);
     });
+    for (const id in specCanvases) if (!d.stations.some(x => String(x.id) === id)) delete specCanvases[id];
   } catch (e) { $('stations').innerHTML = '<span class="err">status unavailable: ' + esc(e.message) + '</span>'; }
 }
 /* the signal over time: each receiving station's readings of the last hour, one a second (kept by the
    server: fetched whole once, then each second what is new) */
 const hist = {}, HCOLS = ['t', 'level', 'nb_level', 'noise', 'pilot', 'gain', 'mhz100', 'nb_k'];
 let histSpan = 3600;
-function histNew(of) {
+function histNew(id, of) {
   const el = document.createElement('div'), cv = document.createElement('canvas');
   el.className = 'graph'; el.innerHTML = '<div class="ginfo"></div>'; el.appendChild(cv);
   cv.title = 'signal: the station\'s power (within ±48 kHz) with the tuner gain taken out, so the AGC\'s steps do not show: what reaches the stick (dB, arbitrary zero); grey (if chosen): its strongest neighbour in the samples. '
     + 'noise: the noise reading, lower is better (dashed: where AF following calls reception poor). Ticks at the top: the gain changed; dashed upright lines: another frequency (AF).';
-  const h = { of, n: 0, t0: 0, busy: false, el, cv, info: el.firstChild, hover: null, st: null };
+  const h = { id, of, n: 0, t0: 0, busy: false, el, cv, info: el.firstChild, hover: null, st: null };
   HCOLS.forEach(k => h[k] = []);
   cv.addEventListener('pointermove', e => { h.hover = e.clientX - cv.getBoundingClientRect().left; drawHist(h); });
   cv.addEventListener('pointerleave', () => { h.hover = null; drawHist(h); });
@@ -379,7 +386,7 @@ function histNew(of) {
 async function histFetch(h) {
   h.busy = true;
   try {
-    const r = await (await fetch('/api/history?f=' + h.of + '&after=' + h.n, {cache: 'no-store'})).json();
+    const r = await (await fetch('/api/history?id=' + h.id + '&after=' + h.n, {cache: 'no-store'})).json();
     if (r.from !== h.n) HCOLS.forEach(k => h[k] = []);       /* (missed some: the server's hour moved on) */
     HCOLS.forEach(k => h[k].push(...r[k]));
     const over = h.t.length - 3600;
@@ -391,17 +398,15 @@ async function histFetch(h) {
 function histUpdate(d) {
   const seen = new Set();
   for (const s of d.stations) {
-    if (s.history_n === undefined || s.history_of !== (s.home_frequency || s.frequency)) continue;   /* sharing: the lead's graph */
-    const of = s.history_of;
-    let h = hist[of];
-    seen.add(of);
-    if (!h) { h = hist[of] = histNew(of); $('graphs').appendChild(h.el); }
+    if (s.history_n === undefined || s.history_id !== s.id) continue;   /* sharing: the lead's graph */
+    let h = hist[s.id];                           /* (by its id: two stations can have one frequency, one with af=0) */
+    seen.add(s.id);
+    if (!h) { h = hist[s.id] = histNew(s.id, s.history_of); $('graphs').appendChild(h.el); }
     h.st = s;
-    if (s.history_n < h.n) { h.n = 0; HCOLS.forEach(k => h[k] = []); }   /* started anew */
     if (!$('graphs').open) continue;              /* folded: nothing fetched, nothing drawn */
     if (s.history_n > h.n && !h.busy) histFetch(h); else drawHist(h);
   }
-  for (const of in hist) if (!seen.has(+of)) { hist[of].el.remove(); delete hist[of]; }
+  for (const id in hist) if (!seen.has(+id)) { hist[id].el.remove(); delete hist[id]; }   /* ended (started anew it has another id) */
   $('graphs').style.display = seen.size ? '' : 'none';
 }
 /* folded or open, as last time in this browser */
@@ -427,7 +432,7 @@ function drawHist(h) {
   const g = cv.getContext('2d');
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
   const css = getComputedStyle(document.documentElement), col = v => css.getPropertyValue(v).trim();
-  const s = h.st || {}, name = '<b>' + f1(h.of / 1e6) + '</b> ' + esc(s.rds && s.rds.ps ? s.rds.ps.trim() : '');
+  const s = h.st || {}, name = '<b>' + f1(h.of / 1e6) + '</b> ' + esc(s.rds && s.rds.ps ? s.rds.ps.trim() : '') + (s.af && !s.af.enabled ? ' <span class="dim">(no AF)</span>' : '');
   const n = h.t.length;
   if (!n) { h.info.innerHTML = name + ' · collecting readings…'; return; }
   const L = 40, R = W - 6, T1 = 8, B1 = 100, T2 = 112, B2 = 166;

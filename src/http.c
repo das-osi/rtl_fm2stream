@@ -39,6 +39,7 @@ static struct
 	int rx_waiting;					/* a stream request waits for a receiver (CL_WAIT_RX) */
 	double rx_tried_at;				/* when the waiting ones last tried */
 	unsigned rx_closes_seen, rx_released_seen;	/* closes and devices_released() then */
+	double accept_again_at;			/* out of file descriptors: no new connections until then, 0 = accepting */
 } H;
 
 void http_wake(void)
@@ -116,6 +117,7 @@ static void send_simple(struct client *c, int code, const char *status, const ch
 	client_enqueue_bytes(c, body, strlen(body));
 	c->state = CL_RESPONSE;
 	c->close_after_flush = 1;
+	c->active_at = now_s();
 }
 
 /* end a stream cleanly: nothing more is queued for it, what is queued (whole FLAC frames) is sent,
@@ -126,6 +128,7 @@ static void client_finish(struct client *c, const char *why)
 	if (c->station) station_remove_client(c->station, c);
 	c->state = CL_RESPONSE;
 	c->close_after_flush = 1;
+	c->active_at = now_s();
 	service_client(c);
 }
 
@@ -138,6 +141,38 @@ static void end_timed_streams(void)
 		next = c->gnext;
 		if (!c->closed && c->state == CL_STREAM && c->end_at > 0 && now >= c->end_at) client_finish(c, "time is up, stream ended");
 	}
+}
+
+#define REQUEST_TIMEOUT_S	15.0	/* a connection must have sent its request within this time */
+#define RESPONSE_TIMEOUT_S	60.0	/* an answer of which nothing has been taken for this long is given up */
+
+/*
+ * Connections that hold a descriptor for nothing: opened without ever sending a request (browsers open
+ * spare ones; a device that has left the network never closes them), or not taking their answer. They
+ * stayed for good before, and with every descriptor taken nobody could connect any more. (A stream that
+ * is not taken overflows its queue; one waiting for a scan or a receiver gets its answer.)
+ */
+static void close_stale_clients(void)
+{
+	struct client *c, *next;
+	double now = now_s();
+	for (c = H.clients; c; c = next)
+	{
+		next = c->gnext;
+		if (c->closed) continue;
+		if (c->state == CL_REQUEST && now - c->connected_at > REQUEST_TIMEOUT_S) client_close(c, "no request, closed");
+		else if (c->state == CL_RESPONSE && now - c->active_at > RESPONSE_TIMEOUT_S) client_close(c, "does not take its answer, closed");
+	}
+}
+
+/* the listening socket in the event loop, or not (out of descriptors: it would report the waiting
+   connection over and over, and the loop would spin) */
+static void listen_events(int on)
+{
+	struct epoll_event ev;
+	ev.events = on ? EPOLLIN : 0;
+	ev.data.ptr = NULL;
+	epoll_ctl(H.epoll_fd, EPOLL_CTL_MOD, H.listen_fd, &ev);
 }
 
 /* --- stations --- */
@@ -198,30 +233,32 @@ static void drop_followers(struct station *s, const char *why)
 	}
 }
 
-/* end a station; its receiver is given back (release) or kept by the caller, who hands it on */
-static void station_end(struct station *s, int release)
+/* end a station; its receiver is given back (release), or returned to the caller, who hands it on (NULL:
+   it had none left) */
+static struct device *station_end(struct station *s, int release)
 {
-	struct device *d = station_device(s);
+	struct device *d;
 	struct station *lead = s->lead;
 	uint32_t home = s->home_freq;		/* (station_stop clears the station) */
 	int i = (int) (s - H.stations), k;
 	if (s->nfollowers) drop_followers(s, "the station whose reception it shared has stopped");
-	station_stop(s);
-	if (d && release) device_release(d);
+	d = station_stop(s);
+	if (d && release) { device_release(d); d = NULL; }
 	H.active[i] = 0;
 	if (lead)
 	{
 		for (k = 0; k < lead->nfollowers && lead->followers_home[k] != home; k++) ;
 		if (k < lead->nfollowers) { lead->followers_home[k] = lead->followers_home[lead->nfollowers - 1]; lead->nfollowers--; }
 	}
+	return d;
 }
 
 static void station_destroy(struct station *s) { station_end(s, 1); }
 
 #define SHARE_AFTER_S		3.0		/* a station shares only after this long (the lead's output ring must hold 2.5 s for the alignment) */
-#define SHARE_BAD_S			10		/* the lead with another PI this long: the follower ends (its players reconnect to a station of their own) */
+#define SHARE_BAD_S			10.0	/* the lead with another PI this long: the follower ends (its players reconnect to a station of their own) */
 
-/* once a second */
+/* after every batch of events (several a second while anyone listens) */
 static void share_check(void)
 {
 	int i, j;
@@ -234,8 +271,9 @@ static void share_check(void)
 		if (f->lead)
 		{
 			/* the lead still on the programme? */
-			if (station_pi(f->lead) == f->share_pi) f->share_bad_s = 0;
-			else if (++f->share_bad_s >= SHARE_BAD_S)
+			if (station_pi(f->lead) == f->share_pi) f->share_bad_since = 0;
+			else if (f->share_bad_since == 0) f->share_bad_since = now;
+			else if (now - f->share_bad_since >= SHARE_BAD_S)
 			{
 				struct client *c, *next;
 				LOGI("station %.1f MHz: the %.1f MHz station whose reception it shared carries another programme now", f->home_freq / 1e6, f->lead->home_freq / 1e6);
@@ -259,7 +297,7 @@ static void share_check(void)
 		pthread_mutex_lock(&f->qm);
 		f->lead = lead;
 		f->share_pi = pi;
-		f->share_bad_s = 0;
+		f->share_bad_since = 0;
 		f->follow_req = 1;
 		pthread_cond_signal(&f->qc);
 		pthread_mutex_unlock(&f->qm);
@@ -383,9 +421,10 @@ static struct station *station_create(uint32_t freq, const struct station_config
 		struct station *idle = station_find_idle();
 		if (idle)
 		{
-			d = station_device(idle);
-			LOGI("station %.1f MHz has no listeners, giving %s to %.1f MHz", idle->freq / 1e6, d->name, freq / 1e6);
-			station_end(idle, 0);		/* (as station_destroy: its followers, and its lead's list if it was switching over to one) */
+			uint32_t was = idle->freq;
+			d = station_end(idle, 0);	/* (as station_destroy: its followers, and its lead's list if it was switching over to one) */
+			if (d) LOGI("station %.1f MHz had no listeners, giving %s to %.1f MHz", was / 1e6, d->name, freq / 1e6);
+			else d = device_acquire();	/* (it had just switched over to a lead: its receivers are free now) */
 		}
 		/* or the spare receiver of an AF check: a station comes first */
 		else if (af_reclaim()) d = device_acquire();
@@ -432,13 +471,17 @@ static void reap_idle_stations(void)
 	{
 		struct station *s = &H.stations[i];
 		if (!H.active[i]) continue;
-		if (!station_listened(s) && now - s->idle_since > H.cfg.idle_timeout_s)
+		/* (its own listeners or those of a station that sends its audio; station_remove_client knows only its own) */
+		s->listened = station_listened(s);
+		if (s->listened) s->idle_since = now;
+		else if (now - s->idle_since > H.cfg.idle_timeout_s)
 		{
 			if (station_device(s)) LOGI("station %.1f MHz idle for %.0f s, releasing %s", s->freq / 1e6, H.cfg.idle_timeout_s, station_device(s)->name);
 			else LOGI("station %.1f MHz idle for %.0f s", s->home_freq / 1e6, H.cfg.idle_timeout_s);
 			station_destroy(s);
+			continue;
 		}
-		else if (!s->following && now - last_chunk(s) > RECEIVER_TIMEOUT_S)
+		if (!s->following && now - last_chunk(s) > RECEIVER_TIMEOUT_S)
 		{
 			/* the stick stopped delivering (unplugged, USB error): drop the listeners so their players
 			 * reconnect, and close the receiver so the next request opens it afresh */
@@ -627,14 +670,15 @@ static void handle_request(struct client *c)
 	}
 	if (!strncmp(path, "/api/history", 12) && (path[12] == 0 || path[12] == '?'))
 	{
-		/* a station's readings of the last hour (?f=<home frequency, Hz or MHz>&after=<count already fetched>) */
-		char w[16];
+		/* a station's readings of the last hour (?f=<home frequency, Hz or MHz> or ?id=<its id in the status>, &after=<count already fetched>) */
+		char w[16], idw[16];
+		unsigned id = query_word(path, "id", idw, sizeof(idw)) ? (unsigned) strtoul(idw, NULL, 10) : 0;
 		double f = query_word(path, "f", w, sizeof(w)) ? atof(w) : 0;
 		uint32_t want = f > 0 && f < 1000 ? (uint32_t) (f * 10 + 0.5) * 100000u : (uint32_t) f, after = query_word(path, "after", w, sizeof(w)) ? (uint32_t) strtoul(w, NULL, 10) : 0;
 		struct station *s = NULL;
 		struct jbuf j;
 		int i;
-		for (i = 0; i < MAX_STATIONS && !s; i++) if (H.active[i] && H.stations[i].home_freq == want) s = &H.stations[i];
+		for (i = 0; i < MAX_STATIONS && !s; i++) if (H.active[i] && (id ? H.stations[i].id == id : H.stations[i].home_freq == want)) s = &H.stations[i];
 		if (!s) { send_simple(c, 404, "Not Found", "application/json", "{\"error\":\"no such station\"}\n"); return; }
 		jb_init(&j);
 		station_history_json(s, &j, after);
@@ -714,7 +758,7 @@ static void handle_request(struct client *c)
 				"  /api/scan            JSON: band scan on a free receiver (?from=87.5&to=108&rds=1 to identify)\n"
 				"  /api/seek?from=MHZ&dir=1|-1  JSON: the next station up or down, measured now on a free receiver\n"
 				"  /api/scan/last       JSON: the result of the last scan (progress of a running one: \"scan\" in /api/status)\n"
-				"  /api/history?f=MHZ   JSON: a station's readings of the last hour, one a second (&after=N: only newer ones)\n"
+				"  /api/history?f=MHZ   JSON: a station's readings of the last hour, one a second (&after=N: only newer ones; ?id=N: by its id in the status)\n"
 				"  /api/record/stop     ends the recording with ?id=<id>\n\n"
 				"Options when a station is started, e.g. /stream/100.4.flac?if=150&blend=0&gain=28:\n"
 				"  if=auto|40|60|80|110|150|200|250  IF bandwidth   blend=0|1  stereo blend   mono=1  mono\n"
@@ -759,7 +803,7 @@ static void handle_request(struct client *c)
 				"Connection: close\r\nicy-name: FM %.1f MHz\r\n%s%s\r\n", freq / 1e6, disposition,
 				c->wants_icy ? "icy-metaint: 16384\r\nicy-pub: 0\r\n" : "");
 		/* HEAD: the headers a GET would get, without starting the station (that would take a stick) */
-		if (!strcmp(method, "HEAD")) { client_enqueue_bytes(c, hdr, (size_t) n); c->state = CL_RESPONSE; c->close_after_flush = 1; return; }
+		if (!strcmp(method, "HEAD")) { client_enqueue_bytes(c, hdr, (size_t) n); c->state = CL_RESPONSE; c->close_after_flush = 1; c->active_at = now_s(); return; }
 
 		s = station_find(freq, no_af);
 		if (!s)
@@ -869,7 +913,16 @@ static void on_accept(void)
 		struct epoll_event ev;
 		char peer[64];
 		int one = 1;
-		if (fd < 0) return;
+		if (fd < 0)
+		{
+			if ((errno == EMFILE || errno == ENFILE) && !H.accept_again_at)
+			{
+				LOGE("no file descriptor left for another connection, trying again in a second");
+				H.accept_again_at = now_s() + 1.0;
+				listen_events(0);
+			}
+			return;
+		}
 		set_nonblock(fd);
 		setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 		snprintf(peer, sizeof(peer), "%s:%d", inet_ntoa(addr.sin_addr), ntohs(addr.sin_port));
@@ -950,7 +1003,9 @@ static void *http_thread(void *arg)
 				if ((events[i].events & EPOLLOUT) && !c->closed) service_client(c);
 			}
 		}
+		if (H.accept_again_at && now_s() >= H.accept_again_at) { H.accept_again_at = 0; listen_events(1); }
 		end_timed_streams();
+		close_stale_clients();
 		reap_idle_stations();
 		retry_waiting_streams();		/* (after the closes of this batch and the receivers given back above; before AF checks take one) */
 		af_broker();

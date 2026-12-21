@@ -19,6 +19,11 @@ taken, a request waits up to 2 s for one to come free (players such as
 Poweramp open the new station a moment before they close the old one, whose
 stick is then handed over) and is refused with HTTP 503 after that.
 
+Sticks are told apart by their serial number. Several with the same one
+(many come with 00000001) work too, each as a stick of its own, but `-d`
+with that serial means all of them, and a stuck one is not reset over USB
+(see below). `rtl_eeprom -s` gives a stick a serial of its own.
+
 Works with MPD, VLC, Poweramp and anything else that plays FLAC over HTTP.
 
 ## Build
@@ -120,7 +125,8 @@ Pointing at the graph gives the readings of that moment (with pilot, gain
 and the neighbour's frequency); ticks along the top mark gain changes, dashed
 upright lines a change of frequency. The server keeps the hour per station
 (about 70 KB each, nothing measurable in CPU): `GET
-/api/history?f=100.8` returns it as columns in tenths of dB (`t` seconds
+/api/history?f=100.8` (or `?id=`, the station's `id` in the status: two
+stations can have one frequency, one of them with `af=0`) returns it as columns in tenths of dB (`t` seconds
 since the station started, `level`, `nb_level`, `noise`, `pilot`, `gain`,
 `mhz100` in 10 kHz, `nb_k` the neighbour in 100 kHz steps; `null` where there
 was no reading: retuning, the audio paused for an AF search, or the first
@@ -400,7 +406,7 @@ older one's output and cross-fades onto it as at an AF switch (or, when
 the audio cannot be lined up within 10 s, cuts over in 50 ms), then gives
 its own stick back. It keeps its URL, its listeners and its stream; AF
 following is the older one's business from then on, for both. The older
-one runs as long as either has listeners; when its receiver fails, or it
+one runs, and checks its AFs, as long as either has listeners; when its receiver fails, or it
 carries another programme for 10 s, the sharing stations end with it (their
 players reconnect and get a station of their own). Stations with `af=0`
 never share. Status: `shared_from_mhz` and `sharing` (`switching` or `on`)

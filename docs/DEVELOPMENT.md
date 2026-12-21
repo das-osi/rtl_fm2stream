@@ -49,7 +49,9 @@ contrib/            systemd unit
 - The HTTP thread owns all sockets. Clients have a bounded send queue
   (512 kB); a client that does not drain it is dropped. New listeners get the
   FLAC header (STREAMINFO, total samples 0) and then join at the next frame
-  boundary.
+  boundary. A connection that has sent no request after 15 s is closed, as is
+  one that has taken nothing of its answer for 60 s; with no file descriptor
+  left, accepting pauses for a second (`close_stale_clients`, `on_accept`).
 - A station whose receiver delivers no samples for 2 s (stick unplugged,
   USB error) has its listeners closed, so the players reconnect, and is
   destroyed, which closes the stick; the next request opens it afresh.
@@ -66,6 +68,14 @@ contrib/            systemd unit
   the HTTP thread's timer), or at once when a request for another station
   finds no free receiver (`station_create` takes over the station that has
   been idle longest). A station with listeners is never taken: HTTP 503.
+  Listeners of a station that shares its reception count (`listened`,
+  `idle_since`, kept up by `reap_idle_stations`).
+- Which stick a station is on is certain only once its DSP thread has ended:
+  an AF cross-fade can finish while `station_stop()` waits for the sticks'
+  streams, and then the stick that was active before has been closed.
+  `station_stop()` therefore returns the active one; using
+  `station_device()` from before the call handed the closed one on (a crash,
+  or a stick in use for good; fixed 2026-12-21).
 
 ## Signal chain and conventions
 
@@ -467,8 +477,10 @@ detector (`realcheck`), against things the synthetic tests cannot know:
    chains (~65 % of a core expected), and that a DAB program can open the
    spare stick between checks.
 8. AF thresholds (3 dB, -33 dB poor, 2 s windows) are first guesses on
-   synthetic signals. Regional variants (PI differing in the second nibble,
-   "REG off" on car radios) are not followed. Method-B AF lists are read as
+   synthetic signals. Regional variants (PI differing in the second nibble)
+   are followed by default ("REG off" on car radios), not with `--af-reg`;
+   a station sharing another's reception ends when that one moves to a
+   variant, as its PI is another then. Method-B AF lists are read as
    one list (the PI check sorts out the rest). The DC estimate of a probe
    that takes over starts from zero, as at any station start; it could be
    learnt while the probe measures offset-tuned.

@@ -161,6 +161,7 @@ int client_flush(struct client *c)
 			break;
 		}
 		c->sent_bytes += (uint64_t) n;
+		if (n > 0) c->active_at = now_s();
 		c->queued -= (size_t) n;
 		q->off += (size_t) n;
 		q->len -= (size_t) n;

@@ -56,6 +56,7 @@ struct client
 	int want_out;					/* EPOLLOUT armed */
 	char peer[64];
 	double connected_at;
+	double active_at;				/* an answer: when some of it was last taken */
 	uint64_t sent_bytes;
 	struct client *next;			/* station list */
 	struct client *gnext;			/* global list */

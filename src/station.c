@@ -1229,6 +1229,7 @@ void station_history_json(struct station *s, struct jbuf *j, uint32_t after)
 	if (after > from && after <= n) from = after;
 	jb_obj_begin(j);
 	jb_key(j, "of"); jb_int(j, src->home_freq);				/* whose readings */
+	jb_key(j, "id"); jb_int(j, src->id);
 	jb_key(j, "n"); jb_int(j, n);
 	jb_key(j, "from"); jb_int(j, from);
 	jb_key(j, "started_ago_s"); jb_num(j, now_s() - src->started_at);
@@ -1379,9 +1380,11 @@ static int start_failed(struct station *s, struct device *dev)
 
 int station_start(struct station *s, struct device *dev, uint32_t freq, const struct station_config *cfg)
 {
+	static unsigned ids;
 	struct rx *r;
 	pthread_once(&wide_once, wide_init);
 	memset(s, 0, sizeof(*s));
+	s->id = __atomic_add_fetch(&ids, 1, __ATOMIC_RELAXED);
 	s->freq = s->home_freq = freq;
 	s->cfg = *cfg;
 	pthread_mutex_init(&s->qm, NULL);
@@ -1418,22 +1421,26 @@ int station_start(struct station *s, struct device *dev, uint32_t freq, const st
 	return 0;
 }
 
-void station_stop(struct station *s)
+struct device *station_stop(struct station *s)
 {
 	struct client *c;
-	struct device *close_these[6];
-	int nclose = 0, i;
+	struct device *close_these[6], *stop_these[6], *active;
+	int nclose = 0, nstop = 0, i;
 
-	/* stop every receiver first, so that no callback can come in any more */
-	for (i = 0; i < 2; i++)
-		if (s->rx[i].dev && s->was_running) s->rx[i].dev->src.ops->stop(&s->rx[i].dev->src);
-	for (i = 0; i < s->nrelease; i++) if (s->release[i]->src.ops) s->release[i]->src.ops->stop(&s->release[i]->src);
+	/* stop every receiver first, so that no callback can come in any more (the list under the lock: the
+	   DSP thread still runs and may move one from rx[] to release[]; new ones only this thread attaches) */
+	pthread_mutex_lock(&s->qm);
+	for (i = 0; i < 2; i++) if (s->rx[i].dev && s->was_running) stop_these[nstop++] = s->rx[i].dev;
+	for (i = 0; i < s->nrelease; i++) if (s->release[i]->src.ops) stop_these[nstop++] = s->release[i];
+	pthread_mutex_unlock(&s->qm);
+	for (i = 0; i < nstop; i++) stop_these[i]->src.ops->stop(&stop_these[i]->src);
 	pthread_mutex_lock(&s->qm);
 	s->running = 0;
 	pthread_cond_broadcast(&s->qc);
 	pthread_mutex_unlock(&s->qm);
 	if (s->thread) pthread_join(s->thread, NULL);
 	/* the active receiver is the caller's; the probe's and the released ones are closed here */
+	active = s->rx[s->act].dev;
 	for (i = 0; i < 2; i++)
 		if (s->rx[i].dev)
 		{
@@ -1459,6 +1466,7 @@ void station_stop(struct station *s)
 			s->af.switches, s->af.switches == 1 ? "" : "es");
 	else LOGI("station %.1f MHz stopped (%u s, %u chunks dropped)", s->freq / 1e6, s->seconds, s->rx[0].chunk_drops + s->rx[1].chunk_drops);
 	memset(s, 0, sizeof(*s));
+	return active;
 }
 
 void station_add_client(struct station *s, struct client *c)
@@ -1523,6 +1531,7 @@ void station_json(struct station *s, struct jbuf *j)
 
 	rds_get(r->rds, &info);
 	jb_obj_begin(j);
+	jb_key(j, "id"); jb_int(j, s->id);
 	jb_key(j, "frequency"); jb_int(j, src->freq);
 	jb_key(j, "home_frequency"); jb_int(j, s->home_freq);
 	jb_key(j, "device"); jb_str(j, d ? d->name : "");
@@ -1542,6 +1551,7 @@ void station_json(struct station *s, struct jbuf *j)
 	jb_key(j, "uptime_s"); jb_num(j, up);
 	jb_key(j, "history_n"); jb_int(j, __atomic_load_n(&src->hist_n, __ATOMIC_ACQUIRE));	/* readings for /api/history so far */
 	jb_key(j, "history_of"); jb_int(j, src->home_freq);
+	jb_key(j, "history_id"); jb_int(j, src->id);				/* (the station's id: two can have the same frequency, one with af=0) */
 	jb_key(j, "gain_db"); jb_num(j, agc_gain(&r->agc) / 10.0);
 	jb_key(j, "agc"); jb_bool(j, r->agc.enabled);
 	jb_key(j, "if_bandwidth_khz"); jb_int(j, r->chan.if_bw_khz);
@@ -1670,8 +1680,8 @@ void station_json(struct station *s, struct jbuf *j)
 		jb_obj_begin(j);
 		jb_key(j, "peer"); jb_str(j, c->peer);
 		jb_key(j, "icy"); jb_bool(j, c->wants_icy);
-		jb_key(j, "queued_bytes"); jb_int(j, (long) c->queued);
-		jb_key(j, "sent_bytes"); jb_int(j, (long) c->sent_bytes);
+		jb_key(j, "queued_bytes"); jb_int(j, (long long) c->queued);
+		jb_key(j, "sent_bytes"); jb_int(j, (long long) c->sent_bytes);
 		jb_key(j, "connected_s"); jb_num(j, now_s() - c->connected_at);
 		if (c->rec_id[0]) { jb_key(j, "rec"); jb_str(j, c->rec_id); }
 		if (c->end_at > 0) { jb_key(j, "ends_in_s"); jb_num(j, c->end_at - now_s()); }

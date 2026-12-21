@@ -739,7 +739,7 @@ void af_second(struct station *s)
 	{
 	case AF_WAIT:
 		if (!a->pi) break;
-		if (!s->nclients) break;		/* kept warm for a reconnect only: no check (its stick may go any moment) */
+		if (!s->listened) break;		/* kept warm for a reconnect only: no check (its stick may go any moment) */
 		if (a->kick)
 		{
 			/* a listener tuned in to a station kept warm: like a start */

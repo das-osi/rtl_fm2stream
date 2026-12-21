@@ -159,6 +159,7 @@ struct rx
 
 struct station
 {
+	unsigned id;					/* counts the stations started: tells two on one frequency apart */
 	uint32_t freq;					/* the frequency it is received on now */
 	uint32_t home_freq;				/* the frequency it was started for */
 	struct station_config cfg;
@@ -186,7 +187,7 @@ struct station
 	int follow_req;					/* HTTP -> DSP: switch over to lead's output */
 	int following;					/* DSP: switched over, the own sticks given back */
 	uint16_t share_pi;				/* the programme it was shared for */
-	int share_bad_s;				/* (HTTP) seconds the lead has had another PI */
+	double share_bad_since;			/* (HTTP) since when the lead has had another PI, 0 = it has this one */
 	uint64_t lead_pos;				/* next frame of lead->oring */
 	struct { int active, len, aligned; int64_t k; uint64_t start; float score, lead_ms; } fx;	/* own rx[act] frame i = lead frame i + k */
 	double follow_second_at;
@@ -209,7 +210,8 @@ struct station
 	struct client *clients;
 	int nclients;
 	pthread_mutex_t cm;
-	double idle_since;
+	double idle_since;				/* (HTTP) when it was last listened to */
+	int listened;					/* (HTTP) someone listens to it, or to a station that sends its output */
 	/* liveness, for the systemd watchdog: the DSP thread counts, the HTTP thread watches */
 	volatile unsigned dsp_beat;
 	unsigned beat_seen;
@@ -231,8 +233,10 @@ static inline struct device *station_device(struct station *s) { return s->rx[s-
 
 int station_start(struct station *s, struct device *dev, uint32_t freq, const struct station_config *cfg);
 /* stops the DSP thread and every receiver; closes the probe's and the released ones, but not the
- * active receiver: the caller releases or reuses station_device() (fetch it before) */
-void station_stop(struct station *s);
+ * active receiver: that one is returned (NULL: none left), for the caller to release or reuse. Not
+ * station_device() from before the call: an AF switch may finish while the station stops, and then
+ * that one has been closed here and the other is the active one */
+struct device *station_stop(struct station *s);
 void station_add_client(struct station *s, struct client *c);
 void station_remove_client(struct station *s, struct client *c);
 void station_icy_title(struct station *s, char *out, size_t size);
