@@ -63,6 +63,9 @@ void agc_retuned(struct agc *a)
 	if (a->probe_in < 30) a->probe_in = 30;		/* (also ends a probe that was out) */
 }
 
+/* is there a higher gain that may be used? */
+static int can_step_up(const struct agc *a) { return a->index + 1 < a->src->gain_count && a->src->gains[a->index + 1] <= a->max_gain; }
+
 void agc_process(struct agc *a, const uint8_t *iq, size_t len)
 {
 	size_t i;
@@ -98,8 +101,10 @@ void agc_process(struct agc *a, const uint8_t *iq, size_t len)
 	}
 	else if (peak < PEAK_UP)
 	{
-		a->quiet += JUDGE_CHUNKS;
-		if (a->quiet >= UP_CHUNKS && !a->up_blocked && !a->check_in && !a->down_check)	/* one step at a time: the last one must be judged first */
+		/* one step at a time: the last one must be judged first. At the highest gain there is no step, and so
+		   nothing to judge (else a station fading by 1 dB there had a step taken back that was never made) */
+		if (a->quiet < UP_CHUNKS) a->quiet += JUDGE_CHUNKS;
+		if (a->quiet >= UP_CHUNKS && !a->up_blocked && !a->check_in && !a->down_check && can_step_up(a))
 		{
 			snprintf(why, sizeof(why), "peak %d/128", peak);
 			a->noise_ref = noise_mean(a);
