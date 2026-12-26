@@ -81,17 +81,20 @@ a { color:var(--acc) }
   font-variant-numeric:tabular-nums; padding:0; line-height:1.1; border-radius:10px; outline:none }
 .freq input:focus { background:var(--soft) }
 .freq .unit { display:block; font-size:12px; color:var(--dim); letter-spacing:.08em; margin-top:-2px }
-.now { text-align:center; margin-top:8px; min-height:3.2em }
-.now .ps { font-size:19px; font-weight:650 }
-.now .pty { color:var(--dim); font-size:13px }
-.now .rt { color:var(--dim); font-size:13px; margin-top:2px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
-.chips { display:flex; gap:6px; justify-content:center; flex-wrap:wrap; margin-top:8px; min-height:24px }
-.chip { font-size:12px; padding:2px 9px; border-radius:999px; background:var(--soft); border:1px solid var(--line); white-space:nowrap }
+/* room for the name, the type, two lines of radiotext and one row of readings from the start: what RDS
+   brings in must not move the buttons below it */
+.now { text-align:center; margin-top:8px; height:88px; overflow:hidden }
+.now .ps { font-size:19px; font-weight:650; line-height:27px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.now .pty { color:var(--dim); font-size:13px; line-height:19px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.now .rt { color:var(--dim); font-size:13px; line-height:19px; margin-top:2px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
+.chips { display:flex; gap:6px; justify-content:center; flex-wrap:wrap; margin-top:8px; height:24px; overflow:hidden }
+.chip { font-size:12px; line-height:18px; padding:2px 9px; border-radius:999px; background:var(--soft); border:1px solid var(--line); white-space:nowrap }
 .chip.good { color:var(--ok) } .chip.fair { color:var(--mid) } .chip.poor { color:var(--bad) }
 .transport { display:grid; grid-template-columns:1fr 1.5fr 1fr; gap:8px; margin-top:12px }
 .transport button { height:48px; font-size:15px }
 .transport .primary { font-size:16px; font-weight:600 }
 @media (max-width:420px) { .transport .lab { display:none } }
+@media (max-width:379px) { .chips { gap:4px } .chip { font-size:11px; padding:2px 6px } }
 .recrow { display:flex; gap:8px; margin-top:8px; align-items:center }
 .recrow button { flex:0 0 auto }
 .recrow select { flex:1 1 auto; min-width:0 }
@@ -285,8 +288,11 @@ function play(m) {
   if (!f) { $('playmsg').textContent = 'type a frequency in MHz, e.g. 100.4'; return; }
   const a = $('audio');
   $('playmsg').textContent = ''; $('seekmsg').textContent = '';
-  a.src = url(f); a.play().catch(() => {});
+  a.src = url(f);
   playing = Math.round(f * 10) / 10;
+  a.play().catch(e => {      /* the browser wants a tap first; what fails to load comes as an error event */
+    if (e.name === 'NotAllowedError') { $('playmsg').textContent = 'the browser did not start playing by itself: press Play'; playing = null; nowShow(); }
+  });
   try { localStorage.setItem('mhz', f1(f)); } catch (e) {}
   nowShow();
 }
@@ -298,6 +304,12 @@ function togglePlay() { if (playing !== null && same(playing, dialMhz())) stop()
 $('audio').addEventListener('error', () => {
   if (playing === null || !$('audio').getAttribute('src')) return;
   $('playmsg').textContent = 'cannot play ' + f1(playing) + ' MHz: no free receiver, or the stream ended';
+  playing = null; nowShow();
+});
+/* the stream has no end of its own: the server was restarted, or the connection dropped */
+$('audio').addEventListener('ended', () => {
+  if (playing === null) return;
+  $('playmsg').textContent = 'the stream of ' + f1(playing) + ' MHz ended (server restarted or connection lost): Play starts it again';
   playing = null; nowShow();
 });
 /* the steps beside the dial: while playing, the new frequency plays once the tapping stops */
@@ -327,16 +339,17 @@ function nowShow() {
   const pty = live && live.rds && live.rds.pty_name || sc && sc.pty_name || '';
   const rt = (live && live.rds && live.rds.radiotext || '').trim();
   $('nowname').textContent = ps || (m ? (sc && sc.mixing_of ? 'probably a mixing product' : sc || live ? 'no name (RDS)' : '') : '');
-  $('nowpty').textContent = pty && pty !== 'None' ? pty : '';
+  const about = pty && pty !== 'None' ? [pty] : [];
+  if (live && live.frequency !== live.home_frequency) about.push('AF: on ' + f1(live.frequency / 1e6));
+  if (live) about.push(live.listeners + ' listening');
+  $('nowpty').textContent = about.join(' · ');
   $('nowrt').textContent = rt;
   const chips = [];
   if (live) {
-    if (live.frequency !== live.home_frequency) chips.push('<span class="chip">AF: on ' + f1(live.frequency / 1e6) + '</span>');
     const q = quality(live.noise_db, live.blend_start_db);
     chips.push('<span class="chip ' + q + '">' + (live.mono ? 'mono' : live.stereo_percent >= 99.5 ? 'stereo' : live.stereo_percent < 0.5 ? 'blended to mono' : live.hiblend ? 'stereo lows ' + Math.round(live.stereo_low_percent) + '%' : 'stereo ' + Math.round(live.stereo_percent) + '%') + '</span>');
     chips.push('<span class="chip ' + q + '" title="noise reading: lower is better">noise ' + f1(live.noise_db) + ' dB</span>');
     chips.push('<span class="chip">IF ' + live.if_bandwidth_khz + ' kHz</span>');
-    chips.push('<span class="chip">' + live.listeners + ' listening</span>');
   } else if (sc) {
     chips.push('<span class="chip">last scan: ' + Math.round(sc.above_floor_db) + ' dB over the floor' + ('noise_db' in sc ? ', noise ' + f1(sc.noise_db) + ' dB' : '') + '</span>');
   }
@@ -873,6 +886,7 @@ function scanProgress(p) {
     return;
   }
   scanWasRunning = true; $('scanbtn').disabled = true;
+  if (!scanStations.length) $('slistempty').textContent = 'The stations appear here when the scan is done.';
   /* measuring the band is quick (seconds), identifying takes 2..3 s per station: weigh them so */
   let frac, txt, left = '';
   if (p.phase === 'measuring') {
