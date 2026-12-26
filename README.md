@@ -107,13 +107,20 @@ move), `gain=DB` (fixed gain, disables the AGC), `agc=0|1`, `centre=0`
 
 ### Status page, status JSON, band scan
 
-`http://host:2346/` is a small status page: receivers, the running stations
-with gain, IF, stereo blend, noise readings and RDS, a box to play a station
-in the browser (Chrome and Firefox play FLAC) with seek buttons, a record
-button, and a band scan with play buttons on the results. It polls
-`/api/status` once a second.
+`http://host:2346/` is a small radio and status page, for phones and wide
+screens. At the top a player for this browser (Chrome and Firefox play FLAC):
+the frequency (type it, or step by 0.1 MHz), play, seek, record, and the
+stream's address for other players. Below it the stations of the last band
+scan, to tap and play, with a filter, sorted by frequency or by signal; the
+bars go by the noise reading when the scan identified the stations (four of
+five: good enough for full stereo), else by the level over the floor. Then a
+card for each running station with its noise, stereo blend, IF, gain, spectrum,
+RDS and AF following, and the last scan's readings as a table. On a phone a
+small player stays at the bottom while the page is scrolled, and the lock
+screen's previous and next buttons seek. The page polls `/api/status` once a
+second.
 
-Under the stations, "signal over time" folds out a graph of each station's
+In a station's card, "Signal over time" folds out a graph of its
 signal over the last hour (or 15 or 5 minutes), one reading a second (the
 page remembers whether it was open, and fetches nothing while it is folded): its level as it reaches the stick
 (the power within +-48 kHz with the tuner gain taken out, so the AGC's steps
@@ -135,7 +142,7 @@ was no reading: retuning, the audio paused for an AF search, or the first
 just what is new each second. It starts when the station starts; a station
 sharing another's receiver shows that one's graph.
 
-While a station plays in the page, "◀◀ seek" and "seek ▶▶" go to the next
+The page's seek buttons (◀◀ and ▶▶) go to the next
 station down or up, like a car radio: a free stick measures from the current
 frequency onwards, only as far as the next channel that stands out (the band
 scan's rule), wrapping at the band edges, while the station keeps playing;
@@ -156,7 +163,7 @@ blinks next to the title (and in the tab title).
 Recording is a download: the record button starts a second stream of the
 station that the browser saves into its downloads, so the file lands on the
 disk of the device the page is open on and nothing is written on the server.
-"Stop & save" (or the optional "stop after N min") makes the server end the
+"Stop & save" (or the length chosen next to the button) makes the server end the
 stream at a frame boundary, which completes the file. Running recordings are
 listed on the page of every device, so one can be stopped after a reload or
 from somewhere else. Recording a station that is playing needs no second
@@ -173,7 +180,7 @@ itself after N minutes:
     curl -OJ 'http://host:2346/stream/100.4.flac?rec=night&minutes=60'
 
 After a scan the page offers the result as playlists: all stations in one
-`.m3u8`, or one per station, each entry `#EXTINF:0,<RDS name>` (or `FM <MHz> MHz`
+`.m3u8`, or one per station (in the table of readings), each entry `#EXTINF:0,<RDS name>` (or `FM <MHz> MHz`
 when the scan did not identify the stations) and the stream URL on the address
 the page was opened with.
 
@@ -192,7 +199,7 @@ a channel that has a programme of its own (a PI neither of the two has) is
 not marked, and the marked ones are left out of the page's playlist of all
 stations; without identification a real station can sit on such a
 frequency, so they are only marked ("possibly"). The page shows the mark
-in the dropdown and the table. If a scan finds them, turn the amplifier
+in the list and the table. If a scan finds them, turn the amplifier
 down: they cost reception on the real stations around them too.
 
 `GET /api/scan` scans the band on a free receiver: 1.5 MHz captures every

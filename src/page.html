@@ -2,137 +2,389 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
 <title>rtl_fm2stream</title>
 <style>
-:root { --bg:#f6f6f4; --fg:#1b1b1b; --dim:#6a6a66; --line:#d8d8d4; --card:#fff; --acc:#2a6fd6; --warn:#b4532b; --ok:#2e8b57; --mono:ui-monospace,Menlo,Consolas,monospace; }
-@media (prefers-color-scheme: dark) { :root { --bg:#161717; --fg:#e8e8e4; --dim:#9a9a94; --line:#333533; --card:#1f2120; --acc:#6ea0f0; --warn:#e38a5c; --ok:#5fcf8a; } }
+:root {
+  --bg:#f2f3f5; --fg:#16181d; --dim:#6b7280; --line:#e2e4e8; --card:#fff; --soft:#f5f6f8; --hover:#eef0f3;
+  --acc:#2563eb; --accbtn:#2563eb; --accsoft:rgba(37,99,235,.10); --warn:#c2410c; --ok:#16a34a; --mid:#d97706; --bad:#dc2626;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; --r:14px; --shadow:0 1px 2px rgba(16,24,40,.05),0 2px 10px rgba(16,24,40,.04);
+}
+@media (prefers-color-scheme: dark) { :root {
+  --bg:#0e1014; --fg:#e8eaee; --dim:#9198a4; --line:#272b33; --card:#171a20; --soft:#1e2229; --hover:#232830;
+  --acc:#6b9bf2; --accbtn:#3a6fd8; --accsoft:rgba(107,155,242,.14); --warn:#f0904f; --ok:#45d283; --mid:#f2b33a; --bad:#f06a6a; --shadow:none;
+} }
 * { box-sizing:border-box }
-body { margin:0; padding:16px; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui,sans-serif; }
-h1 { font-size:18px; margin:0 0 12px; display:flex; align-items:baseline; gap:12px; flex-wrap:wrap }
-h1 small { color:var(--dim); font-weight:normal; font-size:13px }
-h2 { font-size:14px; margin:18px 0 6px; color:var(--dim); text-transform:uppercase; letter-spacing:.04em }
-.card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; margin-bottom:12px }
-.row { display:flex; gap:10px; align-items:center; flex-wrap:wrap }
-input[type=text] { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); width:7em }
-button { font:inherit; padding:6px 12px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); cursor:pointer }
-select { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); max-width:100% }
-details > summary { cursor:pointer; color:var(--dim); margin:6px 0 }
-button.primary { background:var(--acc); border-color:var(--acc); color:#fff }
-button:disabled { opacity:.5; cursor:default }
-table { border-collapse:collapse; width:100%; font-size:13px }
-th, td { text-align:left; padding:4px 8px 4px 0; border-bottom:1px solid var(--line); vertical-align:top }
-th { color:var(--dim); font-weight:normal; white-space:nowrap }
-td.num, th.num { text-align:right; font-family:var(--mono); white-space:nowrap }
-.mono { font-family:var(--mono) }
-.dim { color:var(--dim) }
-.bar { display:inline-block; width:80px; height:8px; background:var(--line); border-radius:4px; vertical-align:middle; overflow:hidden }
-.bar i { display:block; height:100%; background:var(--ok) }
-.lbl { display:inline-block; width:3.2em; font-size:12px }
-.nw { white-space:nowrap }
-.bar { width:60px }
-.tag { display:inline-block; padding:0 6px; border-radius:4px; background:var(--line); font-size:12px; margin-right:4px }
-.err { color:var(--warn) }
-.warn { color:var(--warn); font-size:.85em }
-.rec { color:#e0201b; font-weight:bold; letter-spacing:.04em }
-/* the recording light: a red LED that blinks once a second */
-.led { display:inline-block; width:11px; height:11px; border-radius:50%; background:#ff2a1f; box-shadow:0 0 4px 2px rgba(255,42,31,.75); vertical-align:-1px; margin-right:5px; animation:led 1s steps(1) infinite }
-@keyframes led { 50% { background:#5a1512; box-shadow:none } }
-#recled { font-size:13px; font-weight:bold; color:#e0201b; letter-spacing:.04em }
-.spec { display:block; margin-top:4px; width:240px; height:56px }
-.prog { height:8px; max-width:440px; background:var(--line); border-radius:4px; overflow:hidden; margin:10px 0 4px }
-.prog i { display:block; height:100%; background:var(--acc); transition:width .9s linear }
-#player { margin-top:10px; gap:8px }
-#player .now { min-width:11em; text-align:center }
-#player .now b { font-family:var(--mono); font-size:16px }
-audio { width:100%; margin-top:8px }
-#scanres table { width:auto; min-width:50% }
-#scanres td { white-space:nowrap; padding-right:18px }
+html { -webkit-text-size-adjust:100% }
+body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+.wrap { max-width:1240px; margin:0 auto; padding:10px 12px calc(84px + env(safe-area-inset-bottom)) }
+button, input, select { font:inherit; color:inherit }
+button { padding:7px 12px; border:1px solid var(--line); border-radius:10px; background:var(--card); cursor:pointer; touch-action:manipulation }
+button:hover { background:var(--hover) }
+button:disabled { opacity:.45; cursor:default }
+button.primary { background:var(--accbtn); border-color:var(--accbtn); color:#fff }
+button.primary:hover { filter:brightness(1.07) }
+button.sm { padding:4px 10px; font-size:13px; border-radius:8px }
+input[type=text], input[type=search], select { padding:7px 10px; border:1px solid var(--line); border-radius:10px; background:var(--soft) }
+input[type=checkbox] { accent-color:var(--acc) }
+details > summary { cursor:pointer; color:var(--dim); list-style:none; user-select:none }
+details > summary::-webkit-details-marker { display:none }
+details > summary::before { content:"▸"; display:inline-block; width:1.1em; transition:transform .15s }
+details[open] > summary::before { transform:rotate(90deg) }
 a { color:var(--acc) }
-.graph { margin-top:14px }
+.dim { color:var(--dim) }
+.mono { font-family:var(--mono) }
+.num { font-variant-numeric:tabular-nums }
+.nw { white-space:nowrap }
+.err { color:var(--warn) }
+.warn { color:var(--warn) }
+.small { font-size:13px }
+.tag { display:inline-block; padding:0 6px; border-radius:5px; background:var(--soft); border:1px solid var(--line); font-size:12px; margin:0 4px 2px 0; line-height:1.6 }
+
+/* header */
+.top { display:flex; align-items:center; justify-content:space-between; gap:8px 12px; flex-wrap:wrap; padding:2px 2px 10px }
+.brand { font-weight:650; font-size:17px; letter-spacing:-.01em; display:flex; align-items:center; gap:10px }
+.brand svg { color:var(--acc) }
+.devs { display:flex; gap:6px; flex-wrap:wrap }
+.dev { font-size:12px; color:var(--dim); background:var(--card); border:1px solid var(--line); border-radius:999px; padding:2px 9px 2px 8px; display:inline-flex; align-items:center; gap:6px }
+.dev i { width:7px; height:7px; border-radius:50%; background:var(--line) }
+.dev.busy i { background:var(--ok) }
+.rec { color:#e0201b; font-weight:700; letter-spacing:.04em; font-size:13px }
+.led { display:inline-block; width:10px; height:10px; border-radius:50%; background:#ff2a1f; box-shadow:0 0 4px 2px rgba(255,42,31,.7); vertical-align:-1px; margin-right:5px; animation:led 1s steps(1) infinite }
+@keyframes led { 50% { background:#5a1512; box-shadow:none } }
+
+/* layout: one column on a phone; on a wide screen listening on the left, the receivers on the right */
+.layout { display:grid; gap:12px }
+.col { display:grid; gap:12px; align-content:start; min-width:0 }
+@media (min-width:1000px) {
+  .wrap { padding-bottom:24px }
+  .layout { grid-template-columns:400px minmax(0,1fr); align-items:start; gap:16px }
+  .col.left .slistbox { overflow:auto; max-height:420px; margin:0 -6px; padding:0 6px }
+  .freq input { font-size:40px }
+}
+/* high enough for both: the left side stays in the window and the list fills what the player leaves */
+@media (min-width:1000px) and (min-height:860px) {
+  .col.left { position:sticky; top:10px; height:calc(100vh - 66px); grid-template-rows:auto minmax(0,1fr) }
+  .col.left .stations { display:flex; flex-direction:column; min-height:0 }
+  .col.left .slistbox { flex:1 1 auto; max-height:none; min-height:0 }
+}
+.card { background:var(--card); border:1px solid var(--line); border-radius:var(--r); padding:14px; box-shadow:var(--shadow); min-width:0 }
+.hd { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:10px }
+.hd h2 { margin:0; font-size:13px; font-weight:650; color:var(--dim); text-transform:uppercase; letter-spacing:.06em }
+
+/* the player */
+.player .dial { display:grid; grid-template-columns:48px 1fr 48px; align-items:center; gap:6px }
+.round { width:48px; height:48px; border-radius:50%; padding:0; font-size:22px; line-height:1; display:grid; place-items:center }
+.freq { text-align:center; position:relative }
+.freq input { width:100%; border:0; background:transparent; text-align:center; font-size:46px; font-weight:650; letter-spacing:-.02em;
+  font-variant-numeric:tabular-nums; padding:0; line-height:1.1; border-radius:10px; outline:none }
+.freq input:focus { background:var(--soft) }
+.freq .unit { display:block; font-size:12px; color:var(--dim); letter-spacing:.08em; margin-top:-2px }
+.now { text-align:center; margin-top:8px; min-height:3.2em }
+.now .ps { font-size:19px; font-weight:650 }
+.now .pty { color:var(--dim); font-size:13px }
+.now .rt { color:var(--dim); font-size:13px; margin-top:2px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
+.chips { display:flex; gap:6px; justify-content:center; flex-wrap:wrap; margin-top:8px; min-height:24px }
+.chip { font-size:12px; padding:2px 9px; border-radius:999px; background:var(--soft); border:1px solid var(--line); white-space:nowrap }
+.chip.good { color:var(--ok) } .chip.fair { color:var(--mid) } .chip.poor { color:var(--bad) }
+.transport { display:grid; grid-template-columns:1fr 1.5fr 1fr; gap:8px; margin-top:12px }
+.transport button { height:48px; font-size:15px }
+.transport .primary { font-size:16px; font-weight:600 }
+@media (max-width:420px) { .transport .lab { display:none } }
+.recrow { display:flex; gap:8px; margin-top:8px; align-items:center }
+.recrow button { flex:0 0 auto }
+.recrow select { flex:1 1 auto; min-width:0 }
+#recbtn { color:#d4231c; font-weight:600 }
+.msg { font-size:13px; margin-top:6px; min-height:0 }
+.msg:empty { display:none }
+.streamurl { margin-top:12px; padding-top:10px; border-top:1px solid var(--line); font-size:12px; color:var(--dim) }
+.streamurl > div { display:flex; gap:8px; align-items:center; margin-top:4px }
+.streamurl code { font-family:var(--mono); font-size:13px; color:var(--fg); word-break:break-all; flex:1 1 auto; min-width:0 }
+.recording { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:10px; padding:8px 10px; border-radius:10px; background:var(--soft); border:1px solid var(--line); font-size:14px }
+.recording .where { flex-basis:100%; font-size:12px; color:var(--dim) }
+
+/* the station list */
+.scanctl { display:flex; gap:8px; align-items:center; flex-wrap:wrap }
+.scanctl label { font-size:13px; color:var(--dim); display:flex; align-items:center; gap:5px }
+.listctl { display:flex; gap:8px; margin:10px 0 6px }
+.listctl input { flex:1 1 auto; min-width:0 }
+.prog { height:6px; background:var(--soft); border-radius:3px; overflow:hidden; margin:10px 0 4px }
+.prog i { display:block; height:100%; background:var(--acc); transition:width .9s linear }
+.slist { list-style:none; margin:0; padding:0 }
+.slist li { display:grid; grid-template-columns:3.9em minmax(0,1fr) auto auto; align-items:center; gap:10px; padding:8px 8px; border-radius:10px; cursor:pointer }
+.slist li + li { background:linear-gradient(var(--line), var(--line)) center top / calc(100% - 16px) 1px no-repeat }
+.slist li:hover, .slist li:focus-visible { background:var(--hover); outline:none }
+.slist li.cur { background:var(--accsoft) }
+.slist .f { font-weight:650; font-variant-numeric:tabular-nums; text-align:right }
+.slist .nm { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.slist .nm small { display:block; font-size:12px; color:var(--dim); overflow:hidden; text-overflow:ellipsis }
+.slist li.mix { opacity:.6 }
+.slist .play { font-size:12px; color:var(--acc); width:1.2em; text-align:center }
+.st { font-size:10px; font-weight:700; letter-spacing:.04em; color:var(--dim); border:1px solid var(--line); border-radius:4px; padding:0 3px }
+.sig { display:inline-flex; align-items:flex-end; gap:2px; height:14px; vertical-align:-2px }
+.sig i { width:3px; border-radius:1px; background:var(--line) }
+.sig i:nth-child(1) { height:4px } .sig i:nth-child(2) { height:6px } .sig i:nth-child(3) { height:9px } .sig i:nth-child(4) { height:11px } .sig i:nth-child(5) { height:14px }
+.sig.l5 i, .sig.l4 i:nth-child(-n+4) { background:var(--ok) }
+.sig.l3 i:nth-child(-n+3) { background:var(--ok) }
+.sig.l2 i:nth-child(-n+2) { background:var(--mid) }
+.sig.l1 i:nth-child(1) { background:var(--bad) }
+.empty { color:var(--dim); padding:10px 2px }
+.listfoot { display:flex; gap:8px; justify-content:space-between; align-items:center; flex-wrap:wrap; margin-top:10px; font-size:13px }
+
+/* the receivers */
+.rxs { display:grid; gap:12px; grid-template-columns:repeat(auto-fill, minmax(min(100%, 430px), 1fr)) }
+.rx .rxhd { display:flex; align-items:flex-start; justify-content:space-between; gap:8px }
+.rx .rxname { font-size:22px; font-weight:650; font-variant-numeric:tabular-nums; line-height:1.15 }
+.rx .rxname span { font-size:16px; font-weight:600; margin-left:6px }
+.rx .rxname small { font-size:13px; font-weight:400; color:var(--dim); margin-left:6px }
+.rx .rxbtns { display:flex; gap:6px; flex:0 0 auto }
+.rx .sub { font-size:12px; color:var(--dim); margin:2px 0 10px }
+.metrics { display:grid; grid-template-columns:repeat(auto-fill, minmax(118px, 1fr)); gap:8px }
+.m { background:var(--soft); border-radius:10px; padding:7px 10px; min-width:0 }
+.m .k { font-size:11px; color:var(--dim); text-transform:uppercase; letter-spacing:.05em }
+.m .v { font-size:17px; font-weight:650; font-variant-numeric:tabular-nums; white-space:nowrap }
+.m .s { font-size:12px; color:var(--dim); line-height:1.35 }
+.m .s .warn { font-size:12px }
+.qbar { height:4px; border-radius:2px; background:var(--line); margin-top:5px; overflow:hidden }
+.qbar i { display:block; height:100%; border-radius:2px }
+.bar { display:inline-block; width:44px; height:6px; background:var(--line); border-radius:3px; vertical-align:middle; overflow:hidden }
+.bar i { display:block; height:100%; background:var(--ok) }
+.lbl { display:inline-block; width:2.8em; font-size:12px; color:var(--dim) }
+.spec { display:block; width:100%; height:64px; margin-top:10px }
+.rx .rds { margin-top:10px; font-size:14px }
+.rx .rds .rt { margin-top:2px }
+.rx .af { margin-top:6px; font-size:13px; color:var(--dim) }
+.rx details { margin-top:8px; font-size:13px }
+.rx details > div { margin-top:6px }
 .graph canvas { display:block; width:100%; height:190px; touch-action:pan-y }
 .ginfo { font-size:12px; color:var(--dim); min-height:1.45em }
 .ginfo b { color:var(--fg); font-family:var(--mono) }
-.mixnote { font-family:system-ui, sans-serif; font-size:11px; white-space:nowrap; cursor:help }
-@media (max-width:700px) { th:nth-child(n+6), td:nth-child(n+6) { display:none } #scanres th:nth-child(n+6), #scanres td:nth-child(n+6) { display:table-cell } }
+.gctl { display:flex; gap:10px; align-items:center; flex-wrap:wrap; font-size:12px; color:var(--dim); margin:6px 0 }
+.gctl select { padding:3px 6px; font-size:12px; border-radius:7px }
+
+/* the scan's readings */
+.tscroll { overflow-x:auto; -webkit-overflow-scrolling:touch; margin-top:8px }
+table { border-collapse:collapse; width:100%; font-size:13px }
+th, td { text-align:left; padding:5px 10px 5px 0; border-bottom:1px solid var(--line); vertical-align:top; white-space:nowrap }
+th { color:var(--dim); font-weight:500 }
+td.num, th.num { text-align:right; font-variant-numeric:tabular-nums }
+td.wrap { white-space:normal; min-width:16em }
+.mixnote { font-size:11px; cursor:help }
+
+/* a small player at the bottom while the big one is scrolled away */
+.mini { position:fixed; left:0; right:0; bottom:0; z-index:5; display:none; align-items:center; gap:8px; padding:8px 12px calc(8px + env(safe-area-inset-bottom));
+  background:var(--card); border-top:1px solid var(--line); box-shadow:0 -4px 16px rgba(0,0,0,.08) }
+.mini.show { display:flex }
+.mini .mn { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.mini .mn b { font-variant-numeric:tabular-nums; margin-right:6px }
+.mini button { height:40px; min-width:44px }
+@media (min-width:1000px) { .mini { display:none !important } }
 </style>
 </head>
 <body>
-<h1>rtl_fm2stream <span id="recled"></span> <small id="hdr">…</small></h1>
+<div class="wrap">
+<header class="top">
+  <div class="brand"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4.9 19.1a10 10 0 0 1 0-14.2M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M19.1 4.9a10 10 0 0 1 0 14.2"/><circle cx="12" cy="12" r="2"/></svg>rtl_fm2stream <span id="recled"></span></div>
+  <div class="devs" id="hdr"></div>
+</header>
 
-<div class="card">
-  <div class="row">
-    <label>MHz <input type="text" id="mhz" value="100.4" inputmode="decimal"></label>
-    <button class="primary" onclick="play()">Play here</button>
-    <button id="recbtn" onclick="record()">● Record</button>
-    <label class="dim">stop after <input type="text" id="recmin" value="0" inputmode="numeric" style="width:3.5em"> min</label>
-    <span class="dim">or open <span class="mono" id="url"></span> in MPD, VLC, Poweramp…</span>
-  </div>
-  <div id="recmsg" class="err"></div>
-  <div id="recs"></div>
-  <div id="player" class="row" style="display:none">
-    <button onclick="seek(-1)" title="next station down">◀◀ seek</button>
-    <span class="now"><b id="nowmhz"></b> <span id="nowname" class="dim"></span></span>
-    <button onclick="seek(1)" title="next station up">seek ▶▶</button>
-    <span id="seekmsg" class="dim"></span>
-  </div>
-  <audio id="audio" controls preload="none" style="display:none"></audio>
+<div class="layout">
+<div class="col left">
+  <!-- listening: the dial, seek and play like a car radio, recording, the stream's address -->
+  <section class="card player" id="playercard">
+    <div class="dial">
+      <button class="round" onclick="step(-1)" aria-label="0.1 MHz down" title="0.1 MHz down">−</button>
+      <div class="freq"><input type="text" id="mhz" value="100.4" inputmode="decimal" autocomplete="off" aria-label="frequency in MHz" title="type a frequency, Enter plays it"><span class="unit">MHz</span></div>
+      <button class="round" onclick="step(1)" aria-label="0.1 MHz up" title="0.1 MHz up">+</button>
+    </div>
+    <div class="now"><div class="ps" id="nowname"></div><div class="pty" id="nowpty"></div><div class="rt" id="nowrt"></div></div>
+    <div class="chips" id="nowchips"></div>
+    <div class="transport">
+      <button class="seekbtn" onclick="seek(-1)" title="next station down" aria-label="seek down">◀◀<span class="lab"> Seek</span></button>
+      <button class="primary" id="playbtn" onclick="togglePlay()">▶ Play</button>
+      <button class="seekbtn" onclick="seek(1)" title="next station up" aria-label="seek up"><span class="lab">Seek </span>▶▶</button>
+    </div>
+    <div class="recrow">
+      <button id="recbtn" onclick="record()" title="record this frequency into this device's downloads">● Record</button>
+      <select id="recmin" aria-label="recording length">
+        <option value="0">until I stop it</option><option value="15">stop after 15 min</option><option value="30">stop after 30 min</option>
+        <option value="60">stop after 1 h</option><option value="90">stop after 1½ h</option><option value="120">stop after 2 h</option>
+        <option value="180">stop after 3 h</option><option value="240">stop after 4 h</option></select>
+    </div>
+    <div class="msg dim" id="seekmsg"></div>
+    <div class="msg err" id="playmsg"></div>
+    <div class="msg err" id="recmsg"></div>
+    <div id="recs"></div>
+    <div class="streamurl">Stream address for MPD, VLC, Poweramp…<div><code id="url"></code><button class="sm" onclick="copyUrl()" id="copybtn">Copy</button></div></div>
+    <audio id="audio" preload="none"></audio>
+  </section>
+
+  <!-- the stations of the last band scan: tap one to play it -->
+  <section class="card stations">
+    <div class="hd"><h2>Stations</h2>
+      <div class="scanctl"><label><input type="checkbox" id="scanrds"> with names (RDS, 2–3 min)</label>
+        <button class="sm" id="scanbtn" onclick="scan()">Scan band</button></div></div>
+    <div id="scanprog"></div>
+    <div class="listctl" id="listctl" style="display:none">
+      <input type="search" id="filter" placeholder="Filter by name or MHz" oninput="renderList()" autocomplete="off">
+      <select id="sort" onchange="renderList()" aria-label="sort"><option value="f">by MHz</option><option value="s">by signal</option></select>
+    </div>
+    <div class="slistbox"><ul class="slist" id="slist"></ul><div class="empty" id="slistempty">No band scan yet: <b>Scan band</b> lists the stations you can receive.</div></div>
+    <div class="listfoot" id="listfoot" style="display:none"><span class="dim" id="scanmsg"></span>
+      <button class="sm" id="plbtn" onclick="plAll()">Playlist (.m3u8)</button></div>
+  </section>
 </div>
 
-<h2>Stations</h2>
-<div class="card"><div id="stations" class="dim">no station running</div>
-  <details id="graphs" style="display:none;margin-top:10px" ontoggle="graphsToggled()"><summary>signal over time</summary>
-    <div class="row dim" style="margin-top:4px"><select id="gspan" onchange="histSpan = +this.value; Object.values(hist).forEach(drawHist)"><option value="300">last 5 min</option><option value="900">last 15 min</option><option value="3600" selected>last hour</option></select>
-    <label><input type="checkbox" id="gnb" onchange="Object.values(hist).forEach(drawHist)"> strongest neighbour too</label>
-    <span>(point at it for the readings of a moment)</span></div></details>
+<div class="col right">
+  <!-- what each receiver is doing -->
+  <section>
+    <div class="hd" style="padding:0 2px"><h2>Receivers</h2><span class="small dim" id="rxnote"></span></div>
+    <div class="rxs" id="rxlist"></div>
+    <div class="card dim" id="rxempty">No station is running. A receiver starts when someone listens or records, and stops a few seconds after the last one leaves.</div>
+  </section>
+
+  <section class="card" id="scancard" style="display:none">
+    <details id="scandet"><summary>Last band scan: all readings</summary>
+      <div class="small dim" id="scansum" style="margin-top:8px"></div>
+      <div class="tscroll" id="scantable"></div></details>
+  </section>
+</div>
+</div>
 </div>
 
-<h2>Band scan</h2>
-<div class="card">
-  <div class="row">
-    <button id="scanbtn" onclick="scan()">Scan 87.5–108 MHz</button>
-    <label><input type="checkbox" id="scanrds"> identify stations (RDS, ~2 s each)</label>
-    <span id="scanmsg" class="dim"></span>
-  </div>
-  <div id="scanprog"></div>
-  <div id="scanres"></div>
+<div class="mini" id="mini">
+  <div class="mn"><b id="minif"></b><span id="minips" class="dim"></span></div>
+  <button onclick="seek(-1)" class="seekbtn" aria-label="seek down">◀◀</button>
+  <button onclick="stop()" aria-label="stop">■</button>
+  <button onclick="seek(1)" class="seekbtn" aria-label="seek up">▶▶</button>
 </div>
 
 <script>
 const $ = id => document.getElementById(id);
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const f1 = x => (Math.round(x * 10) / 10).toFixed(1);
-function url(m) { return location.origin + '/stream/' + f1(parseFloat(m)) + '.flac'; }
-function setUrl() { $('url').textContent = url($('mhz').value); }
-$('mhz').addEventListener('input', setUrl); setUrl();
-function play(m) {
-  if (m !== undefined) { $('mhz').value = f1(m); setUrl(); }
-  const a = $('audio'); a.style.display = ''; a.src = url($('mhz').value); a.play().catch(() => {});
-  playing = parseFloat($('mhz').value);
-  $('player').style.display = ''; $('seekmsg').textContent = ''; nowShow();
-}
-/* seek: to the next station up or down, like a car radio's */
-let playing = null;
-function nowShow() {
-  if (playing === null) return;
-  $('nowmhz').textContent = f1(playing);
-  const live = (lastStatus && lastStatus.stations || []).find(s => Math.abs((s.home_frequency || s.frequency) / 1e6 - playing) < 0.01);
-  const sc = scanStations.find(s => Math.abs(s.mhz - playing) < 0.01);
-  const ps = (live && live.rds && live.rds.ps || sc && sc.ps || '').trim();
-  $('nowname').textContent = ps + (live && live.frequency !== live.home_frequency ? ' (on ' + f1(live.frequency / 1e6) + ')' : '');
-  const sel = $('scansel');
-  if (sel) sel.value = sc ? String(scanStations.indexOf(sc)) : '';
-}
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const same = (a, b) => a !== null && b !== null && Math.abs(a - b) < 0.05;
+function url(m) { return location.origin + '/stream/' + f1(parseFloat(m)) + '.flac'; }
+function dialMhz() { const v = parseFloat(String($('mhz').value).replace(',', '.')); return v > 0 ? v : null; }
+function setUrl() { const m = dialMhz(); $('url').textContent = m ? url(m) : '–'; }
+function setDial(m) { $('mhz').value = f1(m); setUrl(); nowShow(); }
+async function copyUrl() {
+  const t = $('url').textContent;
+  try { await navigator.clipboard.writeText(t); }
+  catch (e) { const r = document.createRange(); r.selectNodeContents($('url')); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return; }
+  $('copybtn').textContent = 'Copied'; setTimeout(() => $('copybtn').textContent = 'Copy', 1500);
+}
+
+/* ---- listening ---- */
+let playing = null, lastStatus = null, scanStations = [];
+function play(m) {
+  if (m !== undefined) setDial(m);
+  const f = dialMhz();
+  if (!f) { $('playmsg').textContent = 'type a frequency in MHz, e.g. 100.4'; return; }
+  const a = $('audio');
+  $('playmsg').textContent = ''; $('seekmsg').textContent = '';
+  a.src = url(f); a.play().catch(() => {});
+  playing = Math.round(f * 10) / 10;
+  try { localStorage.setItem('mhz', f1(f)); } catch (e) {}
+  nowShow();
+}
+function stop() {
+  const a = $('audio'); a.pause(); a.removeAttribute('src'); a.load();
+  playing = null; nowShow();
+}
+function togglePlay() { if (playing !== null && same(playing, dialMhz())) stop(); else play(); }
+$('audio').addEventListener('error', () => {
+  if (playing === null || !$('audio').getAttribute('src')) return;
+  $('playmsg').textContent = 'cannot play ' + f1(playing) + ' MHz: no free receiver, or the stream ended';
+  playing = null; nowShow();
+});
+/* the steps beside the dial: while playing, the new frequency plays once the tapping stops */
+let stepTimer = null;
+function step(d) {
+  let f = dialMhz() ?? playing ?? 87.5;
+  f = Math.round(f * 10 + d) / 10;
+  if (f > 108.05) f = 87.5; else if (f < 87.45) f = 108;
+  setDial(f);
+  clearTimeout(stepTimer);
+  if (playing !== null) stepTimer = setTimeout(() => play(), 700);
+}
+$('mhz').addEventListener('input', () => { setUrl(); nowShow(); });
+$('mhz').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('mhz').blur(); play(); } });
+$('mhz').addEventListener('blur', () => { const m = dialMhz(); if (m) $('mhz').value = f1(m); });
+
+function liveFor(m) { return (lastStatus && lastStatus.stations || []).find(s => same((s.home_frequency || s.frequency) / 1e6, m)); }
+function scanFor(m) { return scanStations.find(s => same(s.mhz, m)); }
+function quality(noise, start) {      /* the noise reading against the blend: full stereo below its start, mono from -33 */
+  start = start ?? -45;
+  return noise <= start ? 'good' : noise <= -33 ? 'fair' : 'poor';
+}
+/* what the dial is on: the running station's RDS and readings, else what the last scan found there */
+function nowShow() {
+  const m = dialMhz(), live = m ? liveFor(m) : null, sc = m ? scanFor(m) : null;
+  const ps = (live && live.rds && live.rds.ps || sc && sc.ps || '').trim();
+  const pty = live && live.rds && live.rds.pty_name || sc && sc.pty_name || '';
+  const rt = (live && live.rds && live.rds.radiotext || '').trim();
+  $('nowname').textContent = ps || (m ? (sc && sc.mixing_of ? 'probably a mixing product' : sc || live ? 'no name (RDS)' : '') : '');
+  $('nowpty').textContent = pty && pty !== 'None' ? pty : '';
+  $('nowrt').textContent = rt;
+  const chips = [];
+  if (live) {
+    if (live.frequency !== live.home_frequency) chips.push('<span class="chip">AF: on ' + f1(live.frequency / 1e6) + '</span>');
+    const q = quality(live.noise_db, live.blend_start_db);
+    chips.push('<span class="chip ' + q + '">' + (live.mono ? 'mono' : live.stereo_percent >= 99.5 ? 'stereo' : live.stereo_percent < 0.5 ? 'blended to mono' : live.hiblend ? 'stereo lows ' + Math.round(live.stereo_low_percent) + '%' : 'stereo ' + Math.round(live.stereo_percent) + '%') + '</span>');
+    chips.push('<span class="chip ' + q + '" title="noise reading: lower is better">noise ' + f1(live.noise_db) + ' dB</span>');
+    chips.push('<span class="chip">IF ' + live.if_bandwidth_khz + ' kHz</span>');
+    chips.push('<span class="chip">' + live.listeners + ' listening</span>');
+  } else if (sc) {
+    chips.push('<span class="chip">last scan: ' + Math.round(sc.above_floor_db) + ' dB over the floor' + ('noise_db' in sc ? ', noise ' + f1(sc.noise_db) + ' dB' : '') + '</span>');
+  }
+  $('nowchips').innerHTML = chips.join('');
+  const on = playing !== null && same(playing, m);
+  $('playbtn').textContent = on ? '■ Stop' : playing !== null ? '▶ Play ' + (m ? f1(m) : '') : '▶ Play';
+  /* the list: the station that plays here */
+  document.querySelectorAll('#slist li').forEach(li => li.classList.toggle('cur', playing !== null && same(+li.dataset.mhz, playing)));
+  /* the small player, the tab's title, the phone's lock screen */
+  const pps = playing !== null ? ((liveFor(playing) || {}).rds || {}).ps || (scanFor(playing) || {}).ps || '' : '';
+  $('minif').textContent = playing !== null ? f1(playing) : '';
+  $('minips').textContent = pps.trim();
+  miniShow();
+  const nrec = recCount();
+  document.title = (nrec ? '● ' : '') + (playing !== null ? f1(playing) + (pps.trim() ? ' ' + pps.trim() : '') + ' · ' : '') + 'rtl_fm2stream';
+  mediaMeta(pps.trim());
+}
+let lastMeta = '';
+function mediaMeta(ps) {
+  if (!('mediaSession' in navigator)) return;
+  const key = playing === null ? '' : f1(playing) + '|' + ps;
+  if (key === lastMeta) return;
+  lastMeta = key;
+  try {
+    navigator.mediaSession.metadata = playing === null ? null
+      : new MediaMetadata({ title: ps || 'FM ' + f1(playing) + ' MHz', artist: f1(playing) + ' MHz', album: 'rtl_fm2stream' });
+  } catch (e) {}
+}
+if ('mediaSession' in navigator) {
+  const set = (a, f) => { try { navigator.mediaSession.setActionHandler(a, f); } catch (e) {} };
+  set('play', () => play()); set('pause', () => stop()); set('stop', () => stop());
+  set('previoustrack', () => seek(-1)); set('nexttrack', () => seek(1));
+}
+let playerVisible = true;
+function miniShow() { $('mini').classList.toggle('show', playing !== null && !playerVisible); }
+if ('IntersectionObserver' in window)
+  new IntersectionObserver(es => { playerVisible = es[0].isIntersecting; miniShow(); }, { threshold: 0.15 }).observe($('playercard'));
+
+/* seek: to the next station up or down, like a car radio's */
 function seekUrl(cur, dir) { return '/api/seek?from=' + f1(cur) + '&dir=' + dir; }
 async function seek(dir) {
-  const cur = playing ?? parseFloat($('mhz').value), btns = document.querySelectorAll('#player button'), a = $('audio');
+  const cur = playing ?? dialMhz() ?? 87.5, btns = document.querySelectorAll('.seekbtn'), a = $('audio');
   btns.forEach(b => b.disabled = true);
   $('seekmsg').textContent = 'seeking ' + (dir > 0 ? 'up' : 'down') + '…';
   try {
     /* with a free stick: measured now while this station keeps playing */
     let r = await fetch(seekUrl(cur, dir), {cache: 'no-store'});
-    if (r.status === 503) {
+    if (r.status === 503 && playing !== null) {
       /* none free: stop playing, so that this station's stick can seek, then play what it found */
       a.pause(); a.removeAttribute('src'); a.load();
       for (let i = 0; i < 12 && r.status === 503; i++) { await sleep(250); r = await fetch(seekUrl(cur, dir), {cache: 'no-store'}); }
@@ -140,32 +392,33 @@ async function seek(dir) {
     if (r.ok) {
       const d = await r.json();
       if (d.mhz) { $('seekmsg').textContent = ''; play(d.mhz); }
-      else { $('seekmsg').textContent = 'no other station found'; if (!a.getAttribute('src')) play(cur); }
+      else { $('seekmsg').textContent = 'no other station found'; if (playing !== null && !a.getAttribute('src')) play(cur); }
       return;
     }
     /* still no stick (another listener or a recording keeps it, or a band scan runs): the last scan's stations */
     const why = (await r.text()).trim();
-    const fs = [...new Set(scanStations.map(s => Math.round(s.mhz * 10) / 10))].sort((x, y) => x - y);
-    if (!fs.length) { $('seekmsg').textContent = 'cannot seek: ' + why; if (!a.getAttribute('src')) play(cur); return; }
+    const fs = [...new Set(scanStations.filter(s => !s.mixing_of).map(s => Math.round(s.mhz * 10) / 10))].sort((x, y) => x - y);
+    if (!fs.length) { $('seekmsg').textContent = 'cannot seek: ' + why; if (playing !== null && !a.getAttribute('src')) play(cur); return; }
     play(dir > 0 ? (fs.find(f => f > cur + 0.05) ?? fs[0]) : ([...fs].reverse().find(f => f < cur - 0.05) ?? fs[fs.length - 1]));
     $('seekmsg').textContent = 'from the last scan (' + why + ')';
-  } catch (e) { $('seekmsg').textContent = 'seek failed: ' + e.message; if (!a.getAttribute('src')) play(cur); }
+  } catch (e) { $('seekmsg').textContent = 'seek failed: ' + e.message; if (playing !== null && !a.getAttribute('src')) play(cur); }
   finally { btns.forEach(b => b.disabled = false); }
 }
+
 /* recording: a second stream of the station that the browser saves as a download, so it goes to the
    disk of the device this page is open on and nothing is written on the server. The server ends the
-   stream when asked to (or after "stop after" minutes), which completes the file. Recordings are
-   listed from the status, so they can be stopped after a reload or from another device. */
+   stream when asked to (or after the chosen time), which completes the file. Recordings are listed
+   from the status, so they can be stopped after a reload or from another device. */
 function recName(m) {
   const d = new Date(), p = n => String(n).padStart(2, '0');
-  const st = (lastStatus && lastStatus.stations || []).find(s => Math.abs(s.frequency / 1e6 - m) < 0.01 || Math.abs((s.home_frequency || 0) / 1e6 - m) < 0.01);
+  const st = (lastStatus && lastStatus.stations || []).find(s => same(s.frequency / 1e6, m) || same((s.home_frequency || 0) / 1e6, m));
   const ps = st && st.rds && st.rds.ps ? '_' + st.rds.ps.trim().replace(/[^\w.-]+/g, '_') : '';
   return f1(m) + 'MHz' + ps + '_' + d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + '_' + p(d.getHours()) + '-' + p(d.getMinutes()) + '.flac';
 }
 async function record(m) {
-  if (m !== undefined) { $('mhz').value = f1(m); setUrl(); }
-  m = parseFloat($('mhz').value);
-  if (!(m > 0)) return;
+  if (m !== undefined) setDial(m);
+  m = dialMhz();
+  if (!m) { $('recmsg').textContent = 'type a frequency in MHz first'; return; }
   const minutes = parseFloat($('recmin').value) || 0, path = '/stream/' + f1(m) + '.flac';
   const id = Math.random().toString(36).slice(2, 10) || 'rec';
   $('recmsg').textContent = '';
@@ -188,42 +441,43 @@ async function stopRec(id) {
   try { await fetch('/api/record/stop?id=' + encodeURIComponent(id), { cache: 'no-store' }); } catch (e) {}
   refresh();
 }
+function recCount() { return (lastStatus && lastStatus.stations || []).reduce((n, s) => n + s.clients.filter(c => c.rec).length, 0); }
 function recRows(d) {
   const p = n => String(n).padStart(2, '0'), rows = [];
   for (const s of d.stations) for (const c of s.clients) if (c.rec) {
-    const t = Math.floor(c.connected_s);
-    rows.push('<div class="row" style="margin-top:8px"><span class="rec"><span class="led"></span>REC</span> <b>' + f1((s.home_frequency || s.frequency) / 1e6) + ' MHz</b> <span class="mono">'
-      + p(Math.floor(t / 60)) + ':' + p(t % 60) + '  ' + (c.sent_bytes / 1048576).toFixed(1) + ' MB</span>'
-      + (c.ends_in_s !== undefined ? ' <span class="dim">stops in ' + Math.max(1, Math.ceil(c.ends_in_s / 60)) + ' min</span>' : '')
-      + ' <button onclick="stopRec(\'' + esc(c.rec) + '\')">Stop &amp; save</button>'
-      + ' <span class="dim">saved by the browser on ' + esc(c.peer.replace(/:\d+$/, '')) + ', in its downloads</span></div>');
+    const t = Math.floor(c.connected_s), ps = s.rds && s.rds.ps ? ' ' + esc(s.rds.ps.trim()) : '';
+    rows.push('<div class="recording"><span class="rec"><span class="led"></span>REC</span><b class="num">' + f1((s.home_frequency || s.frequency) / 1e6) + '</b>' + ps
+      + '<span class="num dim">' + p(Math.floor(t / 60)) + ':' + p(t % 60) + ' · ' + (c.sent_bytes / 1048576).toFixed(1) + ' MB'
+      + (c.ends_in_s !== undefined ? ' · stops in ' + Math.max(1, Math.ceil(c.ends_in_s / 60)) + ' min' : '') + '</span>'
+      + '<button class="sm" style="margin-left:auto" onclick="stopRec(\'' + esc(c.rec) + '\')">Stop &amp; save</button>'
+      + '<span class="where">saved by the browser on ' + esc(c.peer.replace(/:\d+$/, '')) + ', in its downloads</span></div>');
   }
   return rows.join('');
 }
-let lastStatus = null;
+
+/* ---- the receivers ---- */
 /* with the frequency-dependent blend one figure says little: 44 % means lows 88 %, highs mono */
 function stereoCell(s) {
-  if (s.mono) return '<span class="dim">mono</span>';
-  if (!s.hiblend) return bar(s.stereo_percent);
-  if (s.stereo_percent >= 99.5) return bar(100);
-  if (s.stereo_percent < 0.5) return bar(0) + '<div class="dim">blended to mono</div>';
-  return '<div class="nw"><span class="lbl dim">lows</span>' + bar(s.stereo_low_percent) + '</div><div class="nw"><span class="lbl dim">highs</span>' + bar(s.stereo_high_percent) + '</div>';
+  if (s.mono) return '<div class="v">mono</div>';
+  if (!s.hiblend || s.stereo_percent >= 99.5) return '<div class="v">' + Math.round(s.hiblend ? 100 : s.stereo_percent) + '%</div>' + bar(s.hiblend ? 100 : s.stereo_percent);
+  if (s.stereo_percent < 0.5) return '<div class="v">mono</div><div class="s">blended to mono</div>';
+  return '<div class="s nw" style="margin-top:3px"><span class="lbl">lows</span>' + bar(s.stereo_low_percent) + ' ' + Math.round(s.stereo_low_percent) + '%</div>'
+    + '<div class="s nw"><span class="lbl">highs</span>' + bar(s.stereo_high_percent) + ' ' + Math.round(s.stereo_high_percent) + '%</div>';
 }
-function bar(p) { return '<span class="bar"><i style="width:' + Math.max(0, Math.min(100, p)) + '%"></i></span> ' + Math.round(p) + '%'; }
+function bar(p) { return '<span class="bar"><i style="width:' + Math.max(0, Math.min(100, p)) + '%"></i></span>'; }
 function rds(r) {
   if (!r || !r.pi) return '<span class="dim">no RDS</span>';
   let h = '<span class="tag mono">' + esc(r.pi) + (r.country ? ' ' + esc(r.country) : '') + '</span>';
   if (r.ps) h += '<b>' + esc(r.ps) + '</b> ';
   if (r.pty_name) h += '<span class="dim">' + esc(r.pty_name) + (r.ptyn ? ' / ' + esc(r.ptyn) : '') + '</span>';
-  if (r.radiotext) h += '<div>' + esc(r.radiotext) + '</div>';
+  if (r.radiotext) h += '<div class="rt">' + esc(r.radiotext) + '</div>';
   const x = [];
   if (r.tp) x.push('TP' + (r.ta ? ' <b>TA</b>' : ''));
   if (r.af_mhz && r.af_mhz.length) x.push('AF ' + r.af_mhz.map(f1).join(' '));
-  if (r.clock) x.push('clock ' + esc(r.clock) + ' <span class="dim">(' + Math.round(r.clock_age_s) + ' s ago)</span>');
-  if (x.length) h += '<div class="dim">' + x.join(' · ') + '</div>';
+  if (r.clock) x.push('clock ' + esc(r.clock) + ' (' + Math.round(r.clock_age_s) + ' s ago)');
+  if (x.length) h += '<div class="dim small">' + x.join(' · ') + '</div>';
   return h;
 }
-/* AF following: what the station is doing about its alternative frequencies */
 /* how the stick is tuned: on the station, or 384 kHz off to leave a strong neighbour out (and how that went) */
 function tuneInfo(s) {
   const t = s.tuning;
@@ -231,23 +485,22 @@ function tuneInfo(s) {
   const off = Math.abs(t.offset_khz || t.tried_khz || 0), side = (t.offset_khz || t.tried_khz) > 0 ? 'above' : 'below', nb = t.left_out_mhz ? f1(t.left_out_mhz) + ' MHz (' + (t.left_out_db > 0 ? '+' : '') + Math.round(t.left_out_db) + ' dB)' : '';
   const nums = t.noise_after_db !== undefined ? 'noise ' + f1(t.noise_before_db) + ' → ' + f1(t.noise_after_db) + ' dB, gain ' + f1(t.gain_before_db) + ' → ' + f1(t.gain_after_db) + ' dB' : '';
   if (t.auto === 'trial')
-    return '<div class="warn" title="' + nb + ' holds the gain down at ' + f1(t.gain_before_db) + ' dB (noise ' + f1(t.noise_before_db) + ' dB). Tuned ' + off + ' kHz ' + side + ' it is out of the samples; the gain is tried step by step, then the noise decides.">trying ' + off + ' kHz ' + side + ' · ' + f1(s.gain_db) + ' dB · ' + t.trial_s + ' s</div>';
+    return '<span class="warn" title="' + nb + ' holds the gain down at ' + f1(t.gain_before_db) + ' dB (noise ' + f1(t.noise_before_db) + ' dB). Tuned ' + off + ' kHz ' + side + ' it is out of the samples; the gain is tried step by step, then the noise decides.">trying ' + off + ' kHz ' + side + ' · ' + f1(s.gain_db) + ' dB · ' + t.trial_s + ' s</span>';
   if (t.auto === 'kept')
-    return '<div class="dim" title="tuned ' + off + ' kHz ' + side + ' the station, ' + nb + ' is out of the samples: ' + nums + '">tuned ' + (t.offset_khz > 0 ? '+' : '−') + off + ' kHz, leaves out ' + f1(t.left_out_mhz) + '</div>';
+    return '<span title="tuned ' + off + ' kHz ' + side + ' the station, ' + nb + ' is out of the samples: ' + nums + '">tuned ' + (t.offset_khz > 0 ? '+' : '−') + off + ' kHz, leaves out ' + f1(t.left_out_mhz) + '</span>';
   if (t.auto === 'back')
-    return '<div class="dim" title="tried ' + off + ' kHz ' + side + ' to leave out ' + nb + ': ' + nums + '; no better, so back on the station">on the station (' + off + ' kHz off was no better)</div>';
-  if (t.offset_khz) return '<div class="dim">tuned ' + (t.offset_khz > 0 ? '+' : '−') + Math.abs(t.offset_khz) + ' kHz</div>';
+    return '<span title="tried ' + off + ' kHz ' + side + ' to leave out ' + nb + ': ' + nums + '; no better, so back on the station">on the station (' + off + ' kHz off was no better)</span>';
+  if (t.offset_khz) return '<span>tuned ' + (t.offset_khz > 0 ? '+' : '−') + Math.abs(t.offset_khz) + ' kHz</span>';
   return '';
 }
-
 /* the AGC's last decision by the noise, while it is recent */
 function agcNote(s) {
   if (!s.agc_note) return '';
   const ago = s.agc_note_age_s < 120 ? s.agc_note_age_s + ' s' : Math.round(s.agc_note_age_s / 60) + ' min';
   const held = /held down/.test(s.agc_note);
-  return '<div class="' + (held ? 'warn' : 'dim') + '" title="' + esc(s.agc_note) + ', ' + ago + ' ago">' + (held ? 'held down: overload' : 'step up taken back') + '</div>';
+  return '<div class="' + (held ? 'warn' : '') + '" title="' + esc(s.agc_note) + ', ' + ago + ' ago">' + (held ? 'held down: overload' : 'step up taken back') + '</div>';
 }
-
+/* AF following: what the station is doing about its alternative frequencies */
 function afInfo(s) {
   const a = s.af;
   if (!a || !a.enabled) return '';
@@ -269,7 +522,7 @@ function afInfo(s) {
       + Math.round(a.poor_db) + ' dB for 10 s, the audio pauses briefly while this station\'s own stick looks at the AFs.">AF: no free stick for checks</span>';
   else if (a.state === 'waiting' && a.next_check_s !== undefined) st = 'AF: next check in ' + Math.ceil(a.next_check_s) + ' s';
   else if (/fading out|searching|settling/.test(a.state)) st += ' (audio paused)';
-  if (a.foreign) st = '<b>AF: another programme on this frequency now, looking for ours</b> · ' + st;
+  if (a.foreign) st = '<b class="warn">AF: another programme on this frequency now, looking for ours</b> · ' + st;
   x.push(st);
   /* every frequency measured so far: faded while on hold, struck through when another programme is there */
   const fs = (a.frequencies || []).filter(f => f.age_s !== undefined || f.current);
@@ -285,13 +538,28 @@ function afInfo(s) {
           + (l.how === 'cross-fade' ? 'cross-fade, ' + Math.abs(Math.round(l.offset_ms)) + ' ms ' + (l.offset_ms >= 0 ? 'ahead' : 'behind')
             : 'retuned' + (l.gap_s ? ' with a ' + l.gap_s.toFixed(1) + ' s pause' : ''))) + ')');
   }
-  return '<div class="dim">' + x.join(' · ') + '</div>';
+  return x.join(' · ');
+}
+function hms(t) { t = Math.floor(t); const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = t % 60, p = n => String(n).padStart(2, '0'); return h ? h + ':' + p(m) + ':' + p(s) : m + ':' + p(s); }
+/* the readings as tiles */
+function metrics(s) {
+  const q = quality(s.noise_db, s.blend_start_db), qc = q === 'good' ? 'var(--ok)' : q === 'fair' ? 'var(--mid)' : 'var(--bad)';
+  const qw = Math.max(4, Math.min(100, (-s.noise_db - 25) / 35 * 100));
+  const nb = (s.neighbours || []).length ? '<div class="s" title="stations next to this one, level against it">' + s.neighbours.slice(0, 3).map(n => f1(n.mhz) + ' ' + (n.db > 0 ? '+' : '') + Math.round(n.db) + ' dB').join(' · ') + '</div>' : '';
+  return '<div class="m" title="the noise reading: lower is better; full stereo up to ' + Math.round(s.blend_start_db ?? -45) + ' dB, mono from -33 dB"><div class="k">Noise</div><div class="v">' + f1(s.noise_db) + ' dB</div>'
+      + '<div class="qbar"><i style="width:' + qw + '%;background:' + qc + '"></i></div><div class="s">level ' + Math.round(s.if_level_db) + ' dBFS</div></div>'
+    + '<div class="m"><div class="k">Stereo</div>' + stereoCell(s) + (s.multipath_percent >= 8 ? '<div class="s">multipath ' + Math.round(s.multipath_percent) + '%</div>' : '') + '</div>'
+    + '<div class="m"><div class="k">IF filter</div><div class="v">' + s.if_bandwidth_khz + ' kHz</div>'
+      + '<div class="s">' + (s.if_auto ? 'auto' : 'fixed') + (s.if_below_khz !== s.if_above_khz ? ' · <span title="the passband is moved away from the neighbour: narrow on its side, wide on the other (mono)">' + s.if_below_khz + ' below, ' + s.if_above_khz + ' above</span>' : '') + '</div>' + nb + '</div>'
+    + '<div class="m"><div class="k">Gain</div><div class="v">' + f1(s.gain_db) + ' dB</div><div class="s">' + (s.agc ? 'AGC' : 'fixed') + agcNote(s) + '</div></div>'
+    + '<div class="m"><div class="k">Pilot</div><div class="v">' + (s.pilot_db > 0 ? '+' : '') + f1(s.pilot_db) + ' dB</div></div>'
+    + '<div class="m"><div class="k">Stream</div><div class="v">' + Math.round(s.flac_kbps) + ' <small class="dim" style="font-weight:400;font-size:12px">kbit/s</small></div>'
+      + '<div class="s">DSP ' + Math.round(s.dsp_cpu_percent) + '%' + (s.chunk_drops ? ' · <span class="err">' + s.chunk_drops + ' drops</span>' : '') + '</div></div>';
 }
 /* the stick's view around a station: spectrum, IF filter, neighbours */
-const specCanvases = {};
 function drawSpec(cv, s) {
-  const sp = s.spectrum, dpr = window.devicePixelRatio || 1, W = 240, H = 56;
-  if (cv.width !== W * dpr || cv.height !== H * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
+  const sp = s.spectrum, dpr = window.devicePixelRatio || 1, W = Math.max(200, cv.clientWidth || 240), H = 64;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== H * dpr) { cv.width = Math.round(W * dpr); cv.height = H * dpr; }
   const g = cv.getContext('2d');
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
   const css = getComputedStyle(document.documentElement), col = v => css.getPropertyValue(v).trim();
@@ -313,6 +581,66 @@ function drawSpec(cv, s) {
   g.fillStyle = col('--dim');
   for (const n of s.neighbours || []) if (n.khz > lo + 30 && n.khz < hi - 30) g.fillText(f1(n.mhz), x(n.khz), 10);
 }
+/* one card per station, kept from one refresh to the next and filled in place: the folded parts stay as
+   they are, the canvases are not replaced (a fresh one starts blank: the page would flicker) */
+const cards = {};
+function cardNew(s) {
+  const el = document.createElement('article');
+  el.className = 'card rx';
+  el.innerHTML = '<div class="rxhd"><div class="rxname"></div><div class="rxbtns"><button class="sm" data-a="play">▶ Play</button><button class="sm" data-a="rec" title="record">● Rec</button></div></div>'
+    + '<div class="sub"></div><div class="metrics"></div><canvas class="spec" title="what the stick sees around the station (dB against it); shaded: the IF filter"></canvas>'
+    + '<div class="rds"></div><div class="af"></div>'
+    + '<details class="cl"><summary></summary><div class="mono small"></div></details>'
+    + '<details class="hist"><summary>Signal over time</summary><div class="gctl"><select data-a="span"><option value="300">last 5 min</option><option value="900">last 15 min</option><option value="3600">last hour</option></select>'
+    + '<label><input type="checkbox" data-a="nb"> strongest neighbour too</label><span>(point at it or drag across it for the readings of a moment)</span></div><div class="hbox"></div></details>';
+  const c = { el, id: s.id, home: 0, q: sel => el.querySelector(sel) };
+  c.spec = c.q('.spec');
+  c.q('[data-a=play]').onclick = () => play(c.home);
+  c.q('[data-a=rec]').onclick = () => record(c.home);
+  const det = c.q('details.hist');
+  try { det.open = localStorage.getItem('graphsOpen') === '1'; } catch (e) {}
+  det.addEventListener('toggle', () => {
+    try { localStorage.setItem('graphsOpen', det.open ? '1' : '0'); } catch (e) {}
+    if (det.open && lastStatus) histUpdate(lastStatus);
+  });
+  const span = c.q('[data-a=span]'), nbx = c.q('[data-a=nb]');
+  span.value = String(histSpan); nbx.checked = histNb;
+  span.onchange = () => { histSpan = +span.value; syncGraphCtl(); };
+  nbx.onchange = () => { histNb = nbx.checked; syncGraphCtl(); };
+  return c;
+}
+function cardFill(c, s) {
+  const home = s.home_frequency || s.frequency, ps = s.rds && s.rds.ps ? s.rds.ps.trim() : '';
+  c.home = home / 1e6;
+  c.q('.rxname').innerHTML = f1(s.frequency / 1e6) + (ps ? '<span>' + esc(ps) + '</span>' : '') + (home !== s.frequency ? '<small>from ' + f1(home / 1e6) + '</small>' : '');
+  const sub = [esc(s.device), s.listeners + (s.listeners === 1 ? ' listener' : ' listeners'), 'up ' + hms(s.uptime_s || 0)];
+  if (s.shared_from_mhz) sub.push('<span title="the same programme: this stream sends that station\'s audio, its own stick is free">' + (s.sharing === 'on' ? 'shares' : 'switching to') + ' the ' + f1(s.shared_from_mhz) + ' MHz receiver</span>');
+  else if (s.shared_to_mhz && s.shared_to_mhz.length) sub.push('<span title="stations with the same programme send this one\'s audio">also feeds ' + s.shared_to_mhz.map(f1).join(', ') + '</span>');
+  const tu = tuneInfo(s); if (tu) sub.push(tu);
+  c.q('.sub').innerHTML = sub.join(' · ');
+  c.q('.metrics').innerHTML = metrics(s);
+  c.spec.style.display = s.spectrum ? '' : 'none';
+  if (s.spectrum) drawSpec(c.spec, s);
+  c.q('.rds').innerHTML = rds(s.rds);
+  const af = afInfo(s); c.q('.af').innerHTML = af; c.q('.af').style.display = af ? '' : 'none';
+  const cl = c.q('details.cl');
+  cl.style.display = s.clients.length ? '' : 'none';
+  cl.querySelector('summary').textContent = s.clients.length + (s.clients.length === 1 ? ' connection' : ' connections');
+  cl.querySelector('div').innerHTML = s.clients.map(c => esc(c.peer) + (c.icy ? ' · icy' : '') + (c.rec ? ' · recording' : '') + ' · ' + hms(c.connected_s) + ' · ' + (c.sent_bytes / 1048576).toFixed(1) + ' MB').join('<br>');
+  c.q('[data-a=play]').classList.toggle('primary', playing !== null && same(playing, c.home));
+}
+function renderReceivers(d) {
+  const box = $('rxlist'), seen = new Set();
+  d.stations.forEach((s, i) => {
+    let c = cards[s.id];
+    if (!c) c = cards[s.id] = cardNew(s);
+    seen.add(String(s.id));
+    if (box.children[i] !== c.el) box.insertBefore(c.el, box.children[i] || null);
+    cardFill(c, s);
+  });
+  for (const id in cards) if (!seen.has(id)) { cards[id].el.remove(); delete cards[id]; }
+  $('rxempty').style.display = d.stations.length ? 'none' : '';
+}
 /* one status request at a time: when the server is slow to answer (a stick being reset over USB takes
    seconds), the requests would pile up and their answers could come in out of order */
 let refreshing = false;
@@ -322,65 +650,39 @@ async function refresh() {
   try { await refreshOnce(); } finally { refreshing = false; }
 }
 async function refreshOnce() {
-  try {
-    const d = await (await fetch('/api/status', {cache: 'no-store'})).json();
-    lastStatus = d;
-    histUpdate(d);
-    $('recs').innerHTML = recRows(d);
-    const nrec = d.stations.reduce((n, s) => n + s.clients.filter(c => c.rec).length, 0);
-    $('recled').innerHTML = nrec ? '<span class="led"></span>REC' + (nrec > 1 ? ' ×' + nrec : '') : '';
-    document.title = (nrec ? '● ' : '') + 'rtl_fm2stream';
-    scanProgress(d.scan);
-    nowShow();
-    $('hdr').innerHTML = d.devices.map(x => '<span class="tag' + (x.in_use ? '' : ' dim') + '">' + esc(x.name) + (x.in_use ? ' · in use' : ' · free') + '</span>').join('');
-    if (!d.stations.length) { $('stations').innerHTML = '<span class="dim">no station running</span>'; return; }
-    let h = '<table><tr><th>MHz</th><th>listeners</th><th>gain</th><th>IF</th><th>stereo</th><th class="num">pilot</th><th class="num">noise</th><th>RDS</th><th class="num">dsp</th><th class="num">kbit/s</th><th></th></tr>';
-    for (const s of d.stations) {
-      const nb = (s.neighbours || []).length ? '<div class="dim" title="stations next to this one, level against it">' + s.neighbours.slice(0, 3).map(n => f1(n.mhz) + ' ' + (n.db > 0 ? '+' : '') + Math.round(n.db) + ' dB').join(' · ') + '</div>' : '';
-      const home = s.home_frequency || s.frequency;
-      const share = s.shared_from_mhz ? '<div class="dim" title="the same programme: this stream sends that station\'s audio, its own stick is free">' + (s.sharing === 'on' ? 'shares' : 'switching to') + ' the ' + f1(s.shared_from_mhz) + ' MHz station\'s receiver</div>'
-        : (s.shared_to_mhz && s.shared_to_mhz.length ? '<div class="dim" title="stations with the same programme send this one\'s audio">also feeds ' + s.shared_to_mhz.map(f1).join(', ') + '</div>' : '');
-      h += '<tr><td class="mono"><b>' + f1(s.frequency / 1e6) + '</b>' + (home !== s.frequency ? '<div class="dim">from ' + f1(home / 1e6) + '</div>' : '') + '<div class="dim">' + esc(s.device) + '</div>' + share
-        + tuneInfo(s) + '</td>'
-        + '<td>' + s.listeners + (s.clients.length ? '<div class="dim mono">' + s.clients.map(c => esc(c.peer) + (c.icy ? ' icy' : '') + (c.rec ? ' rec' : '')).join('<br>') + '</div>' : '') + '</td>'
-        + '<td>' + f1(s.gain_db) + ' dB' + (s.agc ? '<div class="dim">AGC</div>' : '') + agcNote(s) + '</td>'
-        + '<td>' + s.if_bandwidth_khz + ' kHz' + (s.if_auto ? ' <span class="dim">auto</span>' : '')
-        + (s.if_below_khz !== s.if_above_khz ? '<div class="dim" title="the passband is moved away from the neighbour: narrow on its side, wide on the other (mono)">' + s.if_below_khz + ' below, ' + s.if_above_khz + ' above</div>' : '') + nb
-        + (s.spectrum ? '<span class="specslot" data-id="' + s.id + '"></span>' : '') + '</td>'
-        + '<td>' + stereoCell(s) + (s.multipath_percent >= 8 ? '<div class="dim">multipath ' + Math.round(s.multipath_percent) + '%</div>' : '') + '</td>'
-        + '<td class="num">' + (s.pilot_db > 0 ? '+' : '') + f1(s.pilot_db) + ' dB</td>'
-        + '<td class="num">' + f1(s.noise_db) + ' dB<div class="dim">' + Math.round(s.if_level_db) + ' dBFS</div></td>'
-        + '<td>' + rds(s.rds) + afInfo(s) + '</td>'
-        + '<td class="num">' + Math.round(s.dsp_cpu_percent) + '%' + (s.chunk_drops ? '<div class="err">' + s.chunk_drops + ' drops</div>' : '') + '</td>'
-        + '<td class="num">' + Math.round(s.flac_kbps) + '</td>'
-        + '<td><button onclick="play(' + (home / 1e6) + ')">play</button> <button onclick="record(' + (home / 1e6) + ')">rec</button></td></tr>';
-    }
-    $('stations').innerHTML = h + '</table>';
-    /* the graphs: the same canvas per station from one refresh to the next, redrawn in place in this
-       same step (a fresh canvas starts at 300x150 and blank: the page would jump every second) */
-    document.querySelectorAll('#stations .specslot').forEach(slot => {
-      const st = d.stations.find(x => String(x.id) === slot.dataset.id);
-      let cv = specCanvases[slot.dataset.id];
-      if (!cv) { cv = specCanvases[slot.dataset.id] = document.createElement('canvas'); cv.className = 'spec'; cv.title = 'what the stick sees around the station (dB against it); shaded: the IF filter'; }
-      slot.replaceWith(cv);
-      if (st) drawSpec(cv, st);
-    });
-    for (const id in specCanvases) if (!d.stations.some(x => String(x.id) === id)) delete specCanvases[id];
-  } catch (e) { $('stations').innerHTML = '<span class="err">status unavailable: ' + esc(e.message) + '</span>'; }
+  let d;
+  try { d = await (await fetch('/api/status', {cache: 'no-store'})).json(); }
+  catch (e) { $('rxnote').innerHTML = '<span class="err">status unavailable: ' + esc(e.message) + '</span>'; return; }
+  lastStatus = d;
+  $('recs').innerHTML = recRows(d);
+  const nrec = recCount();
+  $('recled').innerHTML = nrec ? '<span class="rec"><span class="led"></span>REC' + (nrec > 1 ? ' ×' + nrec : '') + '</span>' : '';
+  $('hdr').innerHTML = d.devices.map(x => '<span class="dev' + (x.in_use ? ' busy' : '') + '" title="' + esc(x.name) + '"><i></i>' + esc(x.name.split(':').slice(0, 2).join(':')) + ' · ' + (x.in_use ? 'in use' : 'free') + '</span>').join('');
+  $('rxnote').textContent = '';
+  scanProgress(d.scan);
+  renderReceivers(d);
+  histUpdate(d);
+  nowShow();
 }
-/* the signal over time: each receiving station's readings of the last hour, one a second (kept by the
-   server: fetched whole once, then each second what is new) */
+
+/* ---- the signal over time: each receiving station's readings of the last hour, one a second (kept by
+   the server: fetched whole once, then each second what is new) ---- */
 const hist = {}, HCOLS = ['t', 'level', 'nb_level', 'noise', 'pilot', 'gain', 'mhz100', 'nb_k'];
-let histSpan = 3600;
-function histNew(id, of) {
+let histSpan = 3600, histNb = false;
+function syncGraphCtl() {
+  for (const id in cards) { const c = cards[id]; c.q('[data-a=span]').value = String(histSpan); c.q('[data-a=nb]').checked = histNb; }
+  Object.values(hist).forEach(drawHist);
+}
+function histNew(id, of, card) {
   const el = document.createElement('div'), cv = document.createElement('canvas');
   el.className = 'graph'; el.innerHTML = '<div class="ginfo"></div>'; el.appendChild(cv);
   cv.title = 'signal: the station\'s power (within ±48 kHz) with the tuner gain taken out, so the AGC\'s steps do not show: what reaches the stick (dB, arbitrary zero); grey (if chosen): its strongest neighbour in the samples. '
     + 'noise: the noise reading, lower is better (dashed: where AF following calls reception poor). Ticks at the top: the gain changed; dashed upright lines: another frequency (AF).';
-  const h = { id, of, n: 0, t0: 0, busy: false, el, cv, info: el.firstChild, hover: null, st: null };
+  const h = { id, of, n: 0, t0: 0, busy: false, el, cv, det: card.q('details.hist'), info: el.firstChild, hover: null, st: null };
   HCOLS.forEach(k => h[k] = []);
   cv.addEventListener('pointermove', e => { h.hover = e.clientX - cv.getBoundingClientRect().left; drawHist(h); });
   cv.addEventListener('pointerleave', () => { h.hover = null; drawHist(h); });
+  card.q('.hbox').appendChild(el);
   return h;
 }
 async function histFetch(h) {
@@ -398,23 +700,20 @@ async function histFetch(h) {
 function histUpdate(d) {
   const seen = new Set();
   for (const s of d.stations) {
-    if (s.history_n === undefined || s.history_id !== s.id) continue;   /* sharing: the lead's graph */
+    const c = cards[s.id];
+    if (!c) continue;
+    const own = s.history_n !== undefined && s.history_id === s.id;   /* sharing: the lead's graph */
+    c.q('details.hist').style.display = own ? '' : 'none';
+    if (!own) continue;
     let h = hist[s.id];                           /* (by its id: two stations can have one frequency, one with af=0) */
     seen.add(s.id);
-    if (!h) { h = hist[s.id] = histNew(s.id, s.history_of); $('graphs').appendChild(h.el); }
+    if (!h) h = hist[s.id] = histNew(s.id, s.history_of, c);
     h.st = s;
-    if (!$('graphs').open) continue;              /* folded: nothing fetched, nothing drawn */
+    if (!h.det.open) continue;                    /* folded: nothing fetched, nothing drawn */
     if (s.history_n > h.n && !h.busy) histFetch(h); else drawHist(h);
   }
   for (const id in hist) if (!seen.has(+id)) { hist[id].el.remove(); delete hist[id]; }   /* ended (started anew it has another id) */
-  $('graphs').style.display = seen.size ? '' : 'none';
 }
-/* folded or open, as last time in this browser */
-function graphsToggled() {
-  try { localStorage.setItem('graphsOpen', $('graphs').open ? '1' : '0'); } catch (e) {}
-  if ($('graphs').open && lastStatus) histUpdate(lastStatus);
-}
-try { if (localStorage.getItem('graphsOpen') === '1') $('graphs').open = true; } catch (e) {}
 /* a y scale over [lo, hi] with at least 'min' dB and lines every 'step' */
 function yScale(lo, hi, min, top, bot) {
   if (hi - lo < min) { const c = (hi + lo) / 2; lo = c - min / 2; hi = c + min / 2; }
@@ -426,7 +725,7 @@ function yScale(lo, hi, min, top, bot) {
   return { lo: a, hi: b, step, y: v => top + (b - v) / (b - a) * (bot - top) };
 }
 function drawHist(h) {
-  if (!$('graphs').open) return;
+  if (!h.det.open) return;
   const cv = h.cv, dpr = window.devicePixelRatio || 1, W = Math.max(240, h.el.clientWidth), H = 190;
   if (cv.width !== Math.round(W * dpr) || cv.height !== H * dpr) { cv.width = Math.round(W * dpr); cv.height = H * dpr; }
   const g = cv.getContext('2d');
@@ -435,13 +734,13 @@ function drawHist(h) {
   const s = h.st || {}, name = '<b>' + f1(h.of / 1e6) + '</b> ' + esc(s.rds && s.rds.ps ? s.rds.ps.trim() : '') + (s.af && !s.af.enabled ? ' <span class="dim">(no AF)</span>' : '');
   const n = h.t.length;
   if (!n) { h.info.innerHTML = name + ' · collecting readings…'; return; }
-  const L = 40, R = W - 6, T1 = 8, B1 = 100, T2 = 112, B2 = 166;
+  const L = 34, R = W - 4, T1 = 8, B1 = 100, T2 = 112, B2 = 166;
   const tEnd = h.t[n - 1], span = Math.min(histSpan, Math.max(120, tEnd - h.t[0])), tStart = tEnd - span;
   const x = t => L + (t - tStart) / span * (R - L);
   let i0 = n - 1;
   while (i0 > 0 && h.t[i0 - 1] >= tStart) i0--;
   const vis = (arr) => { const v = []; for (let i = i0; i < n; i++) if (arr[i] !== null) v.push(arr[i] / 10); return v; };
-  const showNb = $('gnb').checked, lv = vis(h.level).concat(showNb ? vis(h.nb_level) : []), nv = vis(h.noise);
+  const showNb = histNb, lv = vis(h.level).concat(showNb ? vis(h.nb_level) : []), nv = vis(h.noise);
   const poor = s.af && s.af.enabled ? s.af.poor_db : null;
   if (poor !== null && nv.length) nv.push(poor);
   const y1 = lv.length ? yScale(Math.min(...lv) - 2, Math.max(...lv) + 2, 10, T1, B1) : null;
@@ -454,7 +753,7 @@ function drawHist(h) {
     g.fillStyle = col('--dim'); g.textAlign = 'right'; g.textBaseline = 'middle'; g.fillText(v, L - 4, yy);
   }
   /* time axis: whole minutes of the clock */
-  const steps = [60, 120, 300, 600, 900, 1800], st = steps.find(v => span / v <= 6) || 1800;
+  const steps = [60, 120, 300, 600, 900, 1800], tw = (R - L) < 360 ? 4 : 6, st = steps.find(v => span / v <= tw) || 1800;
   g.textAlign = 'center'; g.textBaseline = 'alphabetic'; g.fillStyle = col('--dim');
   for (let ms = Math.ceil((h.t0 + tStart * 1000) / (st * 1000)) * st * 1000; ms <= h.t0 + tEnd * 1000; ms += st * 1000) {
     const xx = Math.round(x((ms - h.t0) / 1000)) + 0.5, d = new Date(ms);
@@ -514,9 +813,11 @@ function drawHist(h) {
   if (h.mhz100[k] !== Math.round(h.of / 1e4)) x2.push('on ' + f1(h.mhz100[k] / 100));
   h.info.innerHTML = name + ' · ' + x2.join(' · ');
 }
+window.addEventListener('resize', () => { if (lastStatus) { for (const s of lastStatus.stations) if (cards[s.id] && s.spectrum) drawSpec(cards[s.id].spec, s); } Object.values(hist).forEach(drawHist); });
+
+/* ---- the band scan and its station list ---- */
 /* playlists of the scan result: #EXTM3U, then per station #EXTINF:0,<name> and its stream URL
-   (this server's address as the page was opened, e.g. http://sdr:2346) */
-let scanStations = [];
+   (this server's address as the page was opened, e.g. http://server:2346) */
 function plName(s) { const ps = (s.ps || '').trim(); return ps || 'FM ' + f1(s.mhz) + ' MHz'; }
 function m3u8(list) { return '#EXTM3U\n' + list.map(s => '#EXTINF:0,' + plName(s) + '\n' + url(s.mhz) + '\n').join(''); }
 function fileName(t) { return t.replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '') || 'station'; }
@@ -530,12 +831,35 @@ function download(name, text) {
    programme of its own); without identification such a channel is only marked */
 function plList() { return scanStations.filter(s => !(s.mixing_of && 'pi' in s)); }
 function plAll() { download('fm_stations.m3u8', m3u8(plList())); }
+function plOne(i) { const s = scanStations[i]; download(fileName(f1(s.mhz) + '_' + plName(s)) + '.m3u8', m3u8([s])); }
 function mixTxt(s) { return s.mixing_of ? '2×' + f1(s.mixing_of[0]) + ' − ' + f1(s.mixing_of[1]) : ''; }
 const MIX_TITLE = 'probably not a station: a mixing product of two strong stations (2 × the first − the second), made in an overdriven antenna amplifier or tuner. Less gain in front of the stick makes it go away.';
-function plOne(i) { const s = scanStations[i]; download(fileName(f1(s.mhz) + '_' + plName(s)) + '.m3u8', m3u8([s])); }
-/* the dropdown of the scan's stations: choosing one plays it */
-function scanPick() { const i = $('scansel').value; if (i !== '') play(scanStations[+i].mhz); }
-function plSel() { const i = $('scansel').value; if (i !== '') plOne(+i); }
+/* reception in bars: by the noise reading when the scan has it (the blend: full stereo up to -45, mono from -33), else by the level over the floor */
+function sigLevel(s) {
+  if ('noise_db' in s) return s.noise_db <= -50 ? 5 : s.noise_db <= -45 ? 4 : s.noise_db <= -40 ? 3 : s.noise_db <= -33 ? 2 : s.noise_db <= -25 ? 1 : 0;
+  const a = s.above_floor_db;
+  return a >= 40 ? 5 : a >= 32 ? 4 : a >= 25 ? 3 : a >= 18 ? 2 : a >= 12 ? 1 : 0;
+}
+function sigBars(s) { return '<span class="sig l' + sigLevel(s) + '" title="' + ('noise_db' in s ? 'noise ' + f1(s.noise_db) + ' dB, ' : '') + Math.round(s.above_floor_db) + ' dB over the floor"><i></i><i></i><i></i><i></i><i></i></span>'; }
+function renderList() {
+  const q = ($('filter').value || '').trim().toLowerCase().replace(',', '.'), byS = $('sort').value === 's';
+  let list = scanStations.map((s, i) => ({ s, i }));
+  if (q) list = list.filter(({ s }) => f1(s.mhz).includes(q) || (s.ps || '').toLowerCase().includes(q) || (s.pty_name || '').toLowerCase().includes(q) || (s.radiotext || '').toLowerCase().includes(q));
+  if (byS) list.sort((a, b) => (sigLevel(b.s) - sigLevel(a.s)) || (b.s.above_floor_db - a.s.above_floor_db));
+  const withRds = scanStations.some(s => 'pi' in s);
+  $('slist').innerHTML = list.map(({ s, i }) => {
+    const ps = (s.ps || '').trim(), pty = s.pty_name && s.pty_name !== 'None' ? s.pty_name : '';
+    const nm = s.mixing_of ? '<span class="dim" title="' + MIX_TITLE + '">mixing product?</span><small>' + mixTxt(s) + '</small>'
+      : (ps ? esc(ps) : '<span class="dim">' + (withRds ? (s.pi ? 'PI ' + esc(s.pi) : 'no name') : '–') + '</span>') + (pty || s.radiotext ? '<small>' + esc(pty) + (pty && s.radiotext ? ' · ' : '') + esc(s.radiotext || '') + '</small>' : '');
+    return '<li tabindex="0" data-mhz="' + s.mhz + '" data-i="' + i + '"' + (s.mixing_of ? ' class="mix"' : '') + '><span class="f">' + f1(s.mhz) + '</span><span class="nm">' + nm + '</span>'
+      + '<span>' + (s.stereo ? '<span class="st" title="stereo pilot">ST</span>' : '') + '</span>' + sigBars(s) + '</li>';
+  }).join('');
+  $('slistempty').style.display = list.length ? 'none' : '';
+  if (!list.length && scanStations.length) $('slistempty').textContent = 'No station matches "' + $('filter').value + '".';
+  nowShow();
+}
+$('slist').addEventListener('click', e => { const li = e.target.closest('li'); if (li) play(+li.dataset.mhz); });
+$('slist').addEventListener('keydown', e => { const li = e.target.closest('li'); if (li && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); play(+li.dataset.mhz); } });
 function mmss(t) { t = Math.max(0, Math.round(t)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); }
 /* progress of a running scan, from the status (also for a scan started on another device) */
 let scanWasRunning = false, scanOwn = false;
@@ -560,29 +884,30 @@ function scanProgress(p) {
     txt = 'identifying station ' + Math.min(p.done + 1, p.total) + ' of ' + p.total + ' · ' + f1(p.mhz) + ' MHz';
     if (p.done > 0) left = ' · about ' + mmss(p.phase_elapsed_s / p.done * (p.total - p.done)) + ' left';
   }
-  el.innerHTML = '<div class="prog"><i style="width:' + (100 * frac).toFixed(1) + '%"></i></div><span class="dim">' + txt + left + ' · ' + mmss(p.elapsed_s) + ' so far</span>';
+  el.innerHTML = '<div class="prog"><i style="width:' + (100 * frac).toFixed(1) + '%"></i></div><div class="small dim">' + txt + left + ' · ' + mmss(p.elapsed_s) + ' so far</div>';
 }
 function showScan(d, label) {
   const withRds = d.stations.some(s => 'pi' in s);
   const nmix = d.stations.filter(s => s.mixing_of).length;
-  $('scanmsg').textContent = (label ? label + ': ' : '') + d.stations.length + ' stations' + (nmix ? ' (' + nmix + ' of them ' + (withRds ? 'probably' : 'possibly') + ' mixing products)' : '') + ', ' + d.captures + ' captures, ' + f1(d.duration_s) + ' s, gain ' + f1(d.gain_db) + ' dB, floor ' + f1(d.noise_floor_db) + ' dB';
-  let h = '<table><tr><th>MHz</th><th class="num">level</th><th class="num">above floor</th>' + (withRds ? '<th>RDS</th><th class="num">pilot</th><th class="num">noise</th><th>stereo</th><th>IF</th>' : '') + '<th></th></tr>';
-  for (const s of d.stations) {
-    h += '<tr><td class="mono"><b>' + f1(s.mhz) + '</b>' + (s.mixing_of ? '<br><span class="dim mixnote" title="' + MIX_TITLE + '">mixing product?<br>' + mixTxt(s).replace(/ /g, '') + '</span>' : '') + '</td><td class="num">' + f1(s.level_db) + ' dB</td><td class="num">' + f1(s.above_floor_db) + ' dB</td>';
-    if (withRds) h += '<td>' + rds(s) + '</td><td class="num">' + (s.pilot_db > 0 ? '+' : '') + f1(s.pilot_db) + '</td><td class="num">' + f1(s.noise_db) + '</td><td>' + (s.stereo ? 'yes' : '<span class="dim">no</span>') + '</td><td>' + s.if_bandwidth_khz + (s.neighbour_db > -10 ? '<span class="dim"> nb ' + (s.neighbour_khz > 0 ? '+' : '') + s.neighbour_khz + ' kHz ' + Math.round(s.neighbour_db) + ' dB</span>' : '') + '</td>';
-    h += '<td><button onclick="play(' + s.mhz + ')">play</button> <button onclick="plOne(' + d.stations.indexOf(s) + ')" title="playlist with this station">m3u8</button></td></tr>';
-  }
   scanStations = d.stations;
-  const opts = '<option value="">' + d.stations.length + ' stations: choose one to play</option>' + d.stations.map((s, i) => '<option value="' + i + '">'
-    + f1(s.mhz) + ' MHz' + ((s.ps || '').trim() ? ' · ' + esc(s.ps.trim()) : '') + ' · ' + Math.round(s.above_floor_db) + ' dB over the floor'
-    + (s.mixing_of ? ' · mixing product? (' + mixTxt(s) + ')' : '') + '</option>').join('');
+  $('scanmsg').textContent = d.stations.length + ' stations' + (nmix ? ', ' + nmix + ' ' + (withRds ? 'probably' : 'possibly') + ' mixing products' : '') + (withRds ? '' : ' · names come with "with names"');
+  $('scansum').textContent = (label ? label + ': ' : '') + d.stations.length + ' stations' + (nmix ? ' (' + nmix + ' of them ' + (withRds ? 'probably' : 'possibly') + ' mixing products)' : '') + ', ' + d.captures + ' captures, ' + f1(d.duration_s) + ' s, gain ' + f1(d.gain_db) + ' dB, floor ' + f1(d.noise_floor_db) + ' dB';
+  let h = '<table><tr><th class="num">MHz</th><th class="num">level</th><th class="num">over floor</th>' + (withRds ? '<th>RDS</th><th class="num">pilot</th><th class="num">noise</th><th>stereo</th><th>IF</th>' : '') + '<th></th></tr>';
+  d.stations.forEach((s, i) => {
+    h += '<tr><td class="num"><b>' + f1(s.mhz) + '</b>' + (s.mixing_of ? '<br><span class="dim mixnote" title="' + MIX_TITLE + '">mixing product?<br>' + mixTxt(s).replace(/ /g, '') + '</span>' : '') + '</td><td class="num">' + f1(s.level_db) + ' dB</td><td class="num">' + f1(s.above_floor_db) + ' dB</td>';
+    if (withRds) h += '<td class="wrap">' + rds(s) + '</td><td class="num">' + (s.pilot_db > 0 ? '+' : '') + f1(s.pilot_db) + '</td><td class="num">' + f1(s.noise_db) + '</td><td>' + (s.stereo ? 'yes' : '<span class="dim">no</span>') + '</td><td>' + s.if_bandwidth_khz + (s.neighbour_db > -10 ? '<span class="dim"> nb ' + (s.neighbour_khz > 0 ? '+' : '') + s.neighbour_khz + ' kHz ' + Math.round(s.neighbour_db) + ' dB</span>' : '') + '</td>';
+    h += '<td><button class="sm" onclick="play(' + s.mhz + ')">play</button> <button class="sm" onclick="plOne(' + i + ')" title="playlist with this station">m3u8</button></td></tr>';
+  });
+  $('scantable').innerHTML = h + '</table>';
   const pl = plList(), left = d.stations.length - pl.length;
-  $('scanres').innerHTML = d.stations.length ? '<div class="row" style="margin:8px 0"><select id="scansel" onchange="scanPick()">' + opts + '</select>'
-    + '<button onclick="plSel()" title="playlist with the chosen station">m3u8</button>'
-    + '<button onclick="plAll()"' + (left ? ' title="without ' + left + ' probable mixing product' + (left > 1 ? 's' : '') + ' (no programme of their own)"' : '') + '>Download playlist (.m3u8, ' + pl.length + ' stations)</button></div>'
-    + (withRds ? '' : '<div class="dim">names come with "identify stations"; without, they are "FM … MHz"</div>')
-    + '<details><summary>all stations with their readings</summary>' + h + '</table></details>' : '';
-  nowShow();
+  $('plbtn').textContent = 'Playlist (.m3u8, ' + pl.length + ')';
+  $('plbtn').title = 'all stations as a playlist for MPD, VLC, Poweramp…' + (left ? ', without ' + left + ' probable mixing product' + (left > 1 ? 's' : '') + ' (no programme of their own)' : '');
+  const has = d.stations.length > 0;
+  $('listctl').style.display = has ? '' : 'none';
+  $('listfoot').style.display = has ? '' : 'none';
+  $('scancard').style.display = has ? '' : 'none';
+  if (!has) $('slistempty').textContent = 'The scan found no stations.';
+  renderList();
 }
 async function loadLastScan() {
   try { const r = await fetch('/api/scan/last', {cache: 'no-store'}); if (r.ok) showScan(await r.json(), 'last scan'); } catch (e) {}
@@ -590,16 +915,20 @@ async function loadLastScan() {
 /* runs a scan and shows it; throws with the server's message when it cannot */
 async function runScan(withRds) {
   scanOwn = true; $('scanbtn').disabled = true;
-  $('scanmsg').textContent = withRds ? 'scanning and identifying, a minute or two…' : 'scanning, a few seconds…';
+  $('scanprog').innerHTML = '<div class="small dim" style="margin-top:8px">' + (withRds ? 'scanning and identifying, a minute or two…' : 'scanning, a few seconds…') + '</div>';
   try {
     const r = await fetch('/api/scan' + (withRds ? '?rds=1' : ''), {cache: 'no-store'});
-    if (!r.ok) { const t = (await r.text()).trim(); $('scanmsg').textContent = t; throw new Error(t); }
+    if (!r.ok) { const t = (await r.text()).trim(); throw new Error(t); }
     showScan(await r.json());
   } finally { scanOwn = false; $('scanbtn').disabled = false; $('scanprog').innerHTML = ''; }
 }
 async function scan() {
-  try { await runScan($('scanrds').checked); } catch (e) { if (!$('scanmsg').textContent) $('scanmsg').textContent = 'scan failed: ' + e.message; }
+  try { await runScan($('scanrds').checked); }
+  catch (e) { $('scanprog').innerHTML = '<div class="small err" style="margin-top:8px">scan failed: ' + esc(e.message) + '</div>'; }
 }
+try { const m = parseFloat(localStorage.getItem('mhz')); if (m > 0) $('mhz').value = f1(m); } catch (e) {}
+if (matchMedia('(min-width:1000px)').matches) $('scandet').open = true;     /* room for it beside the player */
+setUrl(); nowShow();
 refresh(); setInterval(refresh, 1000); loadLastScan();
 </script>
 </body>
