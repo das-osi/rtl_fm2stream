@@ -128,7 +128,7 @@ page remembers whether it was open, and fetches nothing while it is folded): its
 do not show; dB against an arbitrary zero that stays the same on one stick,
 so a fade, a day with better propagation or another amplifier setting shows
 as it is), on request its strongest neighbour in the samples on the same scale, and
-the noise reading (`noise_db`; dashed: the AF following's "poor" line).
+the noise reading (`blend_noise_db`; dashed: the AF following's "poor" line).
 Pointing at the graph gives the readings of that moment (with pilot, gain
 and the neighbour's frequency); ticks along the top mark gain changes, dashed
 upright lines a change of frequency. The server keeps the hour per station
@@ -275,7 +275,10 @@ part of the sound is counted by its level instead (automatic IF only): it is
 worth a noise reading of its level less 37 dB (39 through 110 kHz), so one at
 -6 dB counts like noise at -43 dB. `blend_noise_db` is the noise and that
 together, which the blend goes by; the page says "held back by a neighbour"
-when that is what takes some of the stereo away.
+when that is what takes some of the stereo away. In mono the same figure fits
+what the neighbour does to the sound as a whole (mostly within 3 dB, three
+stations, neighbours from 0 to +10 dB), so it is also the noise that the page
+shows, the graph records and AF following compares.
 
 A noise reading N stands for an unweighted signal-to-noise ratio of about
 -N - 3.6 dB in full stereo (each channel, 20 Hz..15 kHz, 50 us, against a
@@ -339,17 +342,19 @@ station to its exact PI (REG on).
 With a second stick that nobody uses at the moment, this happens in the
 background and without a gap. From time to time the spare stick is opened,
 measures the current frequency and up to six AFs for about two seconds each
-(the stereo decoder's noise reading, all on the same stick, so the numbers
+(the stereo decoder's noise reading, and what a neighbour 100 kHz away is
+worth on top of it, see `blend_noise_db` above; all on the same stick, so the numbers
 compare) and is closed again. Each frequency gets a quick look first (0.15
 s: the channel against the floor of the 1.5 MHz the stick sees); an empty
 one, less than 6 dB over the floor, is done with at once instead of
-waiting 2.5 s for a PI that cannot come. Then two steps: first the PI, with the IF at 150 kHz or wider (narrower filters cut into RDS: on
-a weak AF it no longer decodes at 80 kHz, and an AF with a strong neighbour
-100 kHz away, which gets a narrow one, would mostly count as "nothing there"),
-then the noise at the width the
-station would get on that frequency (the noise reading itself is the same
-at any width, but through 150 kHz such a neighbour would make the AF read
--32 dB where it plays at -45); an AF that gives no PI is not the programme,
+waiting 2.5 s for a PI that cannot come. Then two steps: first the PI, with
+the IF at 150 kHz or wider (narrower filters cut into RDS: on a weak AF it no
+longer decodes at 80 kHz), or beside a neighbour 100 kHz away with one that
+is moved away from it, 75 kHz on the free side and 30 or 20 on the other
+(through 150 kHz RDS is gone from about +2 dB up; until 2026-12-27 such an AF
+counted as "nothing there"), then the noise in the band the
+station would get on that frequency (through 150 kHz such a neighbour would
+make the AF read -32 dB where it plays at -45); an AF that gives no PI is not the programme,
 and its noise is not read at all. How often depends on the reception: every 30 s
 (`--af-interval`) while it is poor, every minute when it is fair (noise
 reading -38 dB or lower), every 2 minutes when it is good (-45 dB or lower,
@@ -373,11 +378,12 @@ not know what a neighbour 100 kHz away does to the sound, nor the filter that
 is moved away from it, nor multipath. So the two audio streams are lined up
 and compared for six seconds: what they have in common is the programme, the
 rest is each one's own noise and distortion, weighted as the ear hears it. An
-AF that sounds 1.5 dB worse is left alone after all. And an AF that reads
+AF that sounds 3 dB worse is left alone after all. And an AF that reads
 only a little better, or up to 8 dB worse, is listened to as well (ten
 seconds, while the current frequency reads worse than -50 dB): one that
-sounds 2 dB cleaner is taken against the readings (stereo against mono counts
-as 1 dB). The verdict stands for ten minutes, or until one of the readings has
+sounds 4 dB cleaner is taken against the readings (full stereo against mono
+counts as 2 dB). Less than that says nothing: the transmitters of one
+programme have a limiter each, and what they send differs a little, too. The verdict stands for ten minutes, or until one of the readings has
 moved by 4 dB; the status has it as `sound_db`, the page as ♪ with the dB.
 It takes the spare stick some 15 seconds, 3 % of a Pi 3 core, and a common
 programme: where the regions send their own, the comparison sees no difference
@@ -439,7 +445,8 @@ stick is given back), `candidates` (how many AFs a check would look at
 now; 0 when none is known yet or all are on hold, and the page says which),
 `reg` (`--af-reg` given), `foreign` (the frequency it moved to sends another
 programme now), every known frequency of the programme with its last
-measurement (`noise_db`, lower is better; `pi`; `other`: another
+measurement (`noise_db`, lower is better, with what a neighbour 100 kHz away
+is worth, like the station's `blend_noise_db`; `pi`; `other`: another
 programme's; `level_db`: the channel over the band's floor at the quick look;
 `sound_db`: how much cleaner it sounded than the current frequency, and
 `sound_age_s`; `by`: spare receiver or retune) and the `last_switch` (from, to, both noise
@@ -631,26 +638,33 @@ view sees no station 100 or 200 kHz away.
 | 100 kHz                       | -15 dB or more                | 150 kHz |
 | 100 kHz                       | -6 dB or more                 | 110 kHz |
 | 100 kHz                       | -3.5 dB or more               | 75 / 40, moved away from it |
-| 100 kHz                       | +3 dB or more                 | 55 / 30, moved away from it |
-| 100 kHz                       | +18 dB or more                | 100 / 20, moved away from it |
+| 100 kHz                       | +4.5 dB or more               | 75 / 30, moved away from it |
+| 100 kHz                       | +13.5 dB or more              | 75 / 20, moved away from it |
 | 126..165 kHz (off the raster) | +5 dB or more                 | 110 kHz |
-| 126..165 kHz (off the raster) | +15 dB or more                | 55 / 30, moved away from it |
+| 126..165 kHz (off the raster) | +15 dB or more                | 75 / 30, moved away from it |
 | 200 kHz                       | -3 dB or more                 | 200 kHz |
-| 200 kHz                       | +22 dB or more                | 150 kHz |
+| 200 kHz                       | +12 dB or more                | 150 kHz |
+| 200 kHz                       | +28 dB or more                | 110 kHz |
 | 300 kHz and more              | any                           | -       |
 
-Against a stereo station, the neighbour carrying speech-like programme
-(THD+N, `tools/synth_mpx.py --neighbour 200 N`; -55 dB without it):
+Measured with recordings of real stations: 90.1 with 101.0 moved 200 kHz
+beside it, and 100.4 with 90.1; noise 35 dB down, the station alone as the
+reference. Programme over noise and distortion, ITU-R 468 weighted, dB, mono
+sum and (in brackets) left and right in full stereo:
 
-| neighbour 200 kHz away | 250 kHz | 200 kHz | 150 kHz | 110 kHz | automatic        |
-|-----------:|--------:|--------:|--------:|--------:|------------------|
-| 0 dB       | -53 dB  | -55 dB  | -48 dB  | -46 dB  | 200 kHz, -55 dB  |
-| +2 dB      | -41 dB  | -54 dB  |         |         | 200 kHz, -54 dB  |
-| +5 dB      | -31 dB  | -54 dB  |         |         | 200 kHz, -54 dB  |
-| +10 dB     | -22 dB  | -53 dB  | -48 dB  | -46 dB  | 200 kHz, -53 dB  |
-| +19 dB     | -11 dB  | -49 dB  | -47 dB  | -46 dB  | 200 kHz, -49 dB  |
-| +22 dB     |         | -45 dB  | -45 dB  |         | 150 kHz, -45 dB  |
-| +25 dB     | -6 dB   | -31 dB  | -44 dB  | -46 dB  | 150 kHz, -44 dB  |
+| neighbour 200 kHz away | 250 kHz | 200 kHz | 150 kHz | 110 kHz |
+|-------:|------------------|----------------------|----------------------|----------------------|
+| +8 dB  | 35, 23 (25, 18)  | **48, 44 (28, 24)**  | 48, 44 (28, 24)      | 48, 44 (27, 24)      |
+| +12 dB | 20, 15 (17, 12)  | 48, 43 (28, 23)      | **48, 43 (28, 23)**  | 47, 43 (27, 23)      |
+| +16 dB | 12, 8 (10, 7)    | 46, 42 (26, 21)      | **47, 42 (26, 22)**  | 46, 42 (26, 22)      |
+| +20 dB | 6, 3 (4, 2)      | 26, 40 (20, 18)      | **44, 40 (24, 19)**  | 44, 40 (24, 20)      |
+| +26 dB | -2, -2 (-3, -3)  | 11, 27 (9, 12)       | **40, 35 (19, 14)**  | 40, 35 (20, 15)      |
+| +30 dB | -7, -7 (-8, -10) | 6, 5 (5, 0)          | 36, 31 (15, 10)      | **36, 31 (16, 12)**  |
+| +35 dB |                  |                      | 12, 9 (8, 3)         | **31, 27 (11, 7)**   |
+
+(Bold: the automatic choice. Until 2026-12-27 it went by test tones and kept
+200 kHz up to +22 dB.) How strong a neighbour 200 kHz stands depends on how
+loud that neighbour is: 101.0 breaks through from +17 dB, 90.1 from +24.
 
 Neighbours 300 and 400 kHz away get through no IF filter: 30 dB stronger
 they cost the station some 12 dB of THD+N (-43 dB) at every width from
@@ -672,20 +686,23 @@ noise added, the station alone as the reference. Programme over noise and
 distortion, mono sum, ITU-R 468 weighted, in dB for a loud pop station (101.0),
 a talk station (93.9) and a second pop station (90.1):
 
-| neighbour | 150 kHz        | 110 kHz        | 75 / 40            | 55 / 30            | 100 / 20       |
-|----------:|----------------|----------------|--------------------|--------------------|----------------|
-| -10 dB    | **41, 38, 33** | 41, 39, 33     | 36, 35, 33         | 27, 26, 24         | 20, 9, 18      |
-| -6 dB     | 41, 38, 29     | **41, 38, 29** | 36, 35, 29         | 27, 26, 23         | 20, 9, 17      |
-| -4 dB     | 40, 25, 28     | **41, 38, 28** | 36, 35, 28         | 27, 26, 23         | 20, 9, 17      |
-| -2 dB     | 20, 11, 25     | 23, 31, 26     | **36, 35, 26**     | 27, 26, 22         | 20, 9, 16      |
-| 0 dB      | 7, 3, 14       | 17, 24, 23     | **33, 35, 24**     | 27, 26, 21         | 20, 9, 16      |
-| +2 dB     | 2, -2, 1       | 12, 17, 14     | **27, 30, 22**     | 27, 26, 19         | 20, 9, 15      |
-| +4 dB     | -1, -6, -3     | 10, 13, 7      | 22, 26, 20         | **27, 26, 18**     | 20, 9, 14      |
-| +8 dB     | -4, -10, -7    | 7, 6, 2        | 17, 19, 14         | **23, 23, 14**     | 20, 9, 11      |
-| +12 dB    | -5, -14, -10   | 4, 0, -1       | 12, 12, 8          | **20, 20, 10**     | 20, 9, 8       |
-| +20 dB    | -15, -20, -19  | -2, -9, -14    | 6, 1, -11          | 12, 9, -10         | **16, 9, -10** |
+| neighbour | 150 kHz        | 110 kHz        | 75 / 40        | 75 / 30        | 75 / 20        |
+|----------:|----------------|----------------|----------------|----------------|----------------|
+| -10 dB    | **41, 38, 40** | 41, 39, 40     | 33, 28, 40     | 25, 25, 24     | 18, 19, 18     |
+| -6 dB     | 41, 38, 39     | **41, 38, 40** | 32, 38, 39     | 25, 24, 24     | 18, 18, 17     |
+| -4 dB     | 40, 24, 39     | **40, 38, 39** | 33, 33, 39     | 25, 24, 24     | 18, 18, 18     |
+| -2 dB     | 19, 11, 18     | 24, 33, 32     | **36, 33, 39** | 26, 24, 24     | 18, 18, 18     |
+| 0 dB      | 7, 3, 5        | 18, 26, 24     | **31, 32, 33** | 25, 24, 24     | 19, 17, 17     |
+| +2 dB     | 2, -2, -1      | 15, 17, 16     | **26, 29, 31** | 25, 26, 24     | 19, 17, 17     |
+| +4 dB     | -1, -5, -5     | 11, 13, 12     | **21, 28, 26** | 24, 26, 24     | 18, 18, 17     |
+| +6 dB     | -3, -7, -7     | 9, 9, 9        | 19, 24, 22     | **24, 24, 23** | 18, 18, 17     |
+| +10 dB    | -5, -11, -10   | 5, 2, 3        | 14, 16, 14     | **20, 23, 21** | 18, 17, 17     |
+| +14 dB    | -7, -15, -13   | 2, -3, -2      | 10, 9, 9       | 17, 18, 15     | **17, 17, 16** |
+| +20 dB    | -14, -18, -16  | -2, -9, -8     | 6, 1, 1        | 12, 8, 8       | **15, 14, 13** |
 
-(Bold: the automatic choice.) Until 2026-12-27 that choice went by the
+(Bold: the automatic choice; noise 26 dB down.) 75 kHz on the free side is no
+compromise: 100 gives the talk station 9 dB less, 55 sounds the same and costs
+RDS (at +9 dB 77 of 100 blocks against 91). Until 2026-12-27 the choice went by the
 distortion of test tones, which put the band at 100 / 30 from -14 dB and at
 100 / 20 from -3 dB on, and by the spectrum alone at 110 kHz from about
 -12 dB: 17 dB for the talk station with a neighbour at -6 dB, 9 dB from -3 dB

@@ -81,8 +81,8 @@ static void multipath_feed(struct rx *s, const float *re, const float *im, const
  * alone as the reference; programme over noise and distortion in mono, ITU-R 468
  * weighted; see "A neighbour 100 kHz away" in docs/DEVELOPMENT.md): 150 kHz up to
  * -6 dB, 110 kHz up to -3.5 dB; stronger ones get a band moved away from them,
- * 75 kHz on the free side and 40 on theirs up to +3 dB, 55 and 30 up to +18 dB,
- * 100 and 20 beyond (shift_band).
+ * 75 kHz on the free side and on theirs 40 up to +4.5 dB, 30 up to +13.5 dB,
+ * 20 beyond (shift_band).
  * At 133..150 kHz spacing (tools/synth_mpx.py, THD+N) 150 kHz is fine up to 0 dB, 110 kHz
  * is better at +10 dB and only mono (60 kHz) works at +20 dB; at 200 kHz
  * spacing 150 kHz works at +30 dB. Returns the widest IF allowed for such a
@@ -97,8 +97,8 @@ static int if_cap_for_neighbour(int nb_khz, float nb_db, float thresh_db, int sl
 	if (a <= 125)
 	{
 		float d = nb_db - 0.25f * thresh_db;
-		if (d >= 18) return 40;
-		if (d >= 3) return 60;
+		if (d >= 13.5f) return 40;
+		if (d >= 4.5f) return 60;
 		if (d >= -3.5f) return 80;
 		if (d >= -6) return 110;
 		return d >= -15 ? 150 : 250;
@@ -112,11 +112,11 @@ static int if_cap_for_neighbour(int nb_khz, float nb_db, float thresh_db, int sl
  * The same for a station on the 100 kHz raster as the wide view (wide_update) sees it: at its
  * real place and level, also 200 kHz and more away, where the IF spectrum (+-192 kHz) shows
  * only part of it and misplaced (a sideband at about 177 kHz, 4 dB low and depending on the
- * programme; a carrier 100 or 200 kHz away read at 150 kHz). Measured with tools/synth_mpx.py
- * (THD+N of the wanted station in stereo; -55 dB without a neighbour at 200 and 250 kHz, -48 dB
- * at 150): 200 kHz away, 250 kHz lets the neighbour in from about its own level up (0 dB: -53,
- * +2 dB: -41, +5 dB: -31, +10 dB: -22) while 200 kHz stays at -54; 200 kHz holds up to about
- * 20 dB stronger (+19: -48, +22: -45, +25: -31), where 150 kHz takes over (+22: -45, +25: -44).
+ * programme; a carrier 100 or 200 kHz away read at 150 kHz). 200 kHz away, measured like the ones 100 kHz
+ * away with real programmes (four pairs of stations, programme over noise and distortion, mono sum): 250 kHz lets
+ * the neighbour in from +5..+10 dB, 200 kHz from +16..+24 dB depending on how loud it is (+20 dB: 26 dB of 44,
+ * 20 of 41, 46 of 46, 40 of 40), and from +10 dB on 150 kHz is as good or better, in stereo too; from about +30 dB
+ * 110 is needed (+35: 27 dB against 9). (Test tones had put 150 kHz at +22 dB, and 110 nowhere.)
  * 300 and 400 kHz away the width makes no difference (30 dB stronger: -43 dB at every width
  * from 110 kHz up): what is lost there is the stick's dynamic range, not selectivity.
  */
@@ -126,7 +126,8 @@ static int if_cap_for_raster(int khz, float db, float thresh_db)
 	if (a == 100) return if_cap_for_neighbour(khz, db, thresh_db, 0);
 	if (a == 200)
 	{
-		if (db >= thresh_db + 22) return 150;
+		if (db >= thresh_db + 28) return 110;
+		if (db >= thresh_db + 12) return 150;
 		if (db >= thresh_db - 3) return 200;
 	}
 	return 250;
@@ -140,21 +141,18 @@ static void set_band(struct rx *s, int lo, int hi)
 	s->st.use_62k = m >= 75;			/* below that the 62 kHz noise probe sits in the filter's skirt */
 }
 
-static void set_if(struct rx *s, int bw)
-{
-	set_band(s, bw / 2, bw / 2);
-}
-
 /*
  * A neighbour 100 kHz away on one side only (or 133..150 kHz, which the wide view puts on the raster):
  * rather than a narrow filter around the carrier (40..80 kHz), the passband stays that narrow on
- * the neighbour's side and is wider on the other, mono as well. How wide goes with the narrow side: 75 kHz with
- * 40, 55 with 30, 100 with 20. More is not better on real programmes, as a lopsided band distorts: with a neighbour
- * at 0 dB 75 / 40 gives a talk station 35 dB of programme over noise and distortion, 100 / 40 25 dB and 40 / 40 27 dB;
- * at +8 dB 55 / 30 23, 100 / 30 17, 30 / 30 15 dB. (Test tones had said 100 kHz, and 30 or 20 on the narrow side from
- * -14 dB up: 17 dB for that station with a neighbour at -6 dB, where 150 kHz gives it 38.)
+ * the neighbour's side and is 75 kHz on the other, mono as well. More is not better on real programmes, as a
+ * lopsided band distorts: with a neighbour at 0 dB 75 / 40 gives a talk station 35 dB of programme over noise and
+ * distortion, 100 / 40 25 dB and 40 / 40 27 dB; at +9 dB 75 / 30 23, 100 / 30 16; at +15 dB 75 / 20 17, 100 / 20 9.
+ * Less is no better either (55 / 30 within 1 dB) and costs RDS (blocks of 100 at +9 dB 77 with 55 / 30, 91 with
+ * 75 / 30; +15 dB 39 / 73). (Test tones had said 100 kHz, and 30 or 20 on the narrow side from -14 dB up: 17 dB for
+ * that station with a neighbour at -6 dB, where 150 kHz gives it 38.)
  */
-static int shift_far_khz(int near) { return near >= 40 ? 75 : (near == 30 ? 55 : 100); }
+#define SHIFT_FAR_KHZ			75
+#define SHIFT_FAR_WEAK_KHZ		55		/* near the FM threshold, where 110 kHz is the limit */
 
 /* the moved band (kHz below and above the carrier) for a neighbour on one side, by what each side allows ([1] above), if the other side is freer; 0 if not */
 static int moved_band(const int *cap, int weak, int *lo, int *hi)
@@ -164,8 +162,7 @@ static int moved_band(const int *cap, int weak, int *lo, int *hi)
 	{
 		near = cap[side] / 2;
 		if (near > 40) continue;
-		far = shift_far_khz(near);
-		if (weak && far > 55) far = 55;
+		far = weak ? SHIFT_FAR_WEAK_KHZ : SHIFT_FAR_KHZ;
 		if (far > cap[!side] / 2) far = cap[!side] / 2;		/* a station 200 kHz away on the free side may still hold it to 75 */
 		if (far <= near) continue;
 		*lo = side ? far : near;
@@ -194,13 +191,59 @@ int station_if_width(const float nb_db[4])
 
 /*
  * A neighbour 100 kHz away also gets into the stereo difference signal, far more than into the sum: at -6 dB the sum has
- * 30..49 dB of programme over noise and distortion through 150 kHz, full stereo 13..20 dB, as much as with noise at a
+ * 45..49 dB of programme over noise and distortion through 150 kHz, full stereo 13..20 dB, as much as with noise at a
  * reading of about -43 dB. Measured like the bands above, with three stations and neighbours from -14 to -2 dB: a
- * neighbour is worth a noise reading of its level less 37 dB through 150 kHz, less 39 dB through 110 (a third pair
- * said 34 and 35). The blend takes it as such.
+ * neighbour is worth a noise reading of its level less 37 dB through 150 kHz (36.5..37.2), less 39 dB through 110
+ * (38..39.6). The blend takes it as such. (That is for a neighbour that is loud as most are; 100.4, a quiet one, was
+ * worth 7 dB less.)
+ * In mono, in the moved bands, the same figure is about right for what the neighbour does to the sum: at 0 dB (75 / 40)
+ * the station sounds like with noise at a reading of -36..-40, at +6 dB (75 / 30) -30..-32, at +10 -29..-31 or worse,
+ * from +14 on worse than at -28 (three stations, 468 weighted programme over the rest). So it stands for the reception
+ * as a whole, too (rx_reception). Without it 93.8 read -40 beside 93.9, which is 24 dB stronger, a decent station, and
+ * for a single stick a better frequency than one at -31 that sounds 10 dB cleaner.
  */
 #define NB_NOISE_WIDE_DB		37.0f
 #define NB_NOISE_110_DB			39.0f
+static float nb_noise(const float *near_db, int known, int wide)
+{
+	float power = 0;
+	int i;
+	for (i = 0; i < 2; i++) if (known & (1 << i)) power += powf(10.0f, near_db[i] / 10.0f);
+	return power > 0 ? 10.0f * log10f(power) - (wide ? NB_NOISE_WIDE_DB : NB_NOISE_110_DB) : -99;
+}
+
+/* a noise reading and what a neighbour is worth, together */
+static float with_neighbour(float noise_db, float nb_noise_db)
+{
+	return nb_noise_db < -90 ? noise_db : 10.0f * log10f(powf(10.0f, noise_db / 10.0f) + powf(10.0f, nb_noise_db / 10.0f));
+}
+
+/* the same for the scan, by the neighbours' levels as in station_if_width() */
+float station_reception(float noise_db, const float nb_db[4])
+{
+	float near_db[2] = { nb_db[1], nb_db[2] };
+	return with_neighbour(noise_db, nb_noise(near_db, (near_db[0] >= -20 ? 1 : 0) | (near_db[1] >= -20 ? 2 : 0), station_if_width(nb_db) >= 150));
+}
+
+/*
+ * RDS beside a neighbour 100 kHz away, for an AF measurement, which wants the PI and does not mind the sound: 30 kHz on
+ * its side, 20 for a stronger one, and 75 on the other, where one sideband of the 57 kHz subcarrier gets through whole.
+ * Good blocks of 100 on a recording of a real station with another one beside it, noise 32 dB down (150 kHz / 75 and
+ * 30 / 75 and 20): neighbour at -6 dB 61 / 97 / 93, 0 dB 17 / 96 / 95, +3 dB 2 / 96 / 93, +9 dB 0 / 91 / 91,
+ * +15 dB 0 / 73 / 85.
+ */
+#define RDS_NB_FROM_DB			-8.0f
+#define RDS_NB_STRONG_DB		10.0f
+static int rds_band(const float *near_db, const int *cap, int *lo, int *hi)
+{
+	int side = near_db[1] > near_db[0], near, far = cap[!side] / 2;
+	if (near_db[side] < RDS_NB_FROM_DB || near_db[!side] >= RDS_NB_FROM_DB) return 0;		/* none, or one on both sides */
+	near = near_db[side] >= RDS_NB_STRONG_DB ? 20 : 30;
+	if (far > 75) far = 75;
+	*lo = side ? far : near;
+	*hi = side ? near : far;
+	return 1;
+}
 
 #define WEAK_NOISE_DB			-27.0f	/* 62 kHz probe: close to the FM threshold, 110 kHz */
 #define WEAK_RECOVER_DB			3.0f	/* widen again when the 21 kHz probe has improved this much */
@@ -228,7 +271,7 @@ static int band_acceptable(const struct rx *s, const float *power, int lo, int h
 static void auto_if_update(struct rx *s)
 {
 	float power[SPEC_N], near_db[2] = { -99, -99 };		/* per side, [1] above: the level of a neighbour 100..165 kHz away */
-	float power_nb = 0, hyst = s->chunks_done > IF_START_CHUNKS ? -6.0f : 0.0f;
+	float hyst = s->chunks_done > IF_START_CHUNKS ? -6.0f : 0.0f;
 	int near_khz[2] = { 0, 0 };
 	int current = s->chan.if_bw_khz, narrow = 250, wide = 250, cap, i, near_pos = 0, near_neg = 0, known = 0;
 	int cap_n[2] = { 250, 250 }, cap_w[2] = { 250, 250 };	/* per side: what the neighbours there allow, narrowing and widening */
@@ -272,10 +315,8 @@ static void auto_if_update(struct rx *s)
 	if (cap <= narrow) { narrow = cap; why = "adjacent channels"; }
 	cap = channel_auto_if(power, AUTO_IF_MARGIN_DB + AUTO_IF_WIDEN_EXTRA_DB, known, NULL, NULL);
 	if (cap < wide) wide = cap;
-	/* and what these neighbours do to the stereo sound */
-	s->st.neighbour_db = -99;
-	for (i = 0; i < 2; i++) if (known & (1 << i)) power_nb += powf(10.0f, near_db[i] / 10.0f);
-	if (power_nb > 0) s->st.neighbour_db = 10.0f * log10f(power_nb) - (channel_if_min_half(&s->chan) >= 75 ? NB_NOISE_WIDE_DB : NB_NOISE_110_DB);
+	/* and what these neighbours do to the sound */
+	s->st.neighbour_db = nb_noise(near_db, known, channel_if_min_half(&s->chan) >= 75);
 	/*
 	 * A weak station is mono anyway, and a narrower IF lets less noise through the discriminator.
 	 * Judged with the 62 kHz probe, which only works inside a 150 kHz or wider filter, for five
@@ -310,7 +351,13 @@ static void auto_if_update(struct rx *s)
 	}
 	/* an AF measurement needs the PI: on a weak signal RDS decodes about half as well at 110 kHz and not at 80
 	   (the noise reading itself is the same at any width) */
-	s->if_natural = narrow < current ? narrow : current;
+	if (!shift_band(s, power, AUTO_IF_MARGIN_DB, narrow, cap_n, known, &s->if_nat_lo, &s->if_nat_hi))
+		s->if_nat_lo = s->if_nat_hi = (narrow < current || cur_lo != cur_hi ? narrow : current) / 2;
+	if (s->if_floor && rds_band(near_db, cap_n, &lo_n, &hi_n))
+	{
+		if (lo_n != cur_lo || hi_n != cur_hi) set_band(s, lo_n, hi_n);
+		return;
+	}
 	if (narrow < s->if_floor) narrow = s->if_floor;
 	if (wide < s->if_floor) wide = s->if_floor;
 	/* the target bands: symmetric, or moved away from a neighbour on one side (narrowing: as the neighbours
@@ -473,7 +520,7 @@ static void rx_reset_chain(struct station *s, struct rx *r)
 	float dc_re = r->chan.dc_re, dc_im = r->chan.dc_im;
 	int shift = r->dev ? (int) r->dev->src.tune_offset : 0;
 	r->if_auto = s->cfg.if_bw_khz == 0;
-	r->if_natural = r->if_auto ? 0 : s->cfg.if_bw_khz;
+	r->if_nat_lo = r->if_nat_hi = r->if_auto ? 0 : s->cfg.if_bw_khz / 2;
 	channel_init(&r->chan, r->if_auto ? chan_if_bandwidths[0] : (s->cfg.if_bw_khz < r->if_floor ? r->if_floor : s->cfg.if_bw_khz), shift);
 	r->chan.dc_re = dc_re; r->chan.dc_im = dc_im;
 	spectrum_init(&r->spec);
@@ -523,9 +570,9 @@ void rx_tune(struct station *s, struct rx *r, uint32_t freq, int offset_tune)
 	r->fresh = 1;
 }
 
-void rx_set_if_now(struct rx *r, int bw)
+void rx_set_if_now(struct rx *r, int lo, int hi)
 {
-	set_if(r, bw);
+	set_band(r, lo, hi);
 	r->if_wider_count = 0;
 	r->qn = r->qpos = 0;
 }
@@ -539,6 +586,12 @@ float rx_quality(const struct rx *r, int *n)
 	memcpy(v, r->qhist, sizeof(float) * (size_t) k);
 	for (i = 1; i < k; i++) for (j = i; j > 0 && v[j - 1] > v[j]; j--) { t = v[j]; v[j] = v[j - 1]; v[j - 1] = t; }
 	return k & 1 ? v[k / 2] : 0.5f * (v[k / 2 - 1] + v[k / 2]);
+}
+
+float rx_reception(const struct rx *r, int *n)
+{
+	float q = rx_quality(r, n);
+	return q == 0 ? 0 : with_neighbour(q, r->st.neighbour_db);
 }
 
 void station_release_rx(struct station *s, struct rx *r)
@@ -1242,7 +1295,7 @@ static void hist_second(struct station *s, struct rx *r, double now)
 	h.mhz100 = (uint16_t) (r->freq / 10000);
 	if (r->st.warm >= 3 && !r->skip && !r->fresh && s->af.state < AF_HUNT_FADE)		/* (not while the audio is paused for an AF search) */
 	{
-		h.noise = tenths(r->st.n62_db);
+		h.noise = tenths(r->st.blend_db);			/* with what a neighbour is worth */
 		h.pilot = tenths(r->st.p19_db - r->st.n62_db);
 		if (r->wide_ok && r->wide_level_db > -99 && s->hist_gain_s >= 3)
 		{

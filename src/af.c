@@ -12,12 +12,14 @@ extern void http_wake(void);
 
 #define AF_BETTER_DB		3.0f	/* an AF must be this much better (noise reading) to be taken, twice in a row */
 #define AF_CLEAR_DB			8.0f	/* this much better: taken without listening (every pair measured that far apart sounded that way round too) */
-/* the comparison by sound: over 7 s it repeats within about 1 dB (17 programmes on two frequencies each) */
+/* the comparison by sound: over 7 s it repeats within about 1 dB (17 programmes on two frequencies each); but the
+   transmitters of one programme do not all send the same (each has its limiter): what 103.0 and 106.7 do not have in
+   common is some 20 dB down on both, at any filter width, and 2..3 dB either way say nothing then */
 #define AF_MAYBE_DB			8.0f	/* an AF that reads up to this much worse is listened to */
 #define AF_GOOD_ENOUGH_DB	-50.0f	/* ... unless the current frequency reads better than this */
-#define AF_CLEANER_DB		2.0f	/* it must sound this much cleaner to be taken against the readings, */
-#define AF_DIRTIER_DB		1.5f	/* and one the readings prefer is left when it sounds this much worse */
-#define AF_STEREO_DB		1.0f	/* stereo against mono (the IF narrowed on one side) counts as this much */
+#define AF_CLEANER_DB		4.0f	/* it must sound this much cleaner to be taken against the readings, */
+#define AF_DIRTIER_DB		3.0f	/* and one the readings prefer is left when it sounds this much worse */
+#define AF_STEREO_DB		2.0f	/* full stereo against mono counts as this much, by the blend's position in between */
 #define AF_LISTEN_S			10		/* listening time against the readings, */
 #define AF_LISTEN_SHORT_S	6		/* and to confirm them */
 #define AF_LISTEN_SETTLE	560		/* chunks (6 s) after the retune: the IF rules have settled */
@@ -150,7 +152,7 @@ static int unmeasured(struct station *s)
 static double af_interval(struct station *s)
 {
 	int n;
-	float q = rx_quality(station_rx(s), &n);
+	float q = rx_reception(station_rx(s), &n);
 	double base = s->cfg.af_interval_s;
 	if (n < 8) return base;
 	if (q <= AF_GOOD_DB) return 4 * base;
@@ -177,7 +179,7 @@ static void meas_start(struct station *s, struct rx *r, uint32_t freq, int offse
 	m->q_db = 0;
 	m->pi = 0;
 	m->narrowed = m->phase = 0;
-	r->if_floor = 150;			/* the PI is wanted: narrower filters cut into RDS (a weak AF: none at 80 kHz; a neighbour 100 kHz away would get 60) */
+	r->if_floor = 150;			/* the PI is wanted: narrower filters cut into RDS (a weak AF: none at 80 kHz); beside a neighbour 100 kHz away: rds_band in station.c */
 	rx_tune(s, r, freq, offset_tune);
 }
 
@@ -229,9 +231,10 @@ static void meas_step(struct station *s, struct rx *r)
 		}
 	}
 	/*
-	 * Two things are read: the PI, which needs RDS and so an IF of 150 kHz or more (if_floor), and the
-	 * noise, at the width the station itself would get there: a neighbour 100 kHz away gets 60 kHz,
-	 * and through 150 kHz it would make the frequency read as bad as -32 dB where it plays at -45.
+	 * Two things are read: the PI, which needs RDS and so an IF of 150 kHz or more (if_floor; beside a
+	 * neighbour 100 kHz away one that is moved away from it), and the noise, at the width the station itself
+	 * would get there: through 150 kHz such a neighbour would make the frequency read as bad as -32 dB
+	 * where it plays at -45.
 	 * So once the PI is in (or not coming), the IF goes to that width and the noise is read afresh.
 	 */
 	/*
@@ -265,10 +268,10 @@ static void meas_step(struct station *s, struct rx *r)
 			meas_done(s, r, 0);
 			return;
 		}
-		if (r->if_natural && r->if_natural < r->chan.if_bw_khz)
+		if (r->if_nat_lo && (r->if_nat_lo != r->chan.if_lo_khz || r->if_nat_hi != r->chan.if_hi_khz))
 		{
 			r->if_floor = 0;
-			rx_set_if_now(r, r->if_natural);
+			rx_set_if_now(r, r->if_nat_lo, r->if_nat_hi);
 			m->narrowed = (int) r->chunks_done;
 			return;
 		}
@@ -280,7 +283,7 @@ static void meas_step(struct station *s, struct rx *r)
 		if ((int) r->chunks_done < m->narrowed + MEAS_NARROW_SKIP + noise) return;
 	}
 	else if ((int) r->chunks_done < m->min_chunks) return;
-	q = rx_quality(r, &n);
+	q = rx_reception(r, &n);
 	m->q_db = n >= 3 ? q : 0;
 	meas_done(s, r, n);
 }
@@ -559,7 +562,7 @@ static void listen_step(struct station *s)
 	struct af *a = &s->af;
 	struct rx *r = station_rx(s), *p = probe(s);
 	float now_snr, af_snr, diff, need;
-	int rc, mono;
+	int rc;
 	if (!a->cmp) return;
 	if (r->chunk_drops + p->chunk_drops != a->cmp_drops)
 	{
@@ -586,13 +589,12 @@ static void listen_step(struct station *s)
 		a->cmp_pos += CMP_HOP;
 	}
 	rc = compare_result(a->cmp, &now_snr, &af_snr);
-	mono = s->cfg.mono ? 0 : r->st.force_mono - p->st.force_mono;
-	diff = rc ? 0 : af_snr - now_snr + AF_STEREO_DB * (float) mono;
+	diff = (rc ? 0 : af_snr - now_snr) + AF_STEREO_DB * (p->st.gain - r->st.gain);
 	need = a->sound_only ? AF_CLEANER_DB : -AF_DIRTIER_DB;
 	compare_free(a->cmp);
 	a->cmp = NULL;
-	LOGI("%.1f MHz: listened to AF %.1f MHz beside it for %d s: programme over noise and distortion %.1f dB against %.1f dB%s%s, noise readings %.1f dB against %.1f dB: %s",
-			mhz(s->freq), mhz(p->freq), a->listen, af_snr, now_snr, rc ? " (not to be told)" : "", mono > 0 ? ", stereo against mono" : (mono < 0 ? ", mono against stereo" : ""),
+	LOGI("%.1f MHz: listened to AF %.1f MHz beside it for %d s: programme over noise and distortion %.1f dB against %.1f dB%s, stereo %.0f %% against %.0f %%, noise readings %.1f dB against %.1f dB: %s",
+			mhz(s->freq), mhz(p->freq), a->listen, af_snr, now_snr, rc ? " (not to be told)" : "", 100 * p->st.gain, 100 * r->st.gain,
 			a->best_db, a->cur_db, diff >= need ? "switching over" : "staying");
 	if (diff < need) { note_heard(s, p->freq, diff); end_check(s); return; }
 	/* line up once more (nothing may have been lost since, but a chunk could), and over */
@@ -649,7 +651,7 @@ static void start_hunt(struct station *s)
 	a->nplan = n;
 	a->iplan = 0;
 	a->hunt_from = s->freq;
-	a->hunt_from_db = a->foreign ? 0 : rx_quality(r, NULL);		/* another programme there: anything of ours beats it */
+	a->hunt_from_db = a->foreign ? 0 : rx_reception(r, NULL);		/* another programme there: anything of ours beats it */
 	/* the station's gain stays as it is: the AGC is off during the search, every AF starts at that gain
 	   (a clipping one is stepped down), and it comes back afterwards */
 	a->hunt_agc = r->agc.enabled;
@@ -872,7 +874,7 @@ void af_second(struct station *s)
 	}
 	find_freq(a, s->freq, 1);
 
-	q = rx_quality(r, &n);
+	q = rx_reception(r, &n);
 	if (a->foreign || (n >= 8 && q > s->cfg.af_poor_db)) a->bad_s++;
 	else { a->bad_s = 0; a->bad_seen = 0; }
 

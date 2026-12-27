@@ -329,6 +329,8 @@ $('mhz').addEventListener('blur', () => { const m = dialMhz(); if (m) $('mhz').v
 
 function liveFor(m) { return (lastStatus && lastStatus.stations || []).find(s => same((s.home_frequency || s.frequency) / 1e6, m)); }
 function scanFor(m) { return scanStations.find(s => same(s.mhz, m)); }
+/* the noise reading, with what a neighbour 100 kHz away is worth: the probes alone do not see it */
+function reading(s) { return s.blend_noise_db ?? s.noise_db; }
 function quality(noise, start) {      /* the noise reading against the blend: full stereo below its start, mono from -33 */
   start = start ?? -45;
   return noise <= start ? 'good' : noise <= -33 ? 'fair' : 'poor';
@@ -347,12 +349,12 @@ function nowShow() {
   $('nowrt').textContent = rt;
   const chips = [];
   if (live) {
-    const q = quality(live.noise_db, live.blend_start_db);
+    const q = quality(reading(live), live.blend_start_db);
     chips.push('<span class="chip ' + q + '">' + (live.mono ? 'mono' : live.stereo_percent >= 99.5 ? 'stereo' : live.stereo_percent < 0.5 ? 'blended to mono' : live.hiblend ? 'stereo lows ' + Math.round(live.stereo_low_percent) + '%' : 'stereo ' + Math.round(live.stereo_percent) + '%') + '</span>');
-    chips.push('<span class="chip ' + q + '" title="noise reading: lower is better">noise ' + f1(live.noise_db) + ' dB</span>');
+    chips.push('<span class="chip ' + q + '" title="noise reading: lower is better">noise ' + f1(reading(live)) + ' dB</span>');
     chips.push('<span class="chip">IF ' + live.if_bandwidth_khz + ' kHz</span>');
   } else if (sc) {
-    chips.push('<span class="chip">last scan: ' + (sc.clear === false ? 'weak or beside a stronger station' : Math.round(sc.above_floor_db) + ' dB over the floor') + ('noise_db' in sc ? ', noise ' + f1(sc.noise_db) + ' dB' : '') + '</span>');
+    chips.push('<span class="chip">last scan: ' + (sc.clear === false ? 'weak or beside a stronger station' : Math.round(sc.above_floor_db) + ' dB over the floor') + ('noise_db' in sc ? ', noise ' + f1(reading(sc)) + ' dB' : '') + '</span>');
   }
   $('nowchips').innerHTML = chips.join('');
   const on = playing !== null && same(playing, m);
@@ -558,11 +560,11 @@ function afInfo(s) {
 function hms(t) { t = Math.floor(t); const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = t % 60, p = n => String(n).padStart(2, '0'); return h ? h + ':' + p(m) + ':' + p(s) : m + ':' + p(s); }
 /* the readings as tiles */
 function metrics(s) {
-  const q = quality(s.noise_db, s.blend_start_db), qc = q === 'good' ? 'var(--ok)' : q === 'fair' ? 'var(--mid)' : 'var(--bad)';
-  const qw = Math.max(4, Math.min(100, (-s.noise_db - 25) / 35 * 100));
+  const n = reading(s), q = quality(n, s.blend_start_db), qc = q === 'good' ? 'var(--ok)' : q === 'fair' ? 'var(--mid)' : 'var(--bad)';
+  const qw = Math.max(4, Math.min(100, (-n - 25) / 35 * 100));
   const nb = (s.neighbours || []).length ? '<div class="s" title="stations next to this one, level against it">' + s.neighbours.slice(0, 3).map(n => f1(n.mhz) + ' ' + (n.db > 0 ? '+' : '') + Math.round(n.db) + ' dB').join(' · ') + '</div>' : '';
-  return '<div class="m" title="the noise reading: lower is better; full stereo up to ' + Math.round(s.blend_start_db ?? -45) + ' dB, mono from -33 dB"><div class="k">Noise</div><div class="v">' + f1(s.noise_db) + ' dB</div>'
-      + '<div class="qbar"><i style="width:' + qw + '%;background:' + qc + '"></i></div><div class="s">level ' + Math.round(s.if_level_db) + ' dBFS</div></div>'
+  return '<div class="m" title="the noise reading: lower is better; full stereo up to ' + Math.round(s.blend_start_db ?? -45) + ' dB, mono from -33 dB"><div class="k">Noise</div><div class="v">' + f1(n) + ' dB</div>'
+      + '<div class="qbar"><i style="width:' + qw + '%;background:' + qc + '"></i></div>' + (n > s.noise_db + 1 ? '<div class="s" title="a neighbour 100 kHz away gets into the sound: it counts as noise by its level">without the neighbour ' + f1(s.noise_db) + '</div>' : '') + '<div class="s">level ' + Math.round(s.if_level_db) + ' dBFS</div></div>'
     + '<div class="m"><div class="k">Stereo</div>' + stereoCell(s) + (!s.mono && s.blend_noise_db > s.noise_db + 1 && s.blend_noise_db > s.blend_start_db ? '<div class="s" title="a neighbour 100 kHz away gets into the stereo part of the sound: together with the noise as bad as a reading of ' + f1(s.blend_noise_db) + ' dB, so it is blended like that">held back by a neighbour</div>' : '')
       + (s.multipath_percent >= 8 ? '<div class="s">multipath ' + Math.round(s.multipath_percent) + '%</div>' : '') + '</div>'
     + '<div class="m"><div class="k">IF filter</div><div class="v">' + s.if_bandwidth_khz + ' kHz</div>'
@@ -854,14 +856,14 @@ const MIX_TITLE = 'probably not a station: a mixing product of two strong statio
 /* reception in bars: by the noise reading when the scan has it (the blend: full stereo up to -45, mono from -33), else by the
    level over the floor, or, where that is a stronger neighbour's (not clear), by the pilot: the noise would read about 16 minus it */
 function sigLevel(s) {
-  const n = 'noise_db' in s ? s.noise_db : s.clear === false ? 16 - s.pilot_dbhz : null;
+  const n = 'noise_db' in s ? reading(s) : s.clear === false ? 16 - s.pilot_dbhz : null;
   if (n !== null) return n <= -50 ? 5 : n <= -45 ? 4 : n <= -40 ? 3 : n <= -33 ? 2 : n <= -25 ? 1 : 0;
   const a = s.above_floor_db;
   return a >= 40 ? 5 : a >= 32 ? 4 : a >= 25 ? 3 : a >= 18 ? 2 : a >= 12 ? 1 : 0;
 }
 function over(s) { return s.clear === false ? s.pilot_dbhz - 40 : s.above_floor_db; }
 const BESIDE = 'weak, or beside a stronger station: found by its stereo pilot';
-function sigBars(s) { return '<span class="sig l' + sigLevel(s) + '" title="' + ('noise_db' in s ? 'noise ' + f1(s.noise_db) + ' dB, ' : '') + (s.clear === false ? BESIDE : Math.round(s.above_floor_db) + ' dB over the floor') + '"><i></i><i></i><i></i><i></i><i></i></span>'; }
+function sigBars(s) { return '<span class="sig l' + sigLevel(s) + '" title="' + ('noise_db' in s ? 'noise ' + f1(reading(s)) + ' dB, ' : '') + (s.clear === false ? BESIDE : Math.round(s.above_floor_db) + ' dB over the floor') + '"><i></i><i></i><i></i><i></i><i></i></span>'; }
 function renderList() {
   const q = ($('filter').value || '').trim().toLowerCase().replace(',', '.'), byS = $('sort').value === 's';
   let list = scanStations.map((s, i) => ({ s, i }));
@@ -918,7 +920,7 @@ function showScan(d, label) {
   let h = '<table><tr><th class="num">MHz</th><th class="num">level</th><th class="num">over floor</th>' + (withRds ? '<th>RDS</th><th class="num">pilot</th><th class="num">noise</th><th>stereo</th><th>IF</th>' : '') + '<th></th></tr>';
   d.stations.forEach((s, i) => {
     h += '<tr><td class="num"><b>' + f1(s.mhz) + '</b>' + (s.mixing_of ? '<br><span class="dim mixnote" title="' + MIX_TITLE + '">mixing product?<br>' + mixTxt(s).replace(/ /g, '') + '</span>' : '') + '</td><td class="num">' + f1(s.level_db) + ' dB</td><td class="num">' + f1(s.above_floor_db) + ' dB</td>';
-    if (withRds) h += '<td class="wrap">' + rds(s) + '</td><td class="num">' + (s.pilot_db > 0 ? '+' : '') + f1(s.pilot_db) + '</td><td class="num">' + f1(s.noise_db) + '</td><td>' + (s.stereo ? 'yes' : '<span class="dim">no</span>') + '</td><td>' + s.if_bandwidth_khz + (s.neighbour_db > -10 ? '<span class="dim"> nb ' + (s.neighbour_khz > 0 ? '+' : '') + s.neighbour_khz + ' kHz ' + Math.round(s.neighbour_db) + ' dB</span>' : '') + '</td>';
+    if (withRds) h += '<td class="wrap">' + rds(s) + '</td><td class="num">' + (s.pilot_db > 0 ? '+' : '') + f1(s.pilot_db) + '</td><td class="num">' + f1(reading(s)) + '</td><td>' + (s.stereo ? 'yes' : '<span class="dim">no</span>') + '</td><td>' + s.if_bandwidth_khz + (s.neighbour_db > -10 ? '<span class="dim"> nb ' + (s.neighbour_khz > 0 ? '+' : '') + s.neighbour_khz + ' kHz ' + Math.round(s.neighbour_db) + ' dB</span>' : '') + '</td>';
     h += '<td><button class="sm" onclick="play(' + s.mhz + ')">play</button> <button class="sm" onclick="plOne(' + i + ')" title="playlist with this station">m3u8</button></td></tr>';
   });
   $('scantable').innerHTML = h + '</table>';

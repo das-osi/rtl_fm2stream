@@ -65,7 +65,7 @@
 
 struct ident
 {
-	float pilot, noise, nb_db;
+	float pilot, noise, reception, nb_db;
 	int stereo, if_bw, nb_khz;
 	int looked, real;			/* measured; and found to be a station */
 	float dbhz, dev;			/* the pilot over the noise density, and its deviation */
@@ -713,6 +713,7 @@ static void *scan_thread(void *arg)
 					nb[b < 0 ? b + 2 : b + 1] = rel;
 				}
 				d->if_bw = station_if_width(nb);
+				d->reception = station_reception(q->noise, nb);
 				if (d->if_bw > 150 && q->noise > -44) d->if_bw = 150;
 				/* what a longer look says: a pilot, a programme; or a quiet carrier (mono, without RDS) */
 				d->real = job_station(q, PILOT_LONG_DB) || (q->info.pi && fabsf(q->carrier_khz) < CARRIER_KHZ)
@@ -771,6 +772,7 @@ static void *scan_thread(void *arg)
 			const struct rds_info *info = &id[i].info;
 			jb_key(&j, "pilot_db"); jb_num(&j, id[i].pilot);
 			jb_key(&j, "noise_db"); jb_num(&j, id[i].noise);
+			jb_key(&j, "blend_noise_db"); jb_num(&j, id[i].reception);
 			jb_key(&j, "stereo"); jb_bool(&j, id[i].stereo);
 			jb_key(&j, "if_bandwidth_khz"); jb_int(&j, id[i].if_bw);
 			jb_key(&j, "neighbour_khz"); jb_int(&j, id[i].nb_khz);

@@ -118,7 +118,7 @@ struct rx
 	int ao_best_index, ao_step_at, ao_steps, ao_done_at;	/* the trial's gain search */
 	float ao_best_q;
 	unsigned ao_rails, ao_bytes;	/* the ADC counts at the start of a step */
-	int if_natural;					/* the width the rules would choose without the floor (0 = not decided yet) */
+	int if_nat_lo, if_nat_hi;			/* the band the rules would choose without the floor, kHz below and above (0 = not decided yet) */
 	float wide_station_db;			/* the wide view: the channel itself (+-48 kHz) against the band's floor, dB */
 	float wide_level_db;			/* ... and its power, dB against a full-scale tone (-99 = not seen) */
 	int if_wider_count;				/* consecutive evaluations that allowed a wider IF */
@@ -252,11 +252,13 @@ void station_on_chunk(const uint8_t *iq, size_t len, void *ctx);
 
 /* for scan.c: the IF (kHz) a station gets with neighbours at these levels against it (dB), 200 and 100 kHz below, 100 and 200 above */
 int station_if_width(const float nb_db[4]);
+float station_reception(float noise_db, const float nb_db[4]);		/* and its noise reading with what the ones 100 kHz away are worth */
 
 /* for af.c (DSP thread) */
 void rx_tune(struct station *s, struct rx *r, uint32_t freq, int offset_tune);
 float rx_quality(const struct rx *r, int *n);		/* median of the per-block noise readings since tuning, dB */
+float rx_reception(const struct rx *r, int *n);		/* the same with what a neighbour 100 kHz away is worth: what one frequency has over another */
 int rx_trial_running(const struct rx *r);			/* the tuning trial (auto_offset_second) is on: no AF search meanwhile */
-void rx_set_if_now(struct rx *r, int bw);			/* AF measurement: the IF width at once, readings from scratch */
+void rx_set_if_now(struct rx *r, int lo, int hi);			/* AF measurement: the IF width at once, readings from scratch */
 void station_release_rx(struct station *s, struct rx *r);	/* hand its receiver to the HTTP thread to close */
 #endif
