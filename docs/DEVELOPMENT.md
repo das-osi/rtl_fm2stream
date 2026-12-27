@@ -429,6 +429,55 @@ detector (`realcheck`), against things the synthetic tests cannot know:
   +-200, +150 kHz, -12..+8 dB) gave the same IF as before; the +150 one is
   now named at its real offset (+153) instead of +100.
 
+## Band scan (2026-12-27)
+
+The scan of the first weeks measured 64 ms per capture at a fixed gain and
+listed the channels 8 dB over the floor and above both neighbours. What it
+missed was measured on 8.5 s rtl_sdr recordings of the whole band (19
+captures at 28 dB, a new aerial), every channel demodulated with four IF
+shapes (75/75, 30/100, 100/30 and 20/20 kHz below/above).
+
+- Whose pilot is it: over 8.5 s a pilot's frequency reads to 0.02 Hz, and
+  the transmitters differ by more (-1.0..+0.8 Hz here; the GPS-locked ones
+  sit together within 0.1). A leaking neighbour shows up with the
+  neighbour's frequency, a carrier 60..100 kHz off the channel, or a
+  deviation under 3 kHz. By that the band had 91 stations, down to ones
+  that are only just there, and three mixing products (99.8, 100.1, 101.6).
+- On the recordings: the old scan listed 51 of the 91, four of them marked as
+  mixing products; the new one 83, 79 and 83 at three moments of them, one
+  marked wrongly once. Both list the three products and mark two. Besides
+  the old one listed two channels with nothing on them, the new one 5..7
+  faint ones (32..38 dB-Hz in the glance) that the reference read below its
+  own limit (30 dB-Hz over 8.5 s, 3.3..9 kHz). Leaks of strong neighbours
+  read up to 39 dB-Hz, but with the carrier 25 kHz or more off, or with
+  little deviation: hence 32 dB-Hz, 3.5..9 kHz and a carrier within 15 kHz.
+- Live, both in turn three times within a minute (weak stations had faded
+  since): old 53, 53, 53 channels, each time 48 of the 91; new 79, 73, 73,
+  of them 75, 69, 69. Among the ones never listed before: a station 7 dB
+  below its neighbour 100 kHz above, noise reading -40 dB with its RDS, and
+  one 26 dB below its neighbour, -35 dB, with its PI. The four that only
+  the old one had go away with the gain the new one takes there (99.8: from
+  23 to 7 dB over the floor): products of the overdriven converter.
+- Mixing products by the pilot's deviation: 99.8 and 101.6 read 11.6 and 13.4
+  kHz (10..20 in single glances), with the pilot frequencies of both
+  parents; the stations 4.9..8.6 kHz. By frequency and level alone the old
+  rule had also marked four stations (91.1, 92.5, 105.2, 107.2: 4.9..6.4 kHz).
+- `pilot_dbhz` against the receiver's noise reading, below 50 dB-Hz: noise =
+  16 - dB-Hz, within 6 dB for nearly all; strong stations read better than
+  that.
+- With RDS, side by side: 70 s for 80 stations, 42 PIs and 37 names (the old
+  one, one after another, minutes later: 108 s for 52, 39 PIs, 33 names).
+  Stations that have not one good block after 2.5 s are given up; three
+  worker threads at nice 10, a station streaming at the same time had no
+  chunk drops, no samples lost by the scan (it says so in the log if there
+  are).
+- Two stations 100 kHz apart and about equally strong: neither gets the 150
+  kHz band (the one momentarily stronger would win both), each the band
+  moved away from the other.
+- A glance is 171 ms of samples of which the pilot spectrum uses 128
+  (7.8 Hz bins); all looks for the band together take 11 s of one Pi 3
+  core.
+
 ## Open items
 
 1. CPU on the Pi: see above; NEON intrinsics for `dot()` in channel.c and

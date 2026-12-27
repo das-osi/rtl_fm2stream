@@ -120,6 +120,8 @@ static int if_cap_for_raster(int khz, float db, float thresh_db)
 	return 250;
 }
 
+int station_if_cap(int khz, float db) { return if_cap_for_raster(khz, db, 0.0f); }
+
 static void set_band(struct rx *s, int lo, int hi)
 {
 	int m = lo < hi ? lo : hi;

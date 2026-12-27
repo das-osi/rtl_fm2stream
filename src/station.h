@@ -248,6 +248,9 @@ double station_latency_ms(struct station *s);
 /* the sources' sample callback; ctx is the struct device (its rx says which chain gets the chunk) */
 void station_on_chunk(const uint8_t *iq, size_t len, void *ctx);
 
+/* for scan.c: the widest IF for a station with a neighbour khz away (on the 100 kHz raster), db against it */
+int station_if_cap(int khz, float db);
+
 /* for af.c (DSP thread) */
 void rx_tune(struct station *s, struct rx *r, uint32_t freq, int offset_tune);
 float rx_quality(const struct rx *r, int *n);		/* median of the per-block noise readings since tuning, dB */

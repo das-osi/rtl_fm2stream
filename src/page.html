@@ -122,7 +122,7 @@ a { color:var(--acc) }
 .slist .f { font-weight:650; font-variant-numeric:tabular-nums; text-align:right }
 .slist .nm { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .slist .nm small { display:block; font-size:12px; color:var(--dim); overflow:hidden; text-overflow:ellipsis }
-.slist li.mix { opacity:.6 }
+.slist li.mix, .slist li.weak { opacity:.6 }
 .slist .play { font-size:12px; color:var(--acc); width:1.2em; text-align:center }
 .st { font-size:10px; font-weight:700; letter-spacing:.04em; color:var(--dim); border:1px solid var(--line); border-radius:4px; padding:0 3px }
 .sig { display:inline-flex; align-items:flex-end; gap:2px; height:14px; vertical-align:-2px }
@@ -227,7 +227,7 @@ td:last-child { padding-right:0 }
   <!-- the stations of the last band scan: tap one to play it -->
   <section class="card stations">
     <div class="hd"><h2>Stations</h2>
-      <div class="scanctl"><label><input type="checkbox" id="scanrds"> with names (RDS, 2–3 min)</label>
+      <div class="scanctl"><label><input type="checkbox" id="scanrds"> with names (RDS, 1–2 min)</label>
         <button class="sm" id="scanbtn" onclick="scan()">Scan band</button></div></div>
     <div id="scanprog"></div>
     <div class="listctl" id="listctl" style="display:none">
@@ -352,7 +352,7 @@ function nowShow() {
     chips.push('<span class="chip ' + q + '" title="noise reading: lower is better">noise ' + f1(live.noise_db) + ' dB</span>');
     chips.push('<span class="chip">IF ' + live.if_bandwidth_khz + ' kHz</span>');
   } else if (sc) {
-    chips.push('<span class="chip">last scan: ' + Math.round(sc.above_floor_db) + ' dB over the floor' + ('noise_db' in sc ? ', noise ' + f1(sc.noise_db) + ' dB' : '') + '</span>');
+    chips.push('<span class="chip">last scan: ' + (sc.clear === false ? 'weak or beside a stronger station' : Math.round(sc.above_floor_db) + ' dB over the floor') + ('noise_db' in sc ? ', noise ' + f1(sc.noise_db) + ' dB' : '') + '</span>');
   }
   $('nowchips').innerHTML = chips.join('');
   const on = playing !== null && same(playing, m);
@@ -411,7 +411,7 @@ async function seek(dir) {
     }
     /* still no stick (another listener or a recording keeps it, or a band scan runs): the last scan's stations */
     const why = (await r.text()).trim();
-    const fs = [...new Set(scanStations.filter(s => !s.mixing_of).map(s => Math.round(s.mhz * 10) / 10))].sort((x, y) => x - y);
+    const fs = [...new Set(scanStations.filter(s => !s.mixing_of && s.clear !== false).map(s => Math.round(s.mhz * 10) / 10))].sort((x, y) => x - y);
     if (!fs.length) { $('seekmsg').textContent = 'cannot seek: ' + why; if (playing !== null && !a.getAttribute('src')) play(cur); return; }
     play(dir > 0 ? (fs.find(f => f > cur + 0.05) ?? fs[0]) : ([...fs].reverse().find(f => f < cur - 0.05) ?? fs[fs.length - 1]));
     $('seekmsg').textContent = 'from the last scan (' + why + ')';
@@ -843,29 +843,34 @@ function download(name, text) {
 }
 /* the whole list: without what is probably a mixing product, when the identification backs that (no
    programme of its own); without identification such a channel is only marked */
-function plList() { return scanStations.filter(s => !(s.mixing_of && 'pi' in s)); }
+/* (the ones that are hardly more than a pilot in the noise stay out too) */
+function plList() { return scanStations.filter(s => !(s.mixing_of && 'pi' in s) && (s.clear !== false || sigLevel(s) || s.pi)); }
 function plAll() { download('fm_stations.m3u8', m3u8(plList())); }
 function plOne(i) { const s = scanStations[i]; download(fileName(f1(s.mhz) + '_' + plName(s)) + '.m3u8', m3u8([s])); }
 function mixTxt(s) { return s.mixing_of ? '2×' + f1(s.mixing_of[0]) + ' − ' + f1(s.mixing_of[1]) : ''; }
 const MIX_TITLE = 'probably not a station: a mixing product of two strong stations (2 × the first − the second), made in an overdriven antenna amplifier or tuner. Less gain in front of the stick makes it go away.';
-/* reception in bars: by the noise reading when the scan has it (the blend: full stereo up to -45, mono from -33), else by the level over the floor */
+/* reception in bars: by the noise reading when the scan has it (the blend: full stereo up to -45, mono from -33), else by the
+   level over the floor, or, where that is a stronger neighbour's (not clear), by the pilot: the noise would read about 16 minus it */
 function sigLevel(s) {
-  if ('noise_db' in s) return s.noise_db <= -50 ? 5 : s.noise_db <= -45 ? 4 : s.noise_db <= -40 ? 3 : s.noise_db <= -33 ? 2 : s.noise_db <= -25 ? 1 : 0;
+  const n = 'noise_db' in s ? s.noise_db : s.clear === false ? 16 - s.pilot_dbhz : null;
+  if (n !== null) return n <= -50 ? 5 : n <= -45 ? 4 : n <= -40 ? 3 : n <= -33 ? 2 : n <= -25 ? 1 : 0;
   const a = s.above_floor_db;
   return a >= 40 ? 5 : a >= 32 ? 4 : a >= 25 ? 3 : a >= 18 ? 2 : a >= 12 ? 1 : 0;
 }
-function sigBars(s) { return '<span class="sig l' + sigLevel(s) + '" title="' + ('noise_db' in s ? 'noise ' + f1(s.noise_db) + ' dB, ' : '') + Math.round(s.above_floor_db) + ' dB over the floor"><i></i><i></i><i></i><i></i><i></i></span>'; }
+function over(s) { return s.clear === false ? s.pilot_dbhz - 40 : s.above_floor_db; }
+const BESIDE = 'weak, or beside a stronger station: found by its stereo pilot';
+function sigBars(s) { return '<span class="sig l' + sigLevel(s) + '" title="' + ('noise_db' in s ? 'noise ' + f1(s.noise_db) + ' dB, ' : '') + (s.clear === false ? BESIDE : Math.round(s.above_floor_db) + ' dB over the floor') + '"><i></i><i></i><i></i><i></i><i></i></span>'; }
 function renderList() {
   const q = ($('filter').value || '').trim().toLowerCase().replace(',', '.'), byS = $('sort').value === 's';
   let list = scanStations.map((s, i) => ({ s, i }));
   if (q) list = list.filter(({ s }) => f1(s.mhz).includes(q) || (s.ps || '').toLowerCase().includes(q) || (s.pty_name || '').toLowerCase().includes(q) || (s.radiotext || '').toLowerCase().includes(q));
-  if (byS) list.sort((a, b) => (sigLevel(b.s) - sigLevel(a.s)) || (b.s.above_floor_db - a.s.above_floor_db));
+  if (byS) list.sort((a, b) => (sigLevel(b.s) - sigLevel(a.s)) || (over(b.s) - over(a.s)));
   const withRds = scanStations.some(s => 'pi' in s);
   $('slist').innerHTML = list.map(({ s, i }) => {
     const ps = (s.ps || '').trim(), pty = s.pty_name && s.pty_name !== 'None' ? s.pty_name : '';
     const nm = s.mixing_of ? '<span class="dim" title="' + MIX_TITLE + '">mixing product?</span><small>' + mixTxt(s) + '</small>'
       : (ps ? esc(ps) : '<span class="dim">' + (withRds ? (s.pi ? 'PI ' + esc(s.pi) : 'no name') : '–') + '</span>') + (pty || s.radiotext ? '<small>' + esc(pty) + (pty && s.radiotext ? ' · ' : '') + esc(s.radiotext || '') + '</small>' : '');
-    return '<li tabindex="0" data-mhz="' + s.mhz + '" data-i="' + i + '"' + (s.mixing_of ? ' class="mix"' : '') + '><span class="f">' + f1(s.mhz) + '</span><span class="nm">' + nm + '</span>'
+    return '<li tabindex="0" data-mhz="' + s.mhz + '" data-i="' + i + '"' + (s.mixing_of ? ' class="mix"' : sigLevel(s) ? '' : ' class="weak"') + '><span class="f">' + f1(s.mhz) + '</span><span class="nm">' + nm + '</span>'
       + '<span>' + (s.stereo ? '<span class="st" title="stereo pilot">ST</span>' : '') + '</span>' + sigBars(s) + '</li>';
   }).join('');
   $('slistempty').style.display = list.length ? 'none' : '';
@@ -888,14 +893,14 @@ function scanProgress(p) {
   }
   scanWasRunning = true; $('scanbtn').disabled = true;
   if (!scanStations.length) $('slistempty').textContent = 'The stations appear here when the scan is done.';
-  /* measuring the band is quick (seconds), identifying takes 2..3 s per station: weigh them so */
+  /* measuring the band is quick (seconds), identifying takes 2..6 s for the stations of each capture: weigh them so */
   let frac, txt, left = '';
   if (p.phase === 'measuring') {
     frac = p.total ? p.done / p.total : 0;
-    if (p.identify) frac *= 0.08;
+    if (p.identify) frac *= 0.1;
     txt = 'measuring the band, capture ' + Math.min(p.done + 1, p.total || 1) + (p.total ? ' of ' + p.total : '') + ' · ' + f1(p.mhz) + ' MHz';
   } else {
-    frac = 0.08 + 0.92 * (p.total ? p.done / p.total : 0);
+    frac = 0.1 + 0.9 * (p.total ? p.done / p.total : 0);
     txt = 'identifying station ' + Math.min(p.done + 1, p.total) + ' of ' + p.total + ' · ' + f1(p.mhz) + ' MHz';
     if (p.done > 0) left = ' · about ' + mmss(p.phase_elapsed_s / p.done * (p.total - p.done)) + ' left';
   }
@@ -905,7 +910,8 @@ function showScan(d, label) {
   const withRds = d.stations.some(s => 'pi' in s);
   const nmix = d.stations.filter(s => s.mixing_of).length;
   scanStations = d.stations;
-  $('scanmsg').textContent = d.stations.length + ' stations' + (nmix ? ', ' + nmix + ' ' + (withRds ? 'probably' : 'possibly') + ' mixing products' : '') + (withRds ? '' : ' · names come with "with names"');
+  const nweak = d.stations.filter(s => !s.mixing_of && !sigLevel(s)).length;
+  $('scanmsg').textContent = d.stations.length + ' stations' + (nweak ? ', ' + nweak + ' very weak' : '') + (nmix ? ', ' + nmix + ' ' + (withRds ? 'probably' : 'possibly') + ' mixing products' : '') + (withRds ? '' : ' · names come with "with names"');
   $('scansum').textContent = (label ? label + ': ' : '') + d.stations.length + ' stations' + (nmix ? ' (' + nmix + ' of them ' + (withRds ? 'probably' : 'possibly') + ' mixing products)' : '') + ', ' + d.captures + ' captures, ' + f1(d.duration_s) + ' s, gain ' + f1(d.gain_db) + ' dB, floor ' + f1(d.noise_floor_db) + ' dB';
   let h = '<table><tr><th class="num">MHz</th><th class="num">level</th><th class="num">over floor</th>' + (withRds ? '<th>RDS</th><th class="num">pilot</th><th class="num">noise</th><th>stereo</th><th>IF</th>' : '') + '<th></th></tr>';
   d.stations.forEach((s, i) => {
@@ -916,7 +922,7 @@ function showScan(d, label) {
   $('scantable').innerHTML = h + '</table>';
   const pl = plList(), left = d.stations.length - pl.length;
   $('plbtn').textContent = 'Playlist (.m3u8, ' + pl.length + ')';
-  $('plbtn').title = 'all stations as a playlist for MPD, VLC, Poweramp…' + (left ? ', without ' + left + ' probable mixing product' + (left > 1 ? 's' : '') + ' (no programme of their own)' : '');
+  $('plbtn').title = 'all stations as a playlist for MPD, VLC, Poweramp…' + (left ? ', without ' + left + ' that ' + (left > 1 ? 'are' : 'is') + ' very weak or probably a mixing product' : '');
   const has = d.stations.length > 0;
   $('listctl').style.display = has ? '' : 'none';
   $('listfoot').style.display = has ? '' : 'none';

@@ -113,8 +113,9 @@ the frequency (type it, or step by 0.1 MHz), play, seek, record, and the
 stream's address for other players. Below it the stations of the last band
 scan, to tap and play, with a filter, sorted by frequency or by signal; the
 bars go by the noise reading when the scan identified the stations (four of
-five: good enough for full stereo), else by the level over the floor. Then a
-card for each running station with its noise, stereo blend, IF, gain, spectrum,
+five: good enough for full stereo), else by the level over the floor (for a
+station found by its pilot only, by that); a dimmed one is hardly receivable.
+Then a card for each running station with its noise, stereo blend, IF, gain, spectrum,
 RDS and AF following, and the last scan's readings as a table. On a phone a
 small player stays at the bottom while the page is scrolled, and the lock
 screen's previous and next buttons seek. The page polls `/api/status` once a
@@ -144,8 +145,8 @@ sharing another's receiver shows that one's graph.
 
 The page's seek buttons (◀◀ and ▶▶) go to the next
 station down or up, like a car radio: a free stick measures from the current
-frequency onwards, only as far as the next channel that stands out (the band
-scan's rule), wrapping at the band edges, while the station keeps playing;
+frequency onwards, only as far as the next channel that stands out by its
+level (the band scan's first rule), wrapping at the band edges, while the station keeps playing;
 that takes well under a second (`/api/seek?from=MHZ&dir=1|-1`). With no free
 stick the page stops its playback, the station's own stick seeks (a seek may
 take the stick of a station without listeners, like a new station may) and the
@@ -154,7 +155,7 @@ is wanted elsewhere (another listener, a recording) does it step through the
 last band scan's stations. The last scan's
 result is kept by the server (`/api/scan/last`), so it is there again after a
 reload or on another device. A running scan shows its progress
-(captures while it measures the band, then station by station with the time
+(captures while it measures the band, then the stations done with the time
 left when it identifies them), also on every other device that has the page
 open: the status has it as `"scan": { "running", "phase", "done", "total",
 "mhz", "elapsed_s", ... }`. While anything is being recorded a red light
@@ -188,28 +189,46 @@ An overdriven antenna amplifier (or tuner) makes stations of its own: two
 strong ones at f1 and f2 give third-order mixing products at 2 f1 - f2 and
 2 f2 - f1, which a scan finds like any station. With an 18 dB amplifier in
 line, 99.8 (2 x 100.4 - 101.0), 101.6 and 100.0 came in 19..30 dB over the
-floor; with less gain in front of the stick they were gone. A scan therefore
-marks a channel as a probable mixing product (`"mixing_of": [f1, f2]`, and
-`"mixing_products"`, their count) when it sits at 2 f1 - f2 of two stations
-at most 1 MHz apart, f1 at least 35 dB over the floor, the channel at least
-10 dB weaker than f1 and not more than 3 dB stronger than f2, and the pair's
-other product (2 f2 - f1, weaker than this one by as much as f2 is weaker
-than f1) is there where it should stand out clearly. With `rds=1`
-a channel that has a programme of its own (a PI neither of the two has) is
-not marked, and the marked ones are left out of the page's playlist of all
-stations; without identification a real station can sit on such a
-frequency, so they are only marked ("possibly"). The page shows the mark
-in the list and the table. If a scan finds them, turn the amplifier
-down: they cost reception on the real stations around them too.
+floor; with less gain in front of the stick they were gone. The scan turns
+the tuner's gain down where the converter clips, which avoids those made in
+the stick, and marks a channel as a probable mixing product (`"mixing_of":
+[f1, f2]`, and `"mixing_products"`, their count) when it sits at 2 f1 - f2 of
+two stations at most 1 MHz apart, f1 at least 35 dB over the floor, the
+channel at least 10 dB weaker than f1 and not more than 3 dB stronger than
+f2, and its stereo pilot does not say otherwise: a product swings twice as
+far as f1, so its pilot reads 10 to 20 kHz of deviation where a station's
+reads 7.5 at most. (Without a pilot to go by, the pair's other product, 2 f2
+- f1, must be there where it should stand out clearly.) With `rds=1` a
+channel that has a programme of its own (a PI neither of the two has) is not
+marked either, and the marked ones are left out of the page's playlist of all
+stations; the quick scan takes roughly one product in four for a station, when
+the two pilots in it happen to cancel. The page shows the mark in the list
+and the table. If a scan finds them, turn the amplifier down: they cost
+reception on the real stations around them too.
 
-`GET /api/scan` scans the band on a free receiver: 1.5 MHz captures every
-1.1 MHz, the power of each 100 kHz channel and the channels that stand out
-as stations, about 3 s for 87.5-108 MHz. `?rds=1` then tunes each found
-station for up to 3 s and adds pilot, noise, stereo, the IF it would get and
-its RDS (two to three minutes for a full band); `?from=&to=` limit the range,
-`?gain=` sets the tuner gain for the level measurement. 503 when no
-receiver is free. Levels are dB relative to a full-scale tone per 1.5 kHz
-bin, i.e. only comparable with each other.
+`GET /api/scan` scans the band on a free receiver, about 8 s for 87.5-108
+MHz on a Pi 3: 1.5 MHz captures every 1.1 MHz, the power of each 100 kHz
+channel, and on every channel with something on it a look for a stereo pilot.
+A station is a channel that stands out by its level (8 dB over the floor and
+above both neighbours; `"clear": true`), or one with a pilot of its own
+(`"clear": false`): the weak ones, and those 100 kHz beside a stronger
+station, which show no peak in the band's spectrum but can come in well once
+the IF is moved away from the neighbour. For the latter `above_floor_db` is
+mostly the neighbour's; `pilot_dbhz`, the pilot over the noise density beside
+it, tells how a station comes in: well above 50, and down at 32 there is
+next to nothing left to listen to (40 is a noise reading of about -25 dB).
+Weak mono stations are not found this way.
+
+`?rds=1` then receives all stations of a capture side by side, for up to 6 s
+or until each has its RDS, and adds pilot, noise, stereo, the IF it would
+get, the strongest neighbour within 200 kHz and the RDS (70 s for a band of
+80 stations on a Pi 3, with up to three threads at low priority). Channels
+that turn out to be neither a pilot, a programme nor a quiet carrier are
+dropped. `?from=&to=` limit the range, `?gain=` sets the tuner gain for the
+level measurement (it is turned down where the converter clips; the levels
+are given as if it had not been). 503 when no receiver is free. Levels are
+dB relative to a full-scale tone per 1.5 kHz bin, i.e. only comparable with
+each other.
 
 `GET /api/status` returns JSON with the receivers (the sticks present at the
 last look for a free one, and those in use), the running stations and

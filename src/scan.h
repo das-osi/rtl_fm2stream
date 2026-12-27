@@ -1,9 +1,10 @@
 /*
  * Band scan on a free receiver (or a seek: from a station to the next one up or down): the power of every 100 kHz channel between
- * two frequencies from a few 1.5 MHz captures (about 4 s for the whole FM
- * band), the channels that stand out as stations, and optionally each
- * station tuned for a moment to read its pilot, noise and RDS (2..3 s per
- * station).
+ * two frequencies from a few 1.5 MHz captures (some 8 s for the whole FM
+ * band). Stations are the channels that stand out by their level, and those
+ * with a stereo pilot of their own: weak ones, or beside a stronger one.
+ * Optionally all stations of a capture are then received side by side for
+ * up to 6 s, for their noise reading and RDS (1..2 min for the band).
  *
  * scan_start() runs the scan on its own thread and returns at once; the
  * HTTP thread collects the JSON result with scan_take_result() after being
@@ -17,9 +18,8 @@
 struct scan_params
 {
 	uint32_t from_hz, to_hz;	/* channel raster: 100 kHz steps from from_hz */
-	int identify;				/* tune every found station for its RDS/pilot/noise */
+	int identify;				/* receive every found station for its RDS/pilot/noise */
 	int gain_tenth_db;			/* tuner gain for the level measurement */
-	struct station_config cfg;	/* for the identification stations */
 	int seek_dir;				/* seek instead of a scan: +1 up, -1 down, from start_hz to the next station */
 	uint32_t start_hz;
 };
