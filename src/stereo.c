@@ -54,6 +54,7 @@ void stereo_init(struct stereo *s, int deemphasis_us)
 	s->hiblend = 1;
 	fir_lowpass(s->split_h, ST_SPLIT_TAPS, 2000, ST_OUT_RATE);
 	s->use_62k = 1;
+	s->neighbour_db = -99;
 	/*
 	 * A noise reading N means an unweighted signal-to-noise ratio of about -N - 3.6 dB in full stereo
 	 * (each channel, 20 Hz..15 kHz, 50 us, against a 75 kHz deviation sine; measured with pilot-only
@@ -127,6 +128,9 @@ static void blend_update(struct stereo *s)
 	if (s->pilot && s->p19_db - s->n62_db < BLEND_PILOT_MIN_DB - 2) s->pilot = 0;
 	if (!s->pilot && s->p19_db - s->n62_db > BLEND_PILOT_MIN_DB + 2) s->pilot = 1;
 
+	/* what a neighbour lets into L-R comes in bursts, which the probes and their 3 s floor leave out on purpose */
+	s->blend_db = s->neighbour_db < -90 ? s->n62_db : 10.0f * log10f(powf(10.0f, s->n62_db / 10.0f) + powf(10.0f, s->neighbour_db / 10.0f));
+
 	if (!s->pilot || s->force_mono) target = 0;
 	else if (!s->blend_enabled) target = 1;
 	else
@@ -134,7 +138,7 @@ static void blend_update(struct stereo *s)
 		/* multipath wrecks the subcarrier first: measured with synthetic echoes, a reading of 5 % still
 		 * gives 30 dB of separation, 20 % only 17 dB with -35 dB THD+N, so blend towards mono from 12 to 30 % */
 		float mp_target = (30.0f - s->multipath) / 18.0f;
-		target = (s->mono_db - s->n62_db) / (s->mono_db - s->stereo_db);
+		target = (s->mono_db - s->blend_db) / (s->mono_db - s->stereo_db);
 		if (target > 1) target = 1;
 		if (target < 0) target = 0;
 		if (mp_target < 0) mp_target = 0;

@@ -7,7 +7,11 @@
  * the current frequency and the AFs one after the other (the noise reading of
  * the stereo decoder, same stick for all, so the numbers compare), and is
  * closed again. When an AF beats the current frequency by AF_BETTER_DB twice
- * in a row, the spare stick stays on it, the two audio streams are aligned by
+ * in a row, or reads not much worse, the spare stick stays on it and both are
+ * listened to side by side (compare.h: how much noise and distortion of its
+ * own each has in the audio; the noise reading does not know what a neighbour
+ * 100 kHz away, or the narrow filter against it, does to the sound). The
+ * cleaner one is kept: the two audio streams are aligned by
  * cross-correlation (transmitters of one programme are not in sync, and two
  * sticks deliver with different delays) and cross-faded; the old stick is
  * then closed. Nothing is lost or repeated: when the new frequency's audio
@@ -35,6 +39,7 @@ enum af_state
 	AF_MEASURE,			/* the spare receiver measures the current frequency and the AFs */
 	AF_CONFIRM,			/* ... and the winner against the current frequency once more */
 	AF_ALIGN,			/* the spare receiver runs on the winner; waiting for audio to align */
+	AF_LISTEN,			/* ... and both are compared by their sound */
 	AF_XFADE,			/* cross-fading to it */
 	AF_HUNT_FADE,		/* single receiver: fading out */
 	AF_HUNT,			/* single receiver: measuring the AFs */
@@ -52,6 +57,11 @@ struct af_freq
 	int fails;			/* checks in a row that found nothing usable there (no PI, or another) */
 	double hold_until;	/* not checked again before this (10 min, doubling per failure, up to 2 h) */
 	double clip_at;		/* when a check last had to turn the gain down for clipping here, 0 = never */
+	/* the last comparison by sound, against heard_ref */
+	double heard_at;	/* 0 = never */
+	uint32_t heard_ref;
+	float heard_db;		/* how much cleaner this one sounded, dB (0 as well when they could not be compared) */
+	float heard_q, heard_ref_q;	/* the two noise readings at that time: when they move, it is worth another try */
 };
 
 struct af_meas
@@ -93,6 +103,14 @@ struct af
 	float best_db;
 	struct af_meas m;
 	int probe_gain;					/* tenths of dB the probe measures with */
+	int listen;						/* seconds to compare the two by their sound before switching, 0 = switch on the readings alone */
+	int listened;					/* that is over, the AF won: line up once more and cross-fade */
+	int sound_only;					/* the readings alone would not have switched */
+	struct compare *cmp;
+	uint64_t cmp_pos;				/* the next frame of the active chain's ring to compare; frame i + cmp_k of the probe's is the same */
+	int64_t cmp_k;
+	unsigned cmp_drops;				/* chunks both chains had lost when it began: one more, and the two are no longer lined up */
+	int cmp_tries;
 	double align_until;
 	double align_try_at;
 	/* reception of the active receiver, for the single-receiver search */
@@ -113,7 +131,7 @@ struct af
 	float hunt_from_db;
 	/* history */
 	int switches;
-	struct { uint32_t from, to; float from_db, to_db, offset_ms, score, gap_s; double at; int how; } last;	/* how: 1 = cross-fade, 2 = retune (gap_s: the audio's pause) */
+	struct { uint32_t from, to; float from_db, to_db, offset_ms, score, gap_s, sound_db; double at; int how; } last;	/* how: 1 = cross-fade, 2 = retune (gap_s: the audio's pause) */
 };
 
 struct station;
@@ -121,6 +139,7 @@ struct rx;
 struct jbuf;
 
 void af_init(struct station *s);
+void af_free(struct station *s);
 void af_second(struct station *s);					/* DSP thread, once a second */
 void af_chunk(struct station *s, struct rx *r);		/* DSP thread, after each processed chunk of either chain */
 void af_events(struct station *s, int probe_result, int give_up);	/* DSP thread: the HTTP thread's answers (see struct af) */

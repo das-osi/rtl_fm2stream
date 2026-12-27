@@ -521,6 +521,7 @@ function afInfo(s) {
   const x = [];
   let st = 'AF ' + esc(a.state);
   if (a.checking_mhz) st += ' ' + f1(a.checking_mhz);
+  if (a.state === 'comparing') st = '<span title="Both frequencies are listened to side by side: what they have in common is the programme, the rest is each one\'s own noise and distortion">AF: comparing the sound</span>';
   if (a.probe) st += ' on ' + esc(a.probe);
   const others = (a.frequencies || []).filter(f => !f.current), held = others.filter(f => f.hold_s);
   if (a.state === 'waiting' && a.candidates === 0 && !others.length) {
@@ -542,13 +543,13 @@ function afInfo(s) {
   const fs = (a.frequencies || []).filter(f => f.age_s !== undefined || f.current);
   if (fs.length > 1) x.push(fs.map(f => '<span class="tag mono"'
     + (f.hold_s ? ' style="opacity:.45' + (f.other ? ';text-decoration:line-through' : '') + '" title="' + (f.other ? 'another programme (PI ' + esc(f.pi) + ')' : 'nothing receivable') + ', not checked again for ' + Math.ceil(f.hold_s / 60) + ' min"'
-      : (f.other ? ' title="other PI ' + esc(f.pi) + '" style="text-decoration:line-through"' : (f.pi && a.pi && f.pi !== a.pi ? ' title="regional variant (PI ' + esc(f.pi) + ')"' : ''))) + '>'
-    + (f.current ? '<b>' + f1(f.mhz) + '</b>' : f1(f.mhz)) + (f.noise_db !== undefined ? ' ' + Math.round(f.noise_db) + ' dB' : '') + '</span>').join(''));
+      : (f.other ? ' title="other PI ' + esc(f.pi) + '" style="text-decoration:line-through"' : (f.sound_db ? ' title="' + (f.sound_db > 0 ? 'sounded cleaner' : 'sounded worse') + ' than the current frequency by ' + f1(Math.abs(f.sound_db)) + ' dB when both were compared ' + Math.max(1, Math.round(f.sound_age_s / 60)) + ' min ago"' : f.pi && a.pi && f.pi !== a.pi ? ' title="regional variant (PI ' + esc(f.pi) + ')"' : ''))) + '>'
+    + (f.current ? '<b>' + f1(f.mhz) + '</b>' : f1(f.mhz)) + (f.noise_db !== undefined ? ' ' + Math.round(f.noise_db) + ' dB' : '') + (f.sound_db ? ' ♪' + (f.sound_db > 0 ? '+' : '−') + Math.max(1, Math.round(Math.abs(f.sound_db))) : '') + '</span>').join(''));
   if (a.last_switch) {
     const l = a.last_switch, ago = l.ago_s < 120 ? Math.round(l.ago_s) + ' s' : Math.round(l.ago_s / 60) + ' min';
     x.push('moved ' + f1(l.from_mhz) + ' → ' + f1(l.to_mhz) + ' ' + ago + ' ago ('
       + (l.how === 'cut' ? 'another programme had come onto ' + f1(l.from_mhz)
-        : Math.round(l.from_noise_db) + ' → ' + Math.round(l.to_noise_db) + ' dB, '
+        : Math.round(l.from_noise_db) + ' → ' + Math.round(l.to_noise_db) + ' dB, ' + (l.sound_db > 0 ? 'sounds ' + f1(l.sound_db) + ' dB cleaner, ' : '')
           + (l.how === 'cross-fade' ? 'cross-fade, ' + Math.abs(Math.round(l.offset_ms)) + ' ms ' + (l.offset_ms >= 0 ? 'ahead' : 'behind')
             : 'retuned' + (l.gap_s ? ' with a ' + l.gap_s.toFixed(1) + ' s pause' : ''))) + ')');
   }
@@ -562,7 +563,8 @@ function metrics(s) {
   const nb = (s.neighbours || []).length ? '<div class="s" title="stations next to this one, level against it">' + s.neighbours.slice(0, 3).map(n => f1(n.mhz) + ' ' + (n.db > 0 ? '+' : '') + Math.round(n.db) + ' dB').join(' · ') + '</div>' : '';
   return '<div class="m" title="the noise reading: lower is better; full stereo up to ' + Math.round(s.blend_start_db ?? -45) + ' dB, mono from -33 dB"><div class="k">Noise</div><div class="v">' + f1(s.noise_db) + ' dB</div>'
       + '<div class="qbar"><i style="width:' + qw + '%;background:' + qc + '"></i></div><div class="s">level ' + Math.round(s.if_level_db) + ' dBFS</div></div>'
-    + '<div class="m"><div class="k">Stereo</div>' + stereoCell(s) + (s.multipath_percent >= 8 ? '<div class="s">multipath ' + Math.round(s.multipath_percent) + '%</div>' : '') + '</div>'
+    + '<div class="m"><div class="k">Stereo</div>' + stereoCell(s) + (!s.mono && s.blend_noise_db > s.noise_db + 1 && s.blend_noise_db > s.blend_start_db ? '<div class="s" title="a neighbour 100 kHz away gets into the stereo part of the sound: together with the noise as bad as a reading of ' + f1(s.blend_noise_db) + ' dB, so it is blended like that">held back by a neighbour</div>' : '')
+      + (s.multipath_percent >= 8 ? '<div class="s">multipath ' + Math.round(s.multipath_percent) + '%</div>' : '') + '</div>'
     + '<div class="m"><div class="k">IF filter</div><div class="v">' + s.if_bandwidth_khz + ' kHz</div>'
       + '<div class="s">' + (s.if_auto ? 'auto' : 'fixed') + (s.if_below_khz !== s.if_above_khz ? ' · <span title="the passband is moved away from the neighbour: narrow on its side, wide on the other (mono)">' + s.if_below_khz + ' below, ' + s.if_above_khz + ' above</span>' : '') + '</div>' + nb + '</div>'
     + '<div class="m"><div class="k">Gain</div><div class="v">' + f1(s.gain_db) + ' dB</div><div class="s">' + (s.agc ? 'AGC' : 'fixed') + agcNote(s) + '</div></div>'

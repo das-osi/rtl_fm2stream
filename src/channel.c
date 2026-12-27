@@ -149,7 +149,7 @@ static int width_index(int bw_khz)
 	return -1;
 }
 
-int channel_band_ok(const float *power, float margin_db, int lo_khz, int hi_khz)
+int channel_band_ok(const float *power, float margin_db, int lo_khz, int hi_khz, int known)
 {
 	float excess[SPEC_N], wanted = excess_of(power, excess), interf = 0;
 	int k, blo = width_index(2 * lo_khz), bhi = width_index(2 * hi_khz);
@@ -158,13 +158,14 @@ int channel_band_ok(const float *power, float margin_db, int lo_khz, int hi_khz)
 	for (k = 0; k < SPEC_N; k++)
 	{
 		int f = (k - SPEC_N / 2) * SPEC_BIN_HZ;
+		if (f < 0 ? known & 1 : known & 2) continue;
 		if (f <= -60000) interf += excess[k] * if_h2[blo][k];		/* a band's edge and skirt on each side are those of the */
 		else if (f >= 60000) interf += excess[k] * if_h2[bhi][k];	/* symmetric filter of twice that half width */
 	}
 	return interf < wanted * powf(10.0f, -margin_db / 10.0f);
 }
 
-int channel_auto_if(const float *power, float margin_db, int *nb_khz, float *nb_db)
+int channel_auto_if(const float *power, float margin_db, int known, int *nb_khz, float *nb_db)
 {
 	float sorted[SPEC_N], excess[SPEC_N], noise, wanted = 0, best = 0, margin = powf(10.0f, -margin_db / 10.0f);
 	int k, b, best_k = SPEC_N / 2;
@@ -199,7 +200,7 @@ int channel_auto_if(const float *power, float margin_db, int *nb_khz, float *nb_
 	{
 		float interf = 0;
 		for (k = 0; k < SPEC_N; k++)
-			if (abs(k - SPEC_N / 2) * SPEC_BIN_HZ >= 60000) interf += excess[k] * if_h2[b][k];
+			if (abs(k - SPEC_N / 2) * SPEC_BIN_HZ >= 60000 && !(k < SPEC_N / 2 ? known & 1 : known & 2)) interf += excess[k] * if_h2[b][k];
 		if (interf < wanted * margin) return chan_if_bandwidths[b];
 	}
 	return chan_if_bandwidths[CHAN_IF_CHOICES - 1];

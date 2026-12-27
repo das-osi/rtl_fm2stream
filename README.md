@@ -270,7 +270,12 @@ sidebands at 21.2 kHz (`noise_21k_db`, 14.5 dB lower for the same noise),
 taken as the minimum over the last 3 s. Splatter from a neighbour 100 kHz
 away reaches 62 kHz with every loud passage but not 21 kHz, multipath
 products the other way round, so the clean probe wins and the blend does not
-pump with somebody's programme.
+pump with somebody's programme. What such a neighbour does to the stereo
+part of the sound is counted by its level instead (automatic IF only): it is
+worth a noise reading of its level less 37 dB (39 through 110 kHz), so one at
+-6 dB counts like noise at -43 dB. `blend_noise_db` is the noise and that
+together, which the blend goes by; the page says "held back by a neighbour"
+when that is what takes some of the stereo away.
 
 A noise reading N stands for an unweighted signal-to-noise ratio of about
 -N - 3.6 dB in full stereo (each channel, 20 Hz..15 kHz, 50 us, against a
@@ -340,7 +345,7 @@ s: the channel against the floor of the 1.5 MHz the stick sees); an empty
 one, less than 6 dB over the floor, is done with at once instead of
 waiting 2.5 s for a PI that cannot come. Then two steps: first the PI, with the IF at 150 kHz or wider (narrower filters cut into RDS: on
 a weak AF it no longer decodes at 80 kHz, and an AF with a strong neighbour
-100 kHz away, which gets 60 kHz, would mostly count as "nothing there"),
+100 kHz away, which gets a narrow one, would mostly count as "nothing there"),
 then the noise at the width the
 station would get on that frequency (the noise reading itself is the same
 at any width, but through 150 kHz such a neighbour would make the AF read
@@ -360,7 +365,25 @@ hours, so a station with a long list of AFs that cannot be received here
 soon has nothing left to check, and the second stick stays closed. The
 status shows these as `hold_s`, the page fades them. An AF that is 3 dB better is measured
 once more against the current frequency; if it wins again, the spare stick
-stays on it, the two audio streams are aligned by cross-correlation and
+stays on it.
+
+Before it switches, the station listens to both (unless the AF reads 8 dB
+better or more). The noise reading comes from beside the audio band and does
+not know what a neighbour 100 kHz away does to the sound, nor the filter that
+is moved away from it, nor multipath. So the two audio streams are lined up
+and compared for six seconds: what they have in common is the programme, the
+rest is each one's own noise and distortion, weighted as the ear hears it. An
+AF that sounds 1.5 dB worse is left alone after all. And an AF that reads
+only a little better, or up to 8 dB worse, is listened to as well (ten
+seconds, while the current frequency reads worse than -50 dB): one that
+sounds 2 dB cleaner is taken against the readings (stereo against mono counts
+as 1 dB). The verdict stands for ten minutes, or until one of the readings has
+moved by 4 dB; the status has it as `sound_db`, the page as ♪ with the dB.
+It takes the spare stick some 15 seconds, 3 % of a Pi 3 core, and a common
+programme: where the regions send their own, the comparison sees no difference
+and the readings decide. With one stick there is nothing to compare.
+
+For the switch the two streams are aligned by cross-correlation and
 cross-faded over 85 ms, and the old stick is closed: the stations' roles have
 swapped. Transmitters of one programme are not in step (tens of ms are
 common), so the switch neither skips nor repeats anything: when the new
@@ -407,7 +430,7 @@ station on its frequency; with `af=0` a request for 98.1 also gets a station
 of its own rather than the one that moved there.
 
 The `af` object of a station in the status: `state` (`waiting`,
-`measuring`, `confirming`, `aligning`, `cross-fading`; with one stick
+`measuring`, `confirming`, `aligning`, `comparing`, `cross-fading`; with one stick
 `fading out`, `searching`, `settling`), the PI followed, the stick used
 for the check (`probe`), `next_check_s`, `spare` (false when the last check
 found every stick in use: the status page then says "no free stick for
@@ -418,9 +441,10 @@ now; 0 when none is known yet or all are on hold, and the page says which),
 programme now), every known frequency of the programme with its last
 measurement (`noise_db`, lower is better; `pi`; `other`: another
 programme's; `level_db`: the channel over the band's floor at the quick look;
-`by`: spare receiver or retune) and the `last_switch` (from, to, both noise
+`sound_db`: how much cleaner it sounded than the current frequency, and
+`sound_age_s`; `by`: spare receiver or retune) and the `last_switch` (from, to, both noise
 readings, how: `cross-fade`, `retune` or `cut` (back from another
-programme, not lined up), and for a cross-fade the audio offset and the
+programme, not lined up), and for a cross-fade `sound_db`, the audio offset and the
 correlation found, for a retune the length of the pause, `gap_s`). The log has a line for every switch; `-v`
 adds every measurement.
 
@@ -593,8 +617,8 @@ By default (`--if-bw auto`) each station starts at 250 kHz and a 256-point
 spectrum of the IF input (1.5 kHz bins, averaged every second, first look
 after 0.15 s) decides: the widest filter that keeps the adjacent-channel
 energy 12 dB below the wanted station is used, and a strong neighbour caps
-it further (table in `station.c`, measured with `tools/synth_mpx.py
---neighbour`). The neighbours come from the wide view (the whole 1.5 MHz,
+it further; for one 100 kHz away the table below decides alone (measured, see
+there; in `station.c`). The neighbours come from the wide view (the whole 1.5 MHz,
 see `neighbours` above), where they show at their real place and level; the
 IF spectrum only reaches +-192 kHz and shows a neighbour 200 kHz away as a
 sideband at about 177 kHz, 4 dB low and depending on its programme, and an
@@ -604,10 +628,13 @@ view sees no station 100 or 200 kHz away.
 
 | neighbour's distance          | its level against the station | IF      |
 |------------------------------:|-------------------------------|--------:|
-| 100 kHz                       | -6 dB or more                 | 60 kHz  |
-| 100 kHz                       | +5 dB or more                 | 40 kHz  |
+| 100 kHz                       | -15 dB or more                | 150 kHz |
+| 100 kHz                       | -6 dB or more                 | 110 kHz |
+| 100 kHz                       | -3.5 dB or more               | 75 / 40, moved away from it |
+| 100 kHz                       | +3 dB or more                 | 55 / 30, moved away from it |
+| 100 kHz                       | +18 dB or more                | 100 / 20, moved away from it |
 | 126..165 kHz (off the raster) | +5 dB or more                 | 110 kHz |
-| 126..165 kHz (off the raster) | +15 dB or more                | 60 kHz  |
+| 126..165 kHz (off the raster) | +15 dB or more                | 55 / 30, moved away from it |
 | 200 kHz                       | -3 dB or more                 | 200 kHz |
 | 200 kHz                       | +22 dB or more                | 150 kHz |
 | 300 kHz and more              | any                           | -       |
@@ -630,50 +657,44 @@ they cost the station some 12 dB of THD+N (-43 dB) at every width from
 110 kHz up, 40 dB stronger 16 dB. What is lost there is the 8-bit
 converter's dynamic range, not selectivity.
 
-When the neighbour that asks for 40 or 60 kHz is on one side only (the other
-side free up to 200 kHz), the passband is moved away from it instead: as
-narrow as before on the neighbour's side (20 kHz from -3 dB up, 30 below
-that), 100 kHz on the other (75 if a station 200 kHz away there asks for
-150 kHz), mono as well. The same happens for a weaker neighbour on one
-side, from -14 dB, once the symmetric filter has come down to 110 kHz for
-it: there only 7..8 dB of separation are left anyway. The filter is the
-same, the signal is turned by half the difference before it and back after
-it. THD+N (`tools/synth_mpx.py --neighbour 100 N`, the automatic choice
-before and now):
+A neighbour 100 kHz away is the hard case: what is wide enough for the
+station lets the neighbour in, and what keeps it out cuts into the station's
+own modulation, which distorts. When it is on one side only (the other side
+free, or held to 150 kHz by a station 200 kHz away), the passband is moved
+away from it: narrow on its side, wider on the other, in mono, as the stereo
+subcarrier does not survive a side of 40 kHz or less. The filter is the same,
+the signal is turned by half the difference before it and back after it.
+Neighbours on both sides get a narrow filter on both.
 
-| neighbour 100 kHz away | before         | now                         |
-|-----------:|----------------|-----------------------------|
-| -20 dB     | 250 kHz, -40 dB (stereo) | unchanged         |
-| -15 dB     | 150 kHz, -40 dB (26 dB separation) | unchanged |
-| -12 dB     | 110 kHz, -42 dB (8 dB separation) | 100 / 30, -60 dB |
-| -10 dB     | 110 kHz, -40 dB (7 dB separation) | 100 / 30, -58 dB |
-| -8 dB      | 110 kHz, -39 dB (7 dB separation) | 100 / 30, -56 dB |
-| -6 dB      | 60 kHz, -42 dB | 100 below / 30 above, -54 dB |
-| -4 dB      | 60 kHz, -35 dB | 100 / 30, -52 dB            |
-| -2 dB      | 60 kHz, -31 dB | 100 / 20, -49 dB            |
-| 0 dB       | 60 kHz, -29 dB | 100 / 20, -46 dB            |
-| +5 dB      | 40 kHz, -29 dB | 100 / 20, -37 dB            |
-| +10 dB     | 40 kHz, -25 dB | 100 / 20, -27 dB            |
-| 133..150 kHz away, +7..+19 dB | 40 kHz, -47 dB | 100 / 20, -50 dB |
+How narrow and how wide was measured with recordings of real stations: one
+of the strong ones here, another one at a known level 100 kHz beside it and
+noise added, the station alone as the reference. Programme over noise and
+distortion, mono sum, ITU-R 468 weighted, in dB for a loud pop station (101.0),
+a talk station (93.9) and a second pop station (90.1):
 
-(From -6 dB up "before" was mono already; the moved band is mono throughout.
-At -15 and -20 dB it would measure -62 and -65 dB, but that would give up
-real stereo, so the symmetric filter stays.)
+| neighbour | 150 kHz        | 110 kHz        | 75 / 40            | 55 / 30            | 100 / 20       |
+|----------:|----------------|----------------|--------------------|--------------------|----------------|
+| -10 dB    | **41, 38, 33** | 41, 39, 33     | 36, 35, 33         | 27, 26, 24         | 20, 9, 18      |
+| -6 dB     | 41, 38, 29     | **41, 38, 29** | 36, 35, 29         | 27, 26, 23         | 20, 9, 17      |
+| -4 dB     | 40, 25, 28     | **41, 38, 28** | 36, 35, 28         | 27, 26, 23         | 20, 9, 17      |
+| -2 dB     | 20, 11, 25     | 23, 31, 26     | **36, 35, 26**     | 27, 26, 22         | 20, 9, 16      |
+| 0 dB      | 7, 3, 14       | 17, 24, 23     | **33, 35, 24**     | 27, 26, 21         | 20, 9, 16      |
+| +2 dB     | 2, -2, 1       | 12, 17, 14     | **27, 30, 22**     | 27, 26, 19         | 20, 9, 15      |
+| +4 dB     | -1, -6, -3     | 10, 13, 7      | 22, 26, 20         | **27, 26, 18**     | 20, 9, 14      |
+| +8 dB     | -4, -10, -7    | 7, 6, 2        | 17, 19, 14         | **23, 23, 14**     | 20, 9, 11      |
+| +12 dB    | -5, -14, -10   | 4, 0, -1       | 12, 12, 8          | **20, 20, 10**     | 20, 9, 8       |
+| +20 dB    | -15, -20, -19  | -2, -9, -14    | 6, 1, -11          | 12, 9, -10         | **16, 9, -10** |
 
-Without a neighbour a moved band is as clean as 60 kHz (-67 dB against
--66). A weak station (the 110 kHz rule below) gets 55 kHz on the free side:
-on a weak synthetic signal (`--noise 0.35`) that is 6 dB better than 100
-kHz with the neighbour at 0 dB and 1 dB worse at -4 dB. Neighbours on both sides keep the symmetric
-filter. In stereo a moved band did not pay: cutting one side of the FM
-spectrum adds distortion of its own (no neighbour: 75 kHz below / 125 above
--46.6 dB against -48.2 for 150 kHz, at 7 dB more separation; 55 / 125 -30
-dB against -46 for 110 kHz), so the 200 kHz cases above stay as they are.
-On air: 93.8 MHz here, 21 dB below 93.9, went to 100 below / 20 above and
-decoded its RDS within 2 s, which it did not do in 30 s at 40 kHz (the
-noise reading was the same, -40 against -41 dB).
+(Bold: the automatic choice.) Until 2026-12-27 that choice went by the
+distortion of test tones, which put the band at 100 / 30 from -14 dB and at
+100 / 20 from -3 dB on, and by the spectrum alone at 110 kHz from about
+-12 dB: 17 dB for the talk station with a neighbour at -6 dB, 9 dB from -3 dB
+up. A programme's loud passages reach far further out than a test tone's, and
+a lopsided band distorts them more the more lopsided it is.
+A weak station (the 110 kHz rule below) gets 55 kHz at most on the free side.
+For a neighbour 200 kHz away the filter stays symmetric, which keeps the stereo.
 The status has `if_below_khz` and `if_above_khz`, the page shows the band
 under the IF width and shades it in the spectrum.
-
 
 A weak station gets 150 kHz once its noise reading is worse than -44 dB
 for five seconds (back to the other rules when it is 3 dB better for five):
@@ -685,7 +706,9 @@ of the discriminator. A real recording of a station with no neighbours at
 and the reading was 1.6 dB better at 150. Close to the FM threshold (62 kHz
 noise probe above -27 dB for five seconds) it goes on to 110 kHz.
 Narrowing happens at once, widening after five clean seconds with
-6 dB of hysteresis; the filters are cross-faded so the switch is silent. At 80 kHz and below the stereo subcarrier's sidebands are cut, so those
+6 dB of hysteresis (ten seconds and 1.5 dB for a neighbour 100 kHz away, where
+too narrow costs as much as too wide; none in the first 13 s); the filters are
+cross-faded so the switch is silent. At 80 kHz and below the stereo subcarrier's sidebands are cut, so those
 settings play mono (like a real tuner's narrow mode). RDS at 57 kHz suffers
 too, how much depends on the signal: on the synthetic test signal (blocks
 decoded in 10 s) a strong station decodes perfectly at 110 and 80 kHz and

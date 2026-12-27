@@ -15,7 +15,8 @@ src/source_file.c   real-time paced loop replay of rtl_sdr recordings; PATH@MHZ:
 src/station.c/h     one station = up to two receiver chains (struct rx) + DSP thread + output (cross-fade, mute) + FLAC encoder + clients;
                     the output ring and follow_*: a station sending another one's output (same programme, one stick)
 src/af.c/h          AF following: the check on a spare stick, the single-stick search, the audio alignment
-src/fft.c/h         radix-2 complex FFT (the alignment's cross-correlation)
+src/compare.c/h     which of two receptions of one programme sounds cleaner (AF following)
+src/fft.c/h         radix-2 complex FFT (the alignment's cross-correlation, the comparison)
 src/channel.c/h     u8 IQ 1.536 MS/s -> complex 384 kHz, IF filter (two FIR stages)
 src/demod.c/h       discriminator + inverse-sinc + decimation -> MPX 192 kHz
 src/stereo.c/h      pilot/noise resonators, blend, 16.6 kHz FIR, decimation, de-emphasis
@@ -103,8 +104,7 @@ contrib/            systemd unit
   filter h[k] e^(jwk) whatever the phase reference, so the rotation table
   starts anew in each block; the stage-1 output (and so the IF spectrum)
   stays centred on the carrier. Cost (dspbench, x86): channel stage 11.1 ->
-  14.6 ms/s. Tested with `tools/synth_mpx.py --neighbour` at each band
-  (stereo and `--mono`): the moved band pays only in mono, see README.
+  14.6 ms/s. When it is used: see "A neighbour 100 kHz away".
 - Discriminator: atan2 of x[n] * conj(x[n-1]) at 384 kHz. A phase difference
   over one sample is a sinc(f T) average: -0.14 dB at 38 kHz, which alone
   caps separation at 42 dB. `demod.c` convolves the decimation low-pass
@@ -301,6 +301,107 @@ at -31.7 with PS still complete, 24 % at -30.4 without a PS in 21 s, no
 sync at -24. PR1 live at -32.2: 10 %. So RDS lasts about 3 dB beyond
 `--af-poor`; -33 stays as the point where the audio is mono.
 
+### Listening before switching (2026-12-27)
+
+A station squeezed between two others 100 kHz away (103.6 here, IF moved to
+100 kHz below and 30 above) read -40 dB, its AF -38: it stayed, and sounded
+off-tune. With one side of the IF below 75 kHz only the 21 kHz probe is left,
+and what the neighbour and the cut sidebands do to the audio does not reach
+that gap. (Most of what was wrong there was the filter itself, see "A
+neighbour 100 kHz away".) So the sound itself is compared (compare.c), on both
+sticks at once:
+
+- With A = S + Na and B = gS + Nb (S the programme, both lined up), the
+  cross-spectrum over 2 s holds only S; |A|^2 - |AB*|/g is what A has of its
+  own, |B|^2 - |AB*|g what B has. g by 280 Hz groups from the loudest cells,
+  where the noise does not count. ITU-R 468 weighted, 0.3..15 kHz. It sees
+  down to about 30 dB below the programme (g is not known better). Repeats
+  within 1 dB over 7 s.
+- 17 programmes on two frequencies each, live, 28 s, mono sum, with the filter
+  as it was then (dB, +: the first is better):
+
+  | pair (MHz)   | reading | sound | |
+  |--------------|--------:|------:|---|
+  | 93.9 / 105.9  | +17.3 | +4.4 | |
+  | 101.0 / 102.4 | +15.2 | 0.0  | regional versions: their differences hide the noise |
+  | 103.0 / 90.8  | +12.3 | +2.0 | |
+  | 88.2 / 96.0   | +10.5 | +5.9 | |
+  | 100.8 / 93.8  | +9.9  | +0.5 | |
+  | 95.4 / 96.2   | +7.7  | +1.2 | |
+  | 91.1 / 103.5  | +7.1  | +7.2 | |
+  | 99.0 / 92.5   | +7.1  | +0.4 | |
+  | 103.9 / 104.5 | +4.8  | +2.5 | |
+  | 103.0 / 106.7 | +3.7  | -3.4 | **the reading is wrong** |
+  | 90.9 / 95.9   | +3.7  | -1.9 | **the reading is wrong** (the first one's IF 30+100) |
+  | 92.2 / 98.2   | +2.8  | +0.7 | |
+  | 103.6 / 96.7  | +2.5  | +4.2 | (103.6 at 75+75 this time) |
+  | 97.3 / 99.5   | -1.5  | +1.4 | |
+  | 90.1 / 91.8   | -3.2  | +1.5 | |
+  | 105.2 / 105.6 | -8.0  | 0.0  | regional versions |
+  | 89.2 / 106.2  | -20.1 | -3.5 | |
+
+  Beyond 8 dB the reading was never wrong, so such an AF is taken without
+  listening, and one that much worse is not listened to.
+- compare.c agrees with the analysis in numpy within 0.3 dB; 265 ms of CPU for
+  10 s on the Pi 3 (2.7 % of a core).
+
+### A neighbour 100 kHz away (2026-12-27)
+
+The rules for a neighbour 100 kHz away came from `tools/synth_mpx.py`: a tone
+in the wanted station, THD+N at the output. That says how much of the neighbour
+gets in, and nothing about what the filter does to a real programme, whose
+loud passages reach much further out than a tone at 80 %. With the comparison
+above the same recording (both stations of a pair, raw samples) could be
+judged through different filters. Programme over noise and distortion, weighted, dB:
+
+| station | its neighbour | the rules then          | 150 kHz fixed | the rules now          |
+|---------|--------------:|------------------------:|--------------:|-----------------------:|
+| 103.6   | -8 dB         | 6.2 (100 + 30, mono)    | 19.8          | 18.6 (150 kHz, stereo) |
+| 90.9    | -5 dB         | 11.7 (30 + 100, mono)   | 11.1          | 11.7 (110 kHz, stereo) |
+| 104.5   | -2 dB         | 11.2 (20 + 100, mono)   | 16.9          | 17.5 (40 + 75, mono)   |
+| 90.8    | +5 dB         | 6.9 (100 + 20, mono)    | no programme  | 11.3 (55 + 30, mono)   |
+| 96.0    | +8 dB         | 11.7 (20 + 75, mono)    |               | 10.7 (30 + 55, mono)   |
+| 103.5   | +11 dB        | 10.3 (100 + 20, mono)   | no programme  | 10.6 (55 + 30, mono)   |
+
+(kHz below + above the carrier; the narrow side is the neighbour's. RDS blocks decoded, good / bad, in 38 s: 104.5
+1345 / 130 then, 1656 / 53 now; 90.8 1008 / 264 and 1094 / 209. 96.0 is a weak one,
+-26 dB, and went back and forth between two bands under the old rules.)
+
+So the rules were measured again on real programmes: a recording of a strong
+station (101.0 loud pop, 93.9 talk, 90.1 pop), filtered to +-105 kHz, another
+one's moved 100 kHz beside it at -14..+20 dB, noise 26 dB below the station,
+through the receiver's own channel, demodulator and stereo decoder for each of
+12 bands; the reference is the station alone at 250 kHz, and what the output
+has in common with it over 1..4 s is the programme (here at one and the same
+clock, so it sees down to 45 dB). The table is in the README. In short:
+
+- up to -6 dB 150 kHz is as good as anything, and it keeps the stereo; 110 kHz
+  (stereo with 22 dB of separation) is better by 0..13 dB at -4 dB;
+- from there a moved band, mono: 75 / 40 wins to +2..+4 dB, 55 / 30 to about
+  +16 dB, 100 / 20 above. 40 / 40 is 1..3 dB behind 75 / 40 at 0 dB for pop and 7 for talk;
+- the far side must not be much wider than the near one: 100 / 40 instead of
+  75 / 40 costs the talk station 10 dB, 100 / 30 instead of 55 / 30 8 dB;
+- the spectrum criterion (12 dB between the station and everything beyond
+  60 kHz) asked for 110 kHz from about -12 dB on; it is left out now on a side
+  with a neighbour 80..125 kHz away (`known` in channel_auto_if), and the
+  measured steps decide alone;
+- in stereo the neighbour comes through much more: programme over noise and
+  distortion of left and right together, neighbour at -6 dB, 150 kHz, hardly any
+  noise added: 101.0 20.0 dB (mono sum 49.1), 100.4 13.3 (45.3), 90.1 16.7
+  (30.1); 110 kHz 1..2.4 dB better. It goes with the neighbour's level, 1 dB per
+  dB, and so does noise with the noise reading, so the one can be given in the
+  other: level - 37 dB through 150 kHz (36.8, 37.2; 90.1 34), - 39 through 110
+  (38.4, 39.6; 35). The probes leave it out on purpose (it comes in bursts), so
+  the blend adds it to the noise reading (`neighbour_db` in stereo.c): full
+  stereo up to about -8 dB, and at -4 dB the highs of L-R mostly mono, which
+  holds what is heard at the level the blend holds noise at;
+- the hysteresis is 1.5 dB there (and ten seconds), as the steps are close
+  together and a band that is too narrow costs as much as one that is too wide.
+  90.9 with its neighbour at -5 dB stayed in the mono band for good after a
+  first look that said +1 (once -3); so there is none in the first 13 s, and the
+  wide view averages 31 short spectra spread over each second instead of 16
+  from one 5 ms stretch, and 28 over the first 0.15 s.
+
 ## Measurements (x86, replay sources)
 
 `tools/stereo_test.sh build/rtl_fm2stream 250 200 150 110 80` with the
@@ -493,8 +594,9 @@ shapes (75/75, 30/100, 100/30 and 20/20 kHz below/above).
    blend rules. Kept after listening on the Pi; `--blend-start` /
    `?blendstart=` for other tastes.
 3. Auto IF bandwidth: done (spectrum.c, channel_auto_if, auto_if_update in
-   station.c); the thresholds come from the synthetic two-station tests in
-   the README. The neighbours come from the wide view (wide_update, every
+   station.c); the thresholds come from recordings of real stations for a
+   neighbour 100 kHz away and from the synthetic two-station tests for the
+   rest, see the README. The neighbours come from the wide view (wide_update, every
    chain, once a second just before the decision), the IF spectrum's own
    reading only off the raster and as the fallback within the hysteresis.
    A wide-view window (+-48 kHz around a raster point) only counts as a

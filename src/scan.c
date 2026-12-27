@@ -498,8 +498,8 @@ static int job_station(const struct job *j, float limit)
 
 /*
  * The IF bands to try on a channel, by its neighbours' levels against its own: 150 kHz unless one comes near
- * it, and for each neighbour from -14 dB up the band moved away from it, as the automatic IF of a station
- * would have it (see shift_band in station.c); both strong: narrow on both sides.
+ * it, and for each neighbour from -14 dB up the band moved away from it (for the pilot and RDS, which need
+ * less of the station than its sound does: see shift_band in station.c); both strong: narrow on both sides.
  */
 static int bands_for(float below, float above, int band[4][2])
 {
@@ -699,21 +699,21 @@ static void *scan_thread(void *arg)
 			{
 				struct job *q = &full[i];
 				struct ident *d = &id[q->ch];
-				int c = q->ch, b, worst = 0;
+				int c = q->ch, b;
+				float nb[4] = { -99, -99, -99, -99 };
 				d->looked = n > 0;
 				d->dbhz = q->pilot; d->dev = q->pilot_khz;
 				d->pilot = q->p19 - q->noise; d->noise = q->noise; d->stereo = q->stereo; d->info = q->info;
 				/* the strongest neighbour up to 200 kHz away, and the IF the station would get */
 				d->nb_db = -99;
-				d->if_bw = q->lo + q->hi;
 				for (b = -2; b <= 2; b++) if (b && c + b >= 0 && c + b < nchan && dist[c + b] < 1e8f)
 				{
 					float rel = sig[c + b] - sig[c];
-					int w = station_if_cap(b * 100, rel);
 					if (rel > d->nb_db) { d->nb_db = rel; d->nb_khz = b * 100; }
-					if (!worst || w < worst) worst = w;
+					nb[b < 0 ? b + 2 : b + 1] = rel;
 				}
-				if (q->lo == 75 && q->hi == 75) d->if_bw = q->noise > -44 && worst > 150 ? 150 : (worst ? worst : 250);
+				d->if_bw = station_if_width(nb);
+				if (d->if_bw > 150 && q->noise > -44) d->if_bw = 150;
 				/* what a longer look says: a pilot, a programme; or a quiet carrier (mono, without RDS) */
 				d->real = job_station(q, PILOT_LONG_DB) || (q->info.pi && fabsf(q->carrier_khz) < CARRIER_KHZ)
 					|| (clear[c] && q->noise < QUIET_DB && fabsf(q->carrier_khz) < CARRIER_KHZ);

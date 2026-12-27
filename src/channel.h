@@ -75,9 +75,10 @@ void channel_if_input(const struct channel *c, const float **re, const float **i
  * adjacent-channel energy (everything beyond +-60 kHz above the noise floor)
  * at least margin_db below the wanted signal (+-50 kHz). Fills in the
  * strongest neighbour (kHz offset, dB relative to the wanted signal) when the
- * pointers are given.
+ * pointers are given. known: the sides (1 below, 2 above the carrier) whose
+ * neighbour the caller has a rule of its own for; they are left out of the test.
  */
-int channel_auto_if(const float *power, float margin_db, int *nb_khz, float *nb_db);
+int channel_auto_if(const float *power, float margin_db, int known, int *nb_khz, float *nb_db);
 /* the same test for a passband lo kHz below and hi kHz above the carrier (half widths as in channel_set_if_band) */
-int channel_band_ok(const float *power, float margin_db, int lo_khz, int hi_khz);
+int channel_band_ok(const float *power, float margin_db, int lo_khz, int hi_khz, int known);
 #endif

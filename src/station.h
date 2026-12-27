@@ -150,6 +150,8 @@ struct rx
 	int peak;						/* the largest ADC sample (of 128) since the last tuning */
 	/* what the stick sees around the station, once a second (for the status page; see wide_update) */
 	float wide_pow[WIDE_N];			/* smoothed power per 3 kHz bin, tuner centre at WIDE_N / 2 */
+	float wide_acc[WIDE_N];			/* the FFTs since the last update, spread over the time */
+	int wide_nfft;
 	int8_t wide_db[WIDE_SHOW];		/* 6 kHz bins, dB relative to the station's own peak level */
 	int wide_from_khz;				/* offset of the first shown bin from the station */
 	int wide_ok;
@@ -248,8 +250,8 @@ double station_latency_ms(struct station *s);
 /* the sources' sample callback; ctx is the struct device (its rx says which chain gets the chunk) */
 void station_on_chunk(const uint8_t *iq, size_t len, void *ctx);
 
-/* for scan.c: the widest IF for a station with a neighbour khz away (on the 100 kHz raster), db against it */
-int station_if_cap(int khz, float db);
+/* for scan.c: the IF (kHz) a station gets with neighbours at these levels against it (dB), 200 and 100 kHz below, 100 and 200 above */
+int station_if_width(const float nb_db[4]);
 
 /* for af.c (DSP thread) */
 void rx_tune(struct station *s, struct rx *r, uint32_t freq, int offset_tune);

@@ -48,6 +48,8 @@ struct stereo
 	int force_mono;					/* set while the IF filter cuts the stereo subcarrier (narrow IF) */
 	int use_62k;					/* the 62 kHz probe is inside the IF passband (IF >= 150 kHz) */
 	float multipath;				/* modulation-correlated envelope ripple in %, set by the station (multipath_feed) */
+	float neighbour_db;				/* the noise reading a neighbour 100 kHz away is worth in L-R, set by the station; -99 = none */
+	float blend_db;					/* n62_db and that together: what the blend goes by */
 	/* blend thresholds on the noise reading: full stereo below stereo_db; with the frequency-dependent
 	 * blend the highs of L-R are gone at hi_mono_db and the lows at mono_db, with the flat blend all of
 	 * it at flat_mono_db. The blend position (gain) runs linearly in dB from 1 at stereo_db to 0 at mono_db. */

@@ -67,18 +67,28 @@ static void multipath_feed(struct rx *s, const float *re, const float *im, const
 
 #define AUTO_IF_MARGIN_DB		12.0f	/* adjacent energy must stay this far below the wanted signal */
 #define AUTO_IF_WIDEN_EXTRA_DB	6.0f	/* and this much further, for five evaluations, before widening again */
+#define IF_START_CHUNKS			1200	/* the first look (0.15 s) may be off: no hysteresis on the neighbours' levels in the first 13 s */
+#define IF_WIDER_S				5		/* evaluations (seconds) in a row that ask for a wider band before it is given, */
+#define IF_WIDER_NB_S			10		/* ... with a neighbour 100 kHz away, whose level has less hysteresis */
 
 /*
  * A neighbour that is about as strong as the wanted station or stronger sweeps
  * into the channel with its modulation peaks, which the static spectrum
- * criterion underestimates. Measured with tools/synth_mpx.py (THD+N of the
- * wanted station): at 100 kHz spacing a neighbour from -4 dB up is best
- * received at 60 kHz (mono), at -10 dB 150 kHz still gives 38 dB of
- * separation; at 133..150 kHz spacing 150 kHz is fine up to 0 dB, 110 kHz
+ * criterion underestimates; a narrow filter, on the other hand, cuts into the
+ * station's own modulation, and test tones say little about how much that costs.
+ * So for 100 kHz spacing: measured with recordings of real stations (loud pop and
+ * talk, the neighbour another one at a known level, noise added; the station
+ * alone as the reference; programme over noise and distortion in mono, ITU-R 468
+ * weighted; see "A neighbour 100 kHz away" in docs/DEVELOPMENT.md): 150 kHz up to
+ * -6 dB, 110 kHz up to -3.5 dB; stronger ones get a band moved away from them,
+ * 75 kHz on the free side and 40 on theirs up to +3 dB, 55 and 30 up to +18 dB,
+ * 100 and 20 beyond (shift_band).
+ * At 133..150 kHz spacing (tools/synth_mpx.py, THD+N) 150 kHz is fine up to 0 dB, 110 kHz
  * is better at +10 dB and only mono (60 kHz) works at +20 dB; at 200 kHz
  * spacing 150 kHz works at +30 dB. Returns the widest IF allowed for such a
- * neighbour, 250 when there is none; the thresholds get thresh_db added
- * (0 for narrowing, negative for the hysteresis before widening).
+ * neighbour, twice what its side gets, 250 when there is none; the thresholds get
+ * thresh_db added (0 for narrowing, negative for the hysteresis before widening; a
+ * quarter of it at 100 kHz, where the steps are close together and too narrow costs as much as too wide).
  */
 static int if_cap_for_neighbour(int nb_khz, float nb_db, float thresh_db, int slack_khz)
 {
@@ -86,10 +96,12 @@ static int if_cap_for_neighbour(int nb_khz, float nb_db, float thresh_db, int sl
 	if (a > 165) return 250;
 	if (a <= 125)
 	{
-		/* 40 kHz beats 60 kHz by about 5 dB of THD+N against a neighbour 100 kHz away at any level, but
-		 * costs the wanted station 20 dB on loud passages, so it is kept for the clearly stronger ones */
-		if (nb_db >= thresh_db + 5) return 40;
-		return nb_db >= thresh_db - 6 ? 60 : 250;
+		float d = nb_db - 0.25f * thresh_db;
+		if (d >= 18) return 40;
+		if (d >= 3) return 60;
+		if (d >= -3.5f) return 80;
+		if (d >= -6) return 110;
+		return d >= -15 ? 150 : 250;
 	}
 	if (nb_db >= thresh_db + 15) return 60;
 	if (nb_db >= thresh_db + 5) return 110;
@@ -120,8 +132,6 @@ static int if_cap_for_raster(int khz, float db, float thresh_db)
 	return 250;
 }
 
-int station_if_cap(int khz, float db) { return if_cap_for_raster(khz, db, 0.0f); }
-
 static void set_band(struct rx *s, int lo, int hi)
 {
 	int m = lo < hi ? lo : hi;
@@ -137,52 +147,60 @@ static void set_if(struct rx *s, int bw)
 
 /*
  * A neighbour 100 kHz away on one side only (or 133..150 kHz, which the wide view puts on the raster):
- * rather than a narrow filter around the carrier (40 or 60 kHz, mono), the passband stays as narrow on
- * the neighbour's side and is 100 kHz wide on the other, mono as well. Measured with tools/synth_mpx.py,
- * THD+N in mono, the narrow filter against the moved one: 100 kHz away at -6 dB 60 kHz -42 dB, 30/100
- * -54; -4 dB -35 / -52; -2 dB 40 kHz -35, 20/100 -49; 0 dB -34 / -45; +5 dB -29 / -37; +10 dB -25 / -27;
- * 133 kHz away at +20 dB 40 kHz -47, 30/125 -57; without a neighbour both -67. With the near side at 20
- * the far side's width makes no difference from 55 to 125 kHz (so less is fine where a station
- * 200 kHz away on that side asks for it); on a weak signal (synth_mpx --noise
- * 0.35) 20/55 beats 20/100 by 6 dB at 0 dB (30/55 loses 1 dB to 30/100 at -4 dB), so a weak station gets 55. Keeping stereo the same way
- * (near side 55 or 75 kHz) was no better than the symmetric filter, as the one-sided cut adds
- * distortion of its own (no neighbour: 75/125 -46.6 dB against 75/75 -48.2 at 7 dB more separation;
- * 55/125 -30 against 55/55 -46), so the passband is only moved for mono.
+ * rather than a narrow filter around the carrier (40..80 kHz), the passband stays that narrow on
+ * the neighbour's side and is wider on the other, mono as well. How wide goes with the narrow side: 75 kHz with
+ * 40, 55 with 30, 100 with 20. More is not better on real programmes, as a lopsided band distorts: with a neighbour
+ * at 0 dB 75 / 40 gives a talk station 35 dB of programme over noise and distortion, 100 / 40 25 dB and 40 / 40 27 dB;
+ * at +8 dB 55 / 30 23, 100 / 30 17, 30 / 30 15 dB. (Test tones had said 100 kHz, and 30 or 20 on the narrow side from
+ * -14 dB up: 17 dB for that station with a neighbour at -6 dB, where 150 kHz gives it 38.)
  */
-#define SHIFT_FAR_KHZ			100
-#define SHIFT_FAR_WEAK_KHZ		55
-#define SHIFT_FAR_MIN_KHZ		55		/* the free side must allow this much (110 kHz symmetric) */
-#define SHIFT_FROM_DB			-14.0f	/* a neighbour this strong moves the band once the symmetric filter is at 110 kHz */
+static int shift_far_khz(int near) { return near >= 40 ? 75 : (near == 30 ? 55 : 100); }
 
-static int shift_near_khz(float near_db, float thresh_db)
-{
-	return near_db >= thresh_db - 3 ? 20 : 30;
-}
-
-/*
- * The moved band for a neighbour 100 kHz away on one side, if the other side is free; 0 if not. Also for a
- * weaker one (from -14 dB) when the symmetric filter has come down to 110 kHz anyway, which leaves 7 dB of
- * separation: 100 kHz away at -8 dB 110 kHz gives THD+N -39 dB at 7 dB separation, moved (100 / 30, mono)
- * -56; -10 dB -40 / -58; -12 dB -42 / -60 (8 dB separation). At -15 dB the symmetric filter stays at
- * 150 kHz with 26 dB of separation (-40 dB), which is left as it is.
- */
-static int shift_band(struct rx *s, const float *power, float margin_db, int width, const int *cap, const float *near_db,
-		float thresh_db, int *lo, int *hi)
+/* the moved band (kHz below and above the carrier) for a neighbour on one side, by what each side allows ([1] above), if the other side is freer; 0 if not */
+static int moved_band(const int *cap, int weak, int *lo, int *hi)
 {
 	int side, far, near;
-	if (width > 110) return 0;
 	for (side = 0; side < 2; side++)
 	{
-		if (!(cap[side] <= 60 || (width <= 110 && near_db[side] >= thresh_db + SHIFT_FROM_DB)) || cap[!side] < 2 * SHIFT_FAR_MIN_KHZ) continue;
-		far = s->weak_ref_db != 0 ? SHIFT_FAR_WEAK_KHZ : SHIFT_FAR_KHZ;
+		near = cap[side] / 2;
+		if (near > 40) continue;
+		far = shift_far_khz(near);
+		if (weak && far > 55) far = 55;
 		if (far > cap[!side] / 2) far = cap[!side] / 2;		/* a station 200 kHz away on the free side may still hold it to 75 */
-		near = shift_near_khz(near_db[side], thresh_db);
+		if (far <= near) continue;
 		*lo = side ? far : near;
 		*hi = side ? near : far;
-		return channel_band_ok(power, margin_db, *lo, *hi);
+		return 1;
 	}
 	return 0;
 }
+
+static int shift_band(struct rx *s, const float *power, float margin_db, int width, const int *cap, int known, int *lo, int *hi)
+{
+	return width <= 80 && moved_band(cap, s->weak_ref_db != 0, lo, hi) && channel_band_ok(power, margin_db, *lo, *hi, known);
+}
+
+/* for the scan: the IF a station gets with neighbours at these levels, 200 and 100 kHz below, 100 and 200 above (dB against it) */
+int station_if_width(const float nb_db[4])
+{
+	int cap[2] = { 250, 250 }, k, c, lo, hi;
+	for (k = 0; k < 4; k++)
+	{
+		c = if_cap_for_raster((k < 2 ? k - 2 : k - 1) * 100, nb_db[k], 0.0f);
+		if (c < cap[k > 1]) cap[k > 1] = c;
+	}
+	return moved_band(cap, 0, &lo, &hi) ? lo + hi : (cap[0] < cap[1] ? cap[0] : cap[1]);
+}
+
+/*
+ * A neighbour 100 kHz away also gets into the stereo difference signal, far more than into the sum: at -6 dB the sum has
+ * 30..49 dB of programme over noise and distortion through 150 kHz, full stereo 13..20 dB, as much as with noise at a
+ * reading of about -43 dB. Measured like the bands above, with three stations and neighbours from -14 to -2 dB: a
+ * neighbour is worth a noise reading of its level less 37 dB through 150 kHz, less 39 dB through 110 (a third pair
+ * said 34 and 35). The blend takes it as such.
+ */
+#define NB_NOISE_WIDE_DB		37.0f
+#define NB_NOISE_110_DB			39.0f
 
 #define WEAK_NOISE_DB			-27.0f	/* 62 kHz probe: close to the FM threshold, 110 kHz */
 #define WEAK_RECOVER_DB			3.0f	/* widen again when the 21 kHz probe has improved this much */
@@ -197,29 +215,29 @@ static int shift_band(struct rx *s, const float *power, float margin_db, int wid
 #define WEAKER_RECOVER_DB		3.0f
 
 /* whether a band passes what the neighbours (caps per side), an AF measurement (floor), weakness and the spectrum ask for */
-static int band_acceptable(const struct rx *s, const float *power, int lo, int hi, const int *cap)
+static int band_acceptable(const struct rx *s, const float *power, int lo, int hi, const int *cap, int known)
 {
 	if (2 * lo > cap[0] || 2 * hi > cap[1]) return 0;
 	if (s->if_floor && (2 * lo < s->if_floor || 2 * hi < s->if_floor)) return 0;
 	if (s->weak_ref_db != 0 && lo + hi > 110) return 0;
 	if (s->weak150 && lo + hi > 150) return 0;
-	return channel_band_ok(power, AUTO_IF_MARGIN_DB, lo, hi);
+	return channel_band_ok(power, AUTO_IF_MARGIN_DB, lo, hi, known);
 }
 
 /* automatic IF bandwidth: narrow at once when the current filter lets a neighbour in, widen slowly */
 static void auto_if_update(struct rx *s)
 {
 	float power[SPEC_N], near_db[2] = { -99, -99 };		/* per side, [1] above: the level of a neighbour 100..165 kHz away */
+	float power_nb = 0, hyst = s->chunks_done > IF_START_CHUNKS ? -6.0f : 0.0f;
 	int near_khz[2] = { 0, 0 };
-	int current = s->chan.if_bw_khz, narrow, wide, cap, i, near_pos = 0, near_neg = 0;
+	int current = s->chan.if_bw_khz, narrow = 250, wide = 250, cap, i, near_pos = 0, near_neg = 0, known = 0;
 	int cap_n[2] = { 250, 250 }, cap_w[2] = { 250, 250 };	/* per side: what the neighbours there allow, narrowing and widening */
 	int cur_lo = s->chan.if_lo_khz, cur_hi = s->chan.if_hi_khz, lo_n, hi_n, lo_w, hi_w, moved_n, moved_w;
 	const char *why = "adjacent channels";
 	char nbtxt[64], bandtxt[48];
 	if (spectrum_read(&s->spec, power) == 0) return;
-	narrow = channel_auto_if(power, AUTO_IF_MARGIN_DB, &s->nb_khz, &s->nb_db);
-	wide = channel_auto_if(power, AUTO_IF_MARGIN_DB + AUTO_IF_WIDEN_EXTRA_DB, NULL, NULL);
-	/* the stations around, from the wide view; 6 dB of hysteresis before widening */
+	channel_auto_if(power, AUTO_IF_MARGIN_DB, 0, &s->nb_khz, &s->nb_db);
+	/* the stations around, from the wide view; 6 dB of hysteresis before widening (1.5 for one 100 kHz away) */
 	for (i = 0; s->wide_ok && i < s->nb_count; i++)
 	{
 		int khz = s->nb_list[i].khz;
@@ -229,7 +247,7 @@ static void auto_if_update(struct rx *s)
 		cap = if_cap_for_raster(khz, db, 0.0f);
 		if (cap < narrow) { narrow = cap; snprintf(nbtxt, sizeof(nbtxt), "neighbour at %+d kHz, %+.0f dB", khz, db); why = nbtxt; }
 		if (cap < cap_n[khz > 0]) cap_n[khz > 0] = cap;
-		cap = if_cap_for_raster(khz, db, -6.0f);
+		cap = if_cap_for_raster(khz, db, hyst);
 		if (cap < wide) wide = cap;
 		if (cap < cap_w[khz > 0]) cap_w[khz > 0] = cap;
 		if (abs(khz) <= 165 && db > near_db[khz > 0]) { near_db[khz > 0] = db; near_khz[khz > 0] = khz; }
@@ -242,11 +260,22 @@ static void auto_if_update(struct rx *s)
 		cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, 0.0f, 0);
 		if (cap < narrow) { narrow = cap; snprintf(nbtxt, sizeof(nbtxt), "neighbour at %+d kHz, %+.0f dB", s->nb_khz, s->nb_db); why = nbtxt; }
 		if (cap < cap_n[s->nb_khz > 0]) cap_n[s->nb_khz > 0] = cap;
-		cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, -6.0f, 10);		/* and 10 kHz further away before widening */
+		cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, hyst, 10);		/* and 10 kHz further away before widening */
 		if (cap < wide) wide = cap;
 		if (cap < cap_w[s->nb_khz > 0]) cap_w[s->nb_khz > 0] = cap;
 		if (abs(s->nb_khz) <= 165 && s->nb_db > near_db[s->nb_khz > 0]) { near_db[s->nb_khz > 0] = s->nb_db; near_khz[s->nb_khz > 0] = s->nb_khz; }
 	}
+	/* what the spectrum itself asks for: everything but a neighbour 100 kHz away, for which the rule above is measured
+	   (12 dB of distance, as for anything unknown, would be 110 kHz already at -12 dB) */
+	for (i = 0; i < 2; i++) if (near_db[i] >= -20 && abs(near_khz[i]) >= 80 && abs(near_khz[i]) <= 125) known |= 1 << i;
+	cap = channel_auto_if(power, AUTO_IF_MARGIN_DB, known, NULL, NULL);
+	if (cap <= narrow) { narrow = cap; why = "adjacent channels"; }
+	cap = channel_auto_if(power, AUTO_IF_MARGIN_DB + AUTO_IF_WIDEN_EXTRA_DB, known, NULL, NULL);
+	if (cap < wide) wide = cap;
+	/* and what these neighbours do to the stereo sound */
+	s->st.neighbour_db = -99;
+	for (i = 0; i < 2; i++) if (known & (1 << i)) power_nb += powf(10.0f, near_db[i] / 10.0f);
+	if (power_nb > 0) s->st.neighbour_db = 10.0f * log10f(power_nb) - (channel_if_min_half(&s->chan) >= 75 ? NB_NOISE_WIDE_DB : NB_NOISE_110_DB);
 	/*
 	 * A weak station is mono anyway, and a narrower IF lets less noise through the discriminator.
 	 * Judged with the 62 kHz probe, which only works inside a 150 kHz or wider filter, for five
@@ -291,12 +320,12 @@ static void auto_if_update(struct rx *s)
 	   and the IF spectrum alone asks for 110 kHz then, which the moved band passes as well) */
 	lo_n = hi_n = narrow / 2;
 	lo_w = hi_w = wide / 2;
-	moved_n = shift_band(s, power, AUTO_IF_MARGIN_DB, narrow, cap_n, near_db, 0.0f, &lo_n, &hi_n);
+	moved_n = shift_band(s, power, AUTO_IF_MARGIN_DB, narrow, cap_n, known, &lo_n, &hi_n);
 	if (!moved_n) lo_n = hi_n = narrow / 2;
-	moved_w = shift_band(s, power, AUTO_IF_MARGIN_DB + AUTO_IF_WIDEN_EXTRA_DB, wide, cap_w, near_db, -6.0f, &lo_w, &hi_w);
+	moved_w = shift_band(s, power, AUTO_IF_MARGIN_DB + AUTO_IF_WIDEN_EXTRA_DB, wide, cap_w, known, &lo_w, &hi_w);
 	if (!moved_w) lo_w = hi_w = wide / 2;
 	/* 60 and 80 kHz (a side of 30..40) cut the 38 kHz subcarrier's sidebands (RF +-23..53 kHz): what is left of L-R is garbage, stay mono */
-	if ((lo_n != cur_lo || hi_n != cur_hi) && ((lo_n <= cur_lo && hi_n <= cur_hi) || !band_acceptable(s, power, cur_lo, cur_hi, cap_n)))
+	if ((lo_n != cur_lo || hi_n != cur_hi) && ((lo_n <= cur_lo && hi_n <= cur_hi) || !band_acceptable(s, power, cur_lo, cur_hi, cap_n, known)))
 	{
 		if (moved_n)
 		{
@@ -311,7 +340,7 @@ static void auto_if_update(struct rx *s)
 	}
 	else if (lo_w >= cur_lo && hi_w >= cur_hi && (lo_w > cur_lo || hi_w > cur_hi))
 	{
-		if (++s->if_wider_count >= 5)
+		if (++s->if_wider_count >= (known && hyst != 0 ? IF_WIDER_NB_S : IF_WIDER_S))
 		{
 			if (moved_w)
 			{
@@ -461,7 +490,7 @@ static void rx_reset_chain(struct station *s, struct rx *r)
 	r->if_wider_count = r->weak_count = r->weak150 = r->weak150_count = 0;
 	r->weak_ref_db = 0;
 	r->nb_khz = 0; r->nb_db = -99;
-	r->wide_ok = 0; r->nb_count = 0; r->wide_station_db = r->wide_level_db = -99;
+	r->wide_ok = 0; r->wide_nfft = 0; r->nb_count = 0; r->wide_station_db = r->wide_level_db = -99;
 	r->if_level_db = -60; r->ripple_percent = 0;
 	r->blocks_seen = 0;
 	r->qn = r->qpos = 0;
@@ -539,7 +568,8 @@ static void ring_write(struct rx *r, const float *lr, int n)
 	}
 }
 
-static void wide_update(struct rx *r, const uint8_t *chunk, size_t len);
+static void wide_feed(struct rx *r, const uint8_t *chunk, size_t len, int nfft);
+static void wide_update(struct rx *r);
 
 static void rx_process(struct station *s, struct rx *r, const uint8_t *chunk, size_t len)
 {
@@ -565,7 +595,8 @@ static void rx_process(struct station *s, struct rx *r, const uint8_t *chunk, si
 		if (128 - lo > r->peak) r->peak = 128 - lo;
 	}
 	r->bytes += (unsigned) len;
-	if (r->chunks_done == 13 || (r->chunks_done > 13 && (r->chunks_done - 13) % 94 == 0)) wide_update(r, chunk, len);	/* once a second, just before the IF decision */
+	if (r->chunks_done <= 13 || r->chunks_done % 3 == 0) wide_feed(r, chunk, len, r->chunks_done <= 13 ? 2 : 1);
+	if (r->chunks_done >= 13 && (r->chunks_done - 13) % 94 == 0) wide_update(r);		/* once a second, just before the IF decision */
 	agc_process(&r->agc, chunk, len);
 	channel_process(&r->chan, chunk, len / 2);
 	r->if_level_db += 0.02f * (r->chan.level_db - r->if_level_db);
@@ -598,8 +629,10 @@ static void rx_process(struct station *s, struct rx *r, const uint8_t *chunk, si
 }
 
 /*
- * The wide view: the whole 1.536 MHz the stick delivers, 16 averaged 512-point FFTs of one chunk
- * a second (about 0.1 % of a core), smoothed over a few seconds. Unlike the IF spectrum that the
+ * The wide view: the whole 1.536 MHz the stick delivers, 31 averaged 512-point FFTs a second, one
+ * from every third chunk (about 0.2 % of a core), smoothed over a few seconds. (All from one chunk, 5 ms,
+ * until 2026-12-27: a loud station's carrier is anywhere within +-75 kHz in so short a time, and the first
+ * look, after 0.15 s, once took a neighbour at -5 dB for +1; now it has two from each of its chunks.) Unlike the IF spectrum that the
  * automatic IF uses (+-192 kHz after decimation, where a neighbour 200 kHz away shows half and
  * folded), it shows the neighbours where they are, out to +-700 kHz: the list of stations on the
  * 100 kHz raster around this one (power within +-40 kHz of each raster point, local maxima,
@@ -613,24 +646,35 @@ static void wide_init(void)
 	for (k = 0; k < WIDE_N; k++) wide_win[k] = 0.5f - 0.5f * cosf(2.0f * (float) M_PI * k / WIDE_N);
 }
 
-static void wide_update(struct rx *r, const uint8_t *chunk, size_t len)
+static void wide_feed(struct rx *r, const uint8_t *chunk, size_t len, int nfft)
 {
 	const float *win = wide_win;
-	float re[WIDE_N], im[WIDE_N], acc[WIDE_N] = { 0 }, sorted[WIDE_N], floor_p, peak = 0;
-	int k, n, b, nfft = 0, toff = r->dev ? (int) r->dev->src.tune_offset : 0;
-	double wpos[15], wcen[15];
-	for (n = 0; n + 2 * WIDE_N <= (int) len && nfft < 16; n += 2 * WIDE_N, nfft++)
+	float re[WIDE_N], im[WIDE_N];
+	int i, k;
+	if (!r->wide_nfft) memset(r->wide_acc, 0, sizeof(r->wide_acc));
+	for (i = 0; i < nfft; i++)
 	{
-		for (k = 0; k < WIDE_N; k++) { re[k] = (chunk[n + 2 * k] - 127.5f) * win[k]; im[k] = (chunk[n + 2 * k + 1] - 127.5f) * win[k]; }
+		const uint8_t *x = chunk + len / 2 / (size_t) nfft * 2 * (size_t) i;
+		if (x + 2 * WIDE_N > chunk + len) return;
+		for (k = 0; k < WIDE_N; k++) { re[k] = (x[2 * k] - 127.5f) * win[k]; im[k] = (x[2 * k + 1] - 127.5f) * win[k]; }
 		fft(re, im, WIDE_N, 0);
-		for (k = 0; k < WIDE_N; k++) acc[(k + WIDE_N / 2) % WIDE_N] += re[k] * re[k] + im[k] * im[k];	/* centre in the middle */
+		for (k = 0; k < WIDE_N; k++) r->wide_acc[(k + WIDE_N / 2) % WIDE_N] += re[k] * re[k] + im[k] * im[k];	/* centre in the middle */
+		r->wide_nfft++;
 	}
-	if (!nfft) return;
+}
+
+static void wide_update(struct rx *r)
+{
+	float sorted[WIDE_N], floor_p, peak = 0;
+	int k, b, toff = r->dev ? (int) r->dev->src.tune_offset : 0;
+	double wpos[15], wcen[15];
+	if (!r->wide_nfft) return;
 	for (k = 0; k < WIDE_N; k++)
 	{
-		float p = acc[k] / nfft / (127.5f * 127.5f * WIDE_N * WIDE_N * 0.25f);			/* full-scale tone = 1 */
+		float p = r->wide_acc[k] / r->wide_nfft / (127.5f * 127.5f * WIDE_N * WIDE_N * 0.25f);			/* full-scale tone = 1 */
 		r->wide_pow[k] = r->wide_ok ? 0.6f * r->wide_pow[k] + 0.4f * p : p;
 	}
+	r->wide_nfft = 0;
 	r->wide_ok = 1;
 	/* the converter's DC spike (centre bin and its neighbours) is not a signal */
 	r->wide_pow[WIDE_N / 2] = 0.5f * (r->wide_pow[WIDE_N / 2 - 3] + r->wide_pow[WIDE_N / 2 + 3]);
@@ -1369,6 +1413,7 @@ static int start_failed(struct station *s, struct device *dev)
 	flacenc_destroy(s->enc);
 	rx_free(&s->rx[0]);
 	rx_free(&s->rx[1]);
+	af_free(s);
 	free(s->oring);
 	free(s->hist);
 	if (s->flac_header) sbuf_unref(s->flac_header);
@@ -1456,6 +1501,7 @@ struct device *station_stop(struct station *s)
 	flacenc_destroy(s->enc);
 	rx_free(&s->rx[0]);
 	rx_free(&s->rx[1]);
+	af_free(s);
 	free(s->oring);
 	free(s->hist);
 	if (s->flac_header) sbuf_unref(s->flac_header);
@@ -1618,6 +1664,7 @@ void station_json(struct station *s, struct jbuf *j)
 	}
 	jb_key(j, "pilot_db"); jb_num(j, r->st.p19_db - r->st.n62_db);
 	jb_key(j, "noise_db"); jb_num(j, r->st.n62_db);
+	jb_key(j, "blend_noise_db"); jb_num(j, r->st.blend_db);
 	jb_key(j, "noise_62k_db"); jb_num(j, r->st.n62_raw_db);
 	jb_key(j, "noise_21k_db"); jb_num(j, r->st.n21_raw_db);
 	stereo_gains(&r->st, r->st.gain, &glo, &ghi);
