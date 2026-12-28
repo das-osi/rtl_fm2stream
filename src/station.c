@@ -186,6 +186,12 @@ static int shift_band(struct rx *s, const float *power, float margin_db, int wid
 #define CANCEL_UNTIL_DB			3.0f
 #define CANCEL_OTHER_DB			6.0f	/* the other side's one must be this much weaker */
 #define CANCEL_HYST_DB			2.0f
+/*
+ * On the free side of a station so weak that the filter follows the programme, a neighbour 100 kHz away may be this much
+ * stronger before that side goes from 55 to 40 kHz: with 106.5 at -3.5 dB, just at the limit, 106.6 was 1.0 dB closer to
+ * ESKA's web stream with 55 / 40 than with 40 / 40, in two other minutes 0.2 and 0.3. (Synthetic: at -6 dB 1.6, at -2 the same.)
+ */
+#define FREE_SIDE_EASE_DB		2.0f
 static int cancelled_cap(float db, int widening)
 {
 	if (widening) db += CANCEL_HYST_DB;
@@ -314,6 +320,7 @@ static void auto_if_update(struct rx *s)
 	int current = s->chan.if_bw_khz, narrow = 250, wide = 250, cap, i, near_pos = 0, near_neg = 0, known = 0;
 	int cap_n[2] = { 250, 250 }, cap_w[2] = { 250, 250 };	/* per side: what the neighbours there allow, narrowing and widening */
 	int gone;							/* the side whose neighbour is taken out: 1 above, -1 below, 0 none */
+	float ease;
 	int cur_lo = s->chan.if_lo_khz, cur_hi = s->chan.if_hi_khz, lo_n, hi_n, lo_w, hi_w, moved_n, moved_w;
 	const char *why = "adjacent channels";
 	char nbtxt[64], bandtxt[48];
@@ -325,6 +332,7 @@ static void auto_if_update(struct rx *s)
 		if (abs(khz) <= 165 && s->nb_list[i].db > near_db[khz > 0]) { near_db[khz > 0] = s->nb_list[i].db; near_khz[khz > 0] = khz; }
 	}
 	gone = cancel_neighbour(s, near_db, near_khz);
+	ease = gone && s->tracking ? FREE_SIDE_EASE_DB : 0;
 	/* the stations around, from the wide view; 6 dB of hysteresis before widening (1.5 for one 100 kHz away) */
 	for (i = 0; s->wide_ok && i < s->nb_count; i++)
 	{
@@ -332,10 +340,10 @@ static void auto_if_update(struct rx *s)
 		float db = s->nb_list[i].db;
 		if (khz > 0 && khz <= 200) near_pos = 1;
 		if (khz < 0 && khz >= -200) near_neg = 1;
-		cap = khz == gone * 100 ? cancelled_cap(db, 0) : if_cap_for_raster(khz, db, 0.0f);
+		cap = khz == gone * 100 ? cancelled_cap(db, 0) : if_cap_for_raster(khz, abs(khz) == 100 ? db - ease : db, 0.0f);
 		if (cap < narrow) { narrow = cap; snprintf(nbtxt, sizeof(nbtxt), "neighbour at %+d kHz, %+.0f dB%s", khz, db, khz == gone * 100 ? ", taken out" : ""); why = nbtxt; }
 		if (cap < cap_n[khz > 0]) cap_n[khz > 0] = cap;
-		cap = khz == gone * 100 ? cancelled_cap(db, hyst != 0) : if_cap_for_raster(khz, db, hyst);
+		cap = khz == gone * 100 ? cancelled_cap(db, hyst != 0) : if_cap_for_raster(khz, abs(khz) == 100 ? db - ease : db, hyst);
 		if (cap < wide) wide = cap;
 		if (cap < cap_w[khz > 0]) cap_w[khz > 0] = cap;
 	}
@@ -344,10 +352,10 @@ static void auto_if_update(struct rx *s)
 	   where the wide view has a station 100 or 200 kHz away, it is that station, often misplaced */
 	if (!(s->nb_khz > 0 ? near_pos : near_neg))
 	{
-		cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, 0.0f, 0);
+		cap = if_cap_for_neighbour(s->nb_khz, abs(s->nb_khz) <= 125 ? s->nb_db - ease : s->nb_db, 0.0f, 0);
 		if (cap < narrow) { narrow = cap; snprintf(nbtxt, sizeof(nbtxt), "neighbour at %+d kHz, %+.0f dB", s->nb_khz, s->nb_db); why = nbtxt; }
 		if (cap < cap_n[s->nb_khz > 0]) cap_n[s->nb_khz > 0] = cap;
-		cap = if_cap_for_neighbour(s->nb_khz, s->nb_db, hyst, 10);		/* and 10 kHz further away before widening */
+		cap = if_cap_for_neighbour(s->nb_khz, abs(s->nb_khz) <= 125 ? s->nb_db - ease : s->nb_db, hyst, 10);		/* and 10 kHz further away before widening */
 		if (cap < wide) wide = cap;
 		if (cap < cap_w[s->nb_khz > 0]) cap_w[s->nb_khz > 0] = cap;
 		if (abs(s->nb_khz) <= 165 && s->nb_db > near_db[s->nb_khz > 0]) { near_db[s->nb_khz > 0] = s->nb_db; near_khz[s->nb_khz > 0] = s->nb_khz; }

@@ -496,9 +496,9 @@ limiter with a five-tap fit took it from -22 to -57 dBFS, the noise floor. In ca
   +16 dB and 30 from +25 (101.0 beside 100.4 at +21 dB: 75 / 75 10, 55 / 55 25, 75 / 40 27);
 - the same steps hold near the threshold with track.c on (5.5 and 8 dB of carrier over noise):
   at +10 dB 55 / 55 is level or up to 1.3 dB better than 55 / 40, at +17 between level and
-  3 dB worse, at +21 2..4 dB worse. 40 / 40, which it is when the spectrum has something on the
-  other side, costs up to 1.5 dB. Synthetic programmes say the opposite there (55 / 55 6 dB
-  better at any level): not to be trusted for the choice of a band;
+  3 dB worse, at +21 2..4 dB worse. 40 / 40, which it is with a neighbour from -3.5 dB on the
+  other side, costs up to 1.5 dB. Synthetic, very loud programmes had 55 / 55 6 dB better at
+  any level, and 106.6 (loud, too) is on their side by 0.2 to 1.1 dB, see below;
 - `cancelled_noise` is the noise reading that AF following and the page compare by, by the
   tables in the README (mono programme over the rest is about the reading less 6 dB);
 - recordings limit the test at +28 dB: the neighbour's has noise and neighbours of its own.
@@ -510,7 +510,29 @@ nothing from 8 dB of carrier over noise on, so it is on from a noise reading of 
 
 The noise reading does not show either gain: with a neighbour in the band the probes read
 the neighbour's clean signal at times. On the air it was a listening test on 106.6 (preferred
-to the version before and to a mere 80 kHz filter) and the RDS of 93.8.
+to the version before and to a mere 80 kHz filter), the RDS of 93.8, and the station's web stream:
+
+106.6 carries ESKA's network programme, and so do the web streams of all its stations. A minute
+of IQ (rtl_sdr, 1.536 MS/s, 384 kHz above) together with the MP3 stream, the IQ played through
+each version with `--file`, and the stream as the reference: programme over the rest by coherence
+(1024 points, one second), ITU-R 468 weighted, mono sum. The two drift against each other by up to
+1 ms in 20 s and jump by 0.3 s between songs, so the lag is taken every half second and the
+reference resampled along it; without that nothing above 1 kHz is coherent. In dB, three minutes
+within two hours (106.7 at +18..+21 dB; 106.5 at -3.5 in the first, above -1.5 in the second):
+
+| recording | before (75 / 20) | before, 80 kHz | cancel=0 | 40 / 40 | 55 / 40 | 75 / 40 | 55 / 55 |
+|-----------|-----------------:|---------------:|---------:|--------:|--------:|--------:|--------:|
+| 1         | -3.3             | -1.1           | -0.8     | 0.6     | 1.6     | 1.2     | 2.0     |
+| 2         | -7.9             | -2.9           | -4.9     | -1.8    | -1.5    | -2.7    | -0.4    |
+| 3         | -4.2             | -0.5           |          | 0.0     | 0.2     |         | 0.4     |
+
+(The last four with the neighbour taken out and track.c on.) The scale ends early, as FM and web
+are processed differently: 101.0, a strong station, has 14.3 dB against its own stream, before and
+after alike. Following 5 or 12 kHz instead of 8, or +-30 or +-50 kHz instead of 40, is within 0.2 dB.
+So the free side stays at 55 kHz up to a neighbour of -1.5 dB there while the filter follows the
+programme (`FREE_SIDE_EASE_DB`). 55 / 55 is not worth it: up to 1.1 dB more here, 2..4 less with the
+recordings at +21 dB. Before, 75 / 20 was the wrong choice for a station this weak: a plain 80 kHz
+filter had 2 to 5 dB more. `--no-cancel` still does that.
 
 ### 200 kHz away, no neighbour, gain, multipath (2026-12-27)
 

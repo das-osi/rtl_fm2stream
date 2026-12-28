@@ -710,8 +710,9 @@ and with it, with little noise (30 dB down) and near the reception limit (7 dB):
 
 (101.0 beside 100.4, a quiet talk and music station, and beside 90.1, a loud pop
 station; 90.1 beside 100.4 comes out like the first.) On the air 93.8, 25 dB below
-93.9, lost 6 to 11 % of its RDS blocks with it and 15 to 29 % without. It takes 25 to
-30 % of a core on a Pi 3. `--no-cancel` or `?cancel=0` turns it off; the status has
+93.9, lost 6 to 11 % of its RDS blocks with it and 15 to 29 % without, and 106.6, some
+20 dB below 106.7 and close to the noise, came 4 to 6 dB closer to its own web stream
+(with the filter below). It takes 25 to 30 % of a core on a Pi 3. `--no-cancel` or `?cancel=0` turns it off; the status has
 `taken_out_mhz` and the page says so under the IF width.
 
 How narrow and how wide was measured with recordings of real stations: one
