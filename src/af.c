@@ -29,6 +29,7 @@ extern void http_wake(void);
 #define AF_HEARD_MOVED_DB	4.0f	/* unless a reading has moved by this much */
 #define AF_BAD_S			10		/* ... for this long, before a check is brought forward or the only receiver searches */
 #define AF_FIRST_S			10.0	/* the first check after the start (or after a listener came back) */
+#define AF_FIRST_POOR_S		5.0		/* ... with poor reception */
 #define AF_SWEEP_S			5.0		/* checks this far apart until every AF heard has been measured once */
 #define AF_DROP_DB			6.0f	/* reception this much worse than at the last check, */
 #define AF_DROP_S			5		/* for this long: check now */
@@ -48,6 +49,9 @@ extern void http_wake(void);
 #define AF_REQUEST_TIMEOUT_S 5.0
 #define MEAS_MIN_CHUNKS		188		/* spare receiver: 2 s per frequency (about 20 noise readings) */
 #define MEAS_MAX_CHUNKS		235		/* ... 2.5 s when the PI has not come in yet */
+#define MEAS_QUICK_CHUNKS	113		/* the quick check: 1.2 s */
+#define AF_PROVEN_DB		6.0f	/* its winner must still be this much better when the audio is lined up */
+#define AF_QUICK_AGAIN_S	300.0	/* if not: checks the thorough way for this long */
 #define HUNT_MIN_CHUNKS		70		/* single receiver: 0.75 s, the audio is paused meanwhile */
 #define HUNT_MAX_CHUNKS		113		/* ... 1.2 s at most */
 #define HUNT_SETTLE_CHUNKS	40		/* after the final retune: the stereo decoder's readings settle */
@@ -193,6 +197,18 @@ static void meas_step(struct station *s, struct rx *r)
 	float q;
 	int n;
 	if (m->r != r || m->done || r->skip || r->fresh) return;
+	if (a->glancing)
+	{
+		if ((int) r->chunks_done < AF_SCREEN_CHUNKS || !r->wide_ok) return;
+		if (r->wide_station_db < AF_SCREEN_DB && !(r->bytes && (double) r->rails / r->bytes > CLIP_LIMIT)) meas_done(s, r, 0);		/* nothing there */
+		else
+		{
+			struct af_freq *f = find_freq(a, m->freq, 0);
+			if (f) f->level_db = r->wide_station_db;
+			m->done = 1;
+		}
+		return;
+	}
 	/* a strong AF overloads the spare receiver at the gain that suits a weak current frequency */
 	/* (also in the single-stick search, where a strong AF is the one that matters; the station's gain comes back after it) */
 	if (r->chunks_done == CLIP_CHECK_CHUNKS && r->bytes && (double) r->rails / r->bytes > CLIP_LIMIT
@@ -348,6 +364,7 @@ static void end_check(struct station *s)
 	if (probe(s)->dev) station_release_rx(s, probe(s));
 	a->m.r = NULL;
 	a->cut = 0;
+	a->quick = a->glancing = a->unproven = 0;
 	a->q_ref = 0;					/* taken afresh from the next readings (af_second) */
 	a->drop_s = a->drop_seen = 0;
 	a->state = AF_WAIT;
@@ -360,10 +377,21 @@ static void start_check(struct station *s)
 	struct af *a = &s->af;
 	struct rx *p = probe(s), *r = station_rx(s);
 	char list[160] = "";
-	int i;
+	float q;
+	int i, n;
 	if (!p->dev) { a->state = AF_WAIT; a->next_at = now_s() + af_interval(s); return; }
+	/*
+	 * Poor reception: the quick way. A glance at the AFs first (0.25 s each), then the strongest are measured first,
+	 * and one that is clearly better (AF_CLEAR_DB, against what the station's own receiver reads) is taken at once;
+	 * the second measurement is the 3 s that lining up the audio takes (try_align). If none is, the current frequency
+	 * is measured last and everything goes on as in the thorough check.
+	 */
+	q = rx_reception(r, &n);
+	a->quick = !a->foreign && n >= 8 && q > s->cfg.af_poor_db && now_s() >= a->quick_after;
+	a->glancing = a->quick;
+	a->unproven = 0;
 	a->plan[0] = s->freq;
-	a->nplan = 1 + pick(s, a->plan + 1, AF_PER_CYCLE, 0);
+	a->nplan = 1 + pick(s, a->plan + 1, a->quick ? AF_GLANCE_MAX : AF_PER_CYCLE, 0);
 	if (a->nplan < 2 && a->foreign && s->freq != s->home_freq) a->plan[a->nplan++] = s->home_freq;	/* at least the way back */
 	if (a->nplan < 2) { end_check(s); return; }
 	/* the probe measures at the gain the station runs at (stepped down if that clips) */
@@ -371,11 +399,12 @@ static void start_check(struct station *s)
 	agc_init(&p->agc, &p->dev->src, 0, a->probe_gain, s->cfg.max_gain_tenth_db, 1);
 	p->chan.dc_re = p->chan.dc_im = 0;		/* another stick, another DC offset */
 	for (i = 1; i < a->nplan; i++) snprintf(list + strlen(list), sizeof(list) - strlen(list), " %.1f", mhz(a->plan[i]));
-	LOGD("%.1f MHz: AF check on %s:%s", mhz(s->freq), p->dev->name, list);
-	a->iplan = 0;
+	LOGD("%.1f MHz: %sAF check on %s:%s", mhz(s->freq), a->quick ? "quick " : "", p->dev->name, list);
+	a->iplan = a->quick;
 	a->state = AF_MEASURE;
 	a->state_at = now_s();
-	meas_start(s, p, a->plan[0], 1, MEAS_MIN_CHUNKS, MEAS_MAX_CHUNKS);
+	if (a->quick) a->cur_db = q;
+	meas_start(s, p, a->plan[a->iplan], 1, MEAS_MIN_CHUNKS, MEAS_MAX_CHUNKS);
 }
 
 /* the probe onto a->best as the station would have it; listen > 0: that many seconds of comparison come first */
@@ -388,8 +417,8 @@ static void begin_align(struct station *s, float q, int listen)
 	if (a->foreign && q != 0)
 		LOGI("%.1f MHz: the programme is on %.1f MHz (noise %.1f dB), switching over", mhz(s->freq), mhz(a->best), q);
 	else if (!a->foreign && !a->sound_only)
-		LOGI("%.1f MHz: AF %.1f MHz is better (noise %.1f dB against %.1f dB, measured twice), %s",
-				mhz(s->freq), mhz(a->best), q, a->cur_db, listen ? "listening to both" : "switching over");
+		LOGI("%.1f MHz: AF %.1f MHz is better (noise %.1f dB against %.1f dB%s), %s",
+				mhz(s->freq), mhz(a->best), q, a->cur_db, a->unproven ? "" : ", measured twice", listen ? "listening to both" : "switching over");
 	else if (a->sound_only)
 		LOGD("%.1f MHz: AF %.1f MHz reads %.1f dB against %.1f dB, listening to both", mhz(s->freq), mhz(a->best), q, a->cur_db);
 	a->listen = a->foreign ? 0 : listen;
@@ -405,10 +434,67 @@ static void begin_align(struct station *s, float q, int listen)
 	a->align_try_at = 0;
 }
 
+/* the glances are over: the AFs with a station, strongest first */
+static void quick_plan(struct station *s)
+{
+	struct af *a = &s->af;
+	struct af_freq *v[AF_GLANCE_MAX];
+	char list[160] = "";
+	double now = now_s();
+	int i, j, n = 0;
+	for (i = 1; i < a->nplan; i++)
+	{
+		struct af_freq *f = find_freq(a, a->plan[i], 0);
+		if (!f || now < f->hold_until) continue;
+		for (j = n; j > 0 && v[j - 1]->level_db < f->level_db; j--) v[j] = v[j - 1];
+		v[j] = f;
+		n++;
+	}
+	if (n > AF_PER_CYCLE) n = AF_PER_CYCLE;
+	for (i = 0; i < n; i++)
+	{
+		a->plan[1 + i] = v[i]->freq;
+		snprintf(list + strlen(list), sizeof(list) - strlen(list), " %.1f (%.0f dB)", mhz(v[i]->freq), v[i]->level_db);
+	}
+	a->nplan = 1 + n;
+	a->glancing = 0;
+	LOGD("%.1f MHz: AFs with a station:%s", mhz(s->freq), n ? list : " none");
+}
+
 static void probe_next(struct station *s)
 {
 	struct af *a = &s->af;
 	struct rx *p = probe(s);
+	if (a->quick && a->state == AF_MEASURE)
+	{
+		if (a->glancing)
+		{
+			if (++a->iplan < a->nplan) { meas_start(s, p, a->plan[a->iplan], 1, MEAS_QUICK_CHUNKS, MEAS_MAX_CHUNKS); return; }
+			quick_plan(s);
+			if (a->nplan < 2) { end_check(s); return; }
+			a->iplan = 1;
+			meas_start(s, p, a->plan[1], 1, MEAS_QUICK_CHUNKS, MEAS_MAX_CHUNKS);
+			return;
+		}
+		if (a->iplan > 0)
+		{
+			const struct af_freq *f = find_freq(a, a->m.freq, 0);
+			if (same_programme(s, a->m.pi, a->pi) && a->m.q_db != 0 && a->m.q_db <= a->cur_db - AF_CLEAR_DB && !(f && heard(s, f, a->m.q_db, a->cur_db)))
+			{
+				a->best = a->m.freq;
+				a->unproven = 1;
+				begin_align(s, a->m.q_db, 0);
+				return;
+			}
+			if (++a->iplan >= a->nplan) a->iplan = 0;				/* no clear winner: the current frequency, and on to the comparison below */
+			meas_start(s, p, a->plan[a->iplan], 1, a->iplan ? MEAS_QUICK_CHUNKS : MEAS_MIN_CHUNKS, MEAS_MAX_CHUNKS);
+			return;
+		}
+		a->cur_db = a->m.q_db;
+		a->quick = 0;
+		a->iplan = a->nplan - 1;		/* all measured */
+	}
+	else
 	/* 0 = no reading at all: anything measurable beats it; so does anything of the programme when the
 	   current frequency carries another one now */
 	if (a->iplan == 0) a->cur_db = a->foreign ? 0 : a->m.q_db;
@@ -527,6 +613,22 @@ static void try_align(struct station *s)
 		a->state_at = now;
 		if (!a->cmp) end_check(s);
 		return;
+	}
+	if (rc == 0 && a->unproven)
+	{
+		/* measured once before: the second time is now, both as they would play */
+		int n1, n2;
+		float q = rx_reception(p, &n1), c = rx_reception(station_rx(s), &n2);
+		if (n1 < 8 || n2 < 8) { a->align_try_at = now + 0.1; return; }
+		if (q > c - AF_PROVEN_DB)
+		{
+			LOGI("%.1f MHz: AF %.1f MHz is not that much better after all (noise %.1f dB against %.1f dB), staying", mhz(s->freq), mhz(p->freq), q, c);
+			a->quick_after = now + AF_QUICK_AGAIN_S;
+			end_check(s);
+			return;
+		}
+		a->best_db = q;
+		a->cur_db = c;
 	}
 	if (rc == 0)
 	{
@@ -919,7 +1021,8 @@ void af_second(struct station *s)
 		if (unmeasured(s) && !a->no_spare)
 		{
 			double sweep = a->state_at + AF_SWEEP_S;
-			if (sweep < a->first_at) sweep = a->first_at;
+			double first = a->first_at - (n >= 8 && q > s->cfg.af_poor_db && now >= a->quick_after ? AF_FIRST_S - AF_FIRST_POOR_S : 0);
+			if (sweep < first) sweep = first;
 			if (a->next_at > sweep) a->next_at = sweep;
 		}
 		if (a->bad_s >= AF_BAD_S && !a->bad_seen)

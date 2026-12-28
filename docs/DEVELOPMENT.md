@@ -251,6 +251,12 @@ See af.h for the overview and the README for the behaviour. Details:
   than the current frequency, in the check and again in a second round of
   both. The AF list counts an AF only after it was received twice (`af_seen`
   in rds.c): a weak station's RDS invented 99.4 MHz once in testing.
+- The quick way (`quick` in af.h, poor reception only): see the README. `start_check` glances
+  (`glancing`), `quick_plan` sorts by level, `probe_next` takes the first AF that is 8 dB
+  (`AF_CLEAR_DB`) better than the station's own chain reads (which is another stick at another gain,
+  hence nothing below 8), `try_align` has the second look (`unproven`, `AF_PROVEN_DB`). Synthetic, home
+  -31 dB and AF -42: switched 9.4 s after the start, 22 before; on the Pi 93.8 (-24) -> 100.8 (-38)
+  after 11.8 and 11.3 s, 29.9 before (2026-12-28).
 - Align (`af_align`): mono 48 kHz averaged to 8 kHz; 1 s of the active
   chain ending 0.75 s ago is correlated (FFT, 32768 points) against the last
   2.5 s of the new one, normalised per lag; the peak must reach 0.5. Then
@@ -539,6 +545,12 @@ So the free side stays at 55 kHz up to a neighbour of -1.5 dB there while the fi
 programme (`FREE_SIDE_EASE_DB`). 55 / 55 is not worth it: up to 1.1 dB more here, 2..4 less with the
 recordings at +21 dB. Before, 75 / 20 was the wrong choice for a station this weak: a plain 80 kHz
 filter had 2 to 5 dB more. `--no-cancel` still does that.
+
+Tried behind it and dropped (2026-12-28): noise reduction by frequency and moment (a
+decision-directed Wiener filter on the sum, its noise level from a probe at 17 kHz between programme
+and pilot). It measured 0.8 to 1.1 dB better on 106.6 against the web stream and 1 to 3 dB on synthetic stations
+near the threshold, but by ear 106.6 and 90.4 were best without it. A treble cut that goes with
+the noise measured worse than nothing on nearly all programmes.
 
 ### 200 kHz away, no neighbour, gain, multipath (2026-12-27)
 

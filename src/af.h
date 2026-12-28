@@ -30,6 +30,7 @@
 
 #define AF_MAX_FREQS		26		/* the programme's frequencies we know (RDS allows 25 AFs) */
 #define AF_PER_CYCLE		6		/* AFs measured in one check */
+#define AF_GLANCE_MAX		12		/* AFs looked at first in a quick one */
 
 enum af_state
 {
@@ -96,8 +97,13 @@ struct af
 	int give_up;					/* HTTP -> DSP: the probe's receiver is wanted for a station */
 	int kick;						/* HTTP -> DSP: a listener came to a station that had none: check soon */
 	/* the check in progress */
-	uint32_t plan[AF_PER_CYCLE + 1];
+	uint32_t plan[AF_GLANCE_MAX + 1];	/* 0 = the current frequency */
 	int nplan, iplan;
+	/* poor reception: the quick way (see start_check) */
+	int quick;						/* the first AF that is clearly better is taken, the current frequency measured last */
+	int glancing;					/* which AFs have a station at all, and how strong */
+	int unproven;					/* measured once: the second time is while the audio is lined up */
+	double quick_after;				/* not before this: the last one did not prove right */
 	float cur_db;					/* the current frequency, measured by the probe in this check */
 	uint32_t best;					/* the winner of the first round */
 	float best_db;

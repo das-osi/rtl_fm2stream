@@ -367,7 +367,7 @@ mostly stereo), always going by the reception as it is at the moment. A
 check is brought forward when the reception drops: 6 dB worse than at the
 last check for 5 s, or poor (above `--af-poor`) for 10 s. Tuning in
 starts with a sweep: the first check 10 s after the start (or after the first
-listener comes back to a station kept warm), then one every 5 s until every
+listener comes back to a station kept warm; 5 s with poor reception), then one every 5 s until every
 AF the station has named has been measured once. An AF where
 a check finds nothing usable (no PI: not receivable here; or another
 programme's PI) is left alone for 10 minutes, then 20, 40, 80, at most 2
@@ -376,6 +376,15 @@ soon has nothing left to check, and the second stick stays closed. The
 status shows these as `hold_s`, the page fades them. An AF that is 3 dB better is measured
 once more against the current frequency; if it wins again, the spare stick
 stays on it.
+
+While the reception is poor (above `--af-poor`) a check goes a quicker way: a look at
+up to twelve AFs first (0.25 s each: is there a station, and how strong), then the strongest
+is measured first, for 1.2 s, and one that reads 8 dB better than the station does at the
+moment is taken at once. The second measurement is then the time that lining up the audio
+takes: if the AF is not still 6 dB better by then, the station stays, and the next five
+minutes' checks go the thorough way. Without such an AF the current frequency is measured
+last and everything goes on as above. So when another transmitter comes in well, a station
+that hisses is left some 10 s after tuning in instead of 30.
 
 Before it switches, the station listens to both (unless the AF reads 8 dB
 better or more). The noise reading comes from beside the audio band and does
