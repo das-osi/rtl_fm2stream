@@ -43,7 +43,13 @@ contrib/            systemd unit
   gets it, so a stick can change hands (AF probe, swap of roles, release)
   without restarting its stream. The chunk goes into that chain's 16-deep
   queue; when the DSP falls behind, the oldest chunk is dropped
-  (`chunk_drops` in the status) so latency can never grow.
+  (`chunk_drops` in the status, both chains together) so latency can never grow.
+- The station's own chain always comes first. When both chains have a chunk waiting, a helper
+  thread takes the other one's at the same time (`helper_thread`, chain only: AGC to audio
+  ring; the DSP thread waits for it, and every decision stays there). In one thread the spare
+  receiver of an AF check got what was left of the core: with a neighbour taken out (70 % of a
+  Pi 3's) 34 to 43 % of its chunks were dropped, and the audio of 93.8 and 100.8 could not be
+  aligned (2026-12-28). `dsp_cpu_percent` is both threads', up to 140 % during such a check.
 - The DSP thread (one per station) runs, per chunk of either chain, AGC ->
   channel -> demod -> RDS -> stereo into the chain's 4 s audio ring, then
   the output pump moves frames of the active chain's ring (or the

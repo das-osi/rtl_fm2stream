@@ -1292,17 +1292,101 @@ static void update_texts(struct station *s)
 	pthread_mutex_unlock(&s->hm);
 }
 
+/*
+ * The second receiver's chunk, processed next to the first one's: a station whose neighbour is taken out needs 70 % of a Pi 3's
+ * core, which left the spare receiver of an AF check a third of its samples short (93.8: the check's audio had holes and could not
+ * be aligned with 100.8's). Only the chain itself (rx_process, which touches nothing but its struct rx) runs here, while the DSP
+ * thread processes the other one and then waits; all decisions stay in the DSP thread. Started when it is first needed.
+ */
+struct helper
+{
+	pthread_t thread;
+	pthread_mutex_t m;
+	pthread_cond_t c;
+	int started, quit;
+	struct station *s;
+	struct rx *r;				/* the work, NULL when done */
+	uint8_t *chunk;
+	size_t len;
+	double cpu;
+};
+
+static void *helper_thread(void *arg)
+{
+	struct helper *h = arg;
+	pthread_mutex_lock(&h->m);
+	for (;;)
+	{
+		while (!h->r && !h->quit) pthread_cond_wait(&h->c, &h->m);
+		if (h->quit) break;
+		pthread_mutex_unlock(&h->m);
+		rx_process(h->s, h->r, h->chunk, h->len);
+		pthread_mutex_lock(&h->m);
+		h->cpu = thread_cpu_s();
+		h->r = NULL;
+		pthread_cond_signal(&h->c);
+	}
+	pthread_mutex_unlock(&h->m);
+	return NULL;
+}
+
+/* 0: h->chunk (h->len bytes) is being processed for r */
+static int helper_give(struct helper *h, struct rx *r)
+{
+	if (!h->started) h->started = pthread_create(&h->thread, NULL, helper_thread, h) == 0 ? 1 : -1;
+	if (h->started < 0) return -1;
+	pthread_mutex_lock(&h->m);
+	h->r = r;
+	pthread_cond_signal(&h->c);
+	pthread_mutex_unlock(&h->m);
+	return 0;
+}
+
+static void helper_wait(struct helper *h)
+{
+	pthread_mutex_lock(&h->m);
+	while (h->r) pthread_cond_wait(&h->c, &h->m);
+	pthread_mutex_unlock(&h->m);
+}
+
+static void helper_stop(struct helper *h)
+{
+	if (h->started > 0)
+	{
+		pthread_mutex_lock(&h->m);
+		h->quit = 1;
+		pthread_cond_signal(&h->c);
+		pthread_mutex_unlock(&h->m);
+		pthread_join(h->thread, NULL);
+	}
+	pthread_cond_destroy(&h->c);
+	pthread_mutex_destroy(&h->m);
+	free(h->chunk);
+}
+
+/* under qm: the oldest chunk out of r's queue */
+static size_t take_chunk(struct rx *r, uint8_t *chunk)
+{
+	size_t len = r->chunk_len[r->qr];
+	memcpy(chunk, r->chunks + (size_t) r->qr * SOURCE_CHUNK_BYTES, len);
+	r->qr = (r->qr + 1) % CHUNK_QUEUE;
+	r->qcount--;
+	return len;
+}
+
 static void *dsp_thread(void *arg)
 {
 	struct station *s = arg;
 	uint8_t *chunk = malloc(SOURCE_CHUNK_BYTES);
+	struct helper h = { .s = s, .m = PTHREAD_MUTEX_INITIALIZER, .c = PTHREAD_COND_INITIALIZER, .chunk = malloc(SOURCE_CHUNK_BYTES) };
 	double t0 = thread_cpu_s(), w0 = now_s();
 	unsigned active_chunks = 0;
 
 	for (;;)		/* (ends below, where s->running is read under qm) */
 	{
 		size_t len = 0;
-		struct rx *r;
+		struct rx *r, *r2 = NULL;		/* r2: the other receiver, when both have a chunk waiting */
+		struct device *dev2 = NULL;
 		int probe_result, give_up, follow;
 
 		pthread_mutex_lock(&s->qm);
@@ -1325,12 +1409,12 @@ static void *dsp_thread(void *arg)
 		give_up = s->af.give_up; s->af.give_up = 0;
 		follow = s->follow_req && !s->following;
 		r = s->rx[s->act].qcount ? &s->rx[s->act] : (s->rx[!s->act].qcount ? &s->rx[!s->act] : NULL);
-		if (r)
+		if (r) len = take_chunk(r, chunk);
+		if (r && r == &s->rx[s->act] && s->rx[!s->act].qcount && h.chunk && !probe_result && !give_up && !s->following && !follow)
 		{
-			len = r->chunk_len[r->qr];
-			memcpy(chunk, r->chunks + (size_t) r->qr * SOURCE_CHUNK_BYTES, len);
-			r->qr = (r->qr + 1) % CHUNK_QUEUE;
-			r->qcount--;
+			r2 = &s->rx[!s->act];
+			dev2 = r2->dev;
+			h.len = take_chunk(r2, h.chunk);
 		}
 		pthread_mutex_unlock(&s->qm);
 		s->dsp_beat++;
@@ -1341,7 +1425,7 @@ static void *dsp_thread(void *arg)
 			output_pump(s);
 			if (w1 >= s->follow_second_at)
 			{
-				double t1 = thread_cpu_s();
+				double t1 = thread_cpu_s() + h.cpu;
 				s->follow_second_at = w1 + 1.0;
 				s->cpu_percent = 100.0 * (t1 - t0) / (w1 - w0 + 1e-9);
 				t0 = t1; w0 = w1;
@@ -1353,13 +1437,25 @@ static void *dsp_thread(void *arg)
 		if (follow) follow_start(s);
 		if (!r) { if (s->fx.active) output_pump(s); continue; }
 
-		rx_process(s, r, chunk, len);
+		if (r2)
+		{
+			int given = helper_give(&h, r2) == 0;
+			rx_process(s, r, chunk, len);
+			if (given) helper_wait(&h);
+			else rx_process(s, r2, h.chunk, h.len);
+		}
+		else rx_process(s, r, chunk, len);
 		af_chunk(s, r);				/* (a search under way when sharing begins finishes first; see follow_start) */
 		output_pump(s);
+		if (r2 && r2->dev == dev2)		/* (not given back just now) */
+		{
+			af_chunk(s, r2);
+			output_pump(s);
+		}
 
 		if (r == station_rx(s) && ++active_chunks % 94 == 0)		/* once a second */
 		{
-			double t1 = thread_cpu_s(), w1 = now_s();
+			double t1 = thread_cpu_s() + h.cpu, w1 = now_s();
 			s->cpu_percent = 100.0 * (t1 - t0) / (w1 - w0 + 1e-9);
 			t0 = t1; w0 = w1;
 			s->seconds++;
@@ -1371,6 +1467,7 @@ static void *dsp_thread(void *arg)
 			if (s->af.state != AF_OFF) af_second(s);
 		}
 	}
+	helper_stop(&h);
 	free(chunk);
 	return NULL;
 }
