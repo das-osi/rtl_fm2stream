@@ -553,6 +553,7 @@ static void parse_stream_options(const char *path, struct station_config *cfg)
 			else if (klen == 4 && !strncmp(key, "gain", 4) && v >= 0 && v <= 50) { cfg->agc = 0; cfg->gain_tenth_db = (int) (v * 10 + 0.5); }
 			else if (klen == 3 && !strncmp(key, "agc", 3)) cfg->agc = v != 0;
 			else if (klen == 2 && !strncmp(key, "af", 2)) cfg->af = v != 0;
+			else if (klen == 6 && !strncmp(key, "cancel", 6)) cfg->cancel = v != 0;
 		}
 		q = amp;
 	}
@@ -646,6 +647,7 @@ static void handle_request(struct client *c)
 		memset(&sp, 0, sizeof(sp));
 		sp.from_hz = 87500000; sp.to_hz = 108000000;
 		sp.gain_tenth_db = H.cfg.agc ? 280 : H.cfg.gain_tenth_db;
+		sp.cancel = H.cfg.cancel;
 		sp.seek_dir = dir;
 		sp.start_hz = (uint32_t) (from * 10 + 0.5) * 100000u;
 		r = scan_start(&sp);
@@ -701,6 +703,7 @@ static void handle_request(struct client *c)
 		memset(&sp, 0, sizeof(sp));
 		sp.from_hz = 87500000; sp.to_hz = 108000000;
 		sp.gain_tenth_db = H.cfg.agc ? 280 : H.cfg.gain_tenth_db;
+		sp.cancel = H.cfg.cancel;
 		while (q)
 		{
 			const char *key = q + 1, *eq = strchr(key, '='), *amp = strchr(key, '&');

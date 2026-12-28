@@ -155,7 +155,8 @@ static void blend_update(struct stereo *s)
 int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
 {
 	float *sum = s->sum_buf + ST_TAPS, *dif = s->dif_buf + ST_TAPS;
-	float g = s->gain_prev, gstep;
+	float g = s->gain_prev, gstep, mix = s->sum_mix, mix_step = n > 0 ? (s->sum_to - s->sum_mix) / (float) n : 0;
+	const float *clean = s->sum_mpx ? s->sum_mpx : mpx;
 	int i, k, nout = 0, expect_out = (n + ST_DECIM - 1) / ST_DECIM;
 
 	if (n > ST_MAX_IN) n = ST_MAX_IN;
@@ -187,7 +188,8 @@ int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
 		mag2 = c.re * c.re + c.im * c.im;
 		sub38 = mag2 > 1e-12f ? -2.0f * c.re * c.im / mag2 : 0;
 
-		sum[i] = x;
+		sum[i] = x + mix * (clean[i] - x);
+		mix += mix_step;
 		dif[i] = 2.0f * x * sub38;
 
 		if (++s->decim_phase == ST_DECIM)
@@ -236,6 +238,7 @@ int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
 	memmove(s->sum_buf, sum + n - ST_TAPS, ST_TAPS * sizeof(float));
 	memmove(s->dif_buf, dif + n - ST_TAPS, ST_TAPS * sizeof(float));
 
+	s->sum_mix = s->sum_to;
 	s->gain_prev = s->gain;
 	if (s->acc_n >= 16384) blend_update(s);		/* about every 85 ms */
 	return nout;

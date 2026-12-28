@@ -328,7 +328,7 @@ static struct look *look_new(int ch, int offset_hz, int lo, int hi, int full)
 	}
 	return l;
 }
-static void look_free(struct look *l) { if (l) { if (l->rds) rds_destroy(l->rds); free(l); } }
+static void look_free(struct look *l) { if (l) { if (l->rds) rds_destroy(l->rds); channel_free(&l->chan); free(l); } }
 
 static void pilot_spectrum(struct look *l)
 {
@@ -712,8 +712,8 @@ static void *scan_thread(void *arg)
 					if (rel > d->nb_db) { d->nb_db = rel; d->nb_khz = b * 100; }
 					nb[b < 0 ? b + 2 : b + 1] = rel;
 				}
-				d->if_bw = station_if_width(nb);
-				d->reception = station_reception(q->noise, nb);
+				d->if_bw = station_if_width(nb, p.cancel);
+				d->reception = station_reception(q->noise, nb, p.cancel);
 				if (d->if_bw > 150 && q->noise > -44) d->if_bw = 150;
 				/* what a longer look says: a pilot, a programme; or a quiet carrier (mono, without RDS) */
 				d->real = job_station(q, PILOT_LONG_DB) || (q->info.pi && fabsf(q->carrier_khz) < CARRIER_KHZ)

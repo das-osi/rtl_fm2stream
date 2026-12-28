@@ -40,6 +40,9 @@ struct stereo
 	float sum_buf[ST_MAX_IN + ST_TAPS];
 	float dif_buf[ST_MAX_IN + ST_TAPS];
 	int decim_phase;
+	/* the same MPX with less noise, for the sum only (track.h), set by the station before each call: NULL = none; faded in and out over a block */
+	const float *sum_mpx;
+	float sum_mix, sum_to;
 	/* de-emphasis */
 	float de_p, de_z, de_g, de_l, de_r, de_xl, de_xr;	/* de-emphasis: pole, zero, gain, outputs, last inputs */
 	float out_scale;

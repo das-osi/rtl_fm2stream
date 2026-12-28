@@ -21,6 +21,8 @@
 #define CHAN_DECIM_TAPS	64
 #define CHAN_IF_TAPS	64
 
+struct cancel;
+
 #define CHAN_IF_CHOICES	7
 extern const int chan_if_bandwidths[CHAN_IF_CHOICES];		/* 250, 200, 150, 110, 80, 60, 40 */
 
@@ -44,6 +46,12 @@ struct channel
 	float mid_re[CHAN_MAX_OUT + CHAN_IF_TAPS], mid_im[CHAN_MAX_OUT + CHAN_IF_TAPS];
 	float out_re[CHAN_MAX_OUT], out_im[CHAN_MAX_OUT];
 	int out_len;								/* complex samples in out_re/out_im */
+	/* a stronger neighbour 100 kHz away taken out ahead of the IF filter (cancel.h), NULL = none: the first stage then
+	   has the middle between the two at DC. After switching, the output is held until all filters are filled; restart
+	   says that the last call did so: its first sample does not go on from the previous call's */
+	struct cancel *cancel;
+	int cancel_side;							/* 1: the neighbour above, -1: below, 0: none */
+	int hold, restart;
 	/* envelope statistics of the IF output: an FM signal has a constant envelope, multipath and noise
 	 * put ripple on it; the envelope is low-passed to 20 kHz so that mostly the audio-rate ripple of
 	 * multipath counts, not the broadband ripple of noise */
@@ -57,7 +65,7 @@ struct channel
 	float am_percent;							/* envelope ripple of the last block, rms in % of the mean */
 };
 
-void channel_init(struct channel *c, int if_bw_khz, int shift_hz);
+void channel_init(struct channel *c, int if_bw_khz, int shift_hz);		/* the struct zeroed before the first time */
 int channel_valid_if_bandwidth(int if_bw_khz);					/* 80, 110, 150, 200 or 250 */
 int channel_set_if_bandwidth(struct channel *c, int if_bw_khz);	/* switches with a cross-fade over the next block */
 /* the passband lo kHz below and hi kHz above the carrier, each one of the half widths 20, 30, 40, 55, 75,
@@ -66,6 +74,9 @@ int channel_set_if_band(struct channel *c, int lo_khz, int hi_khz);
 int channel_valid_if_half(int khz);
 /* the narrower side of the passband: how much of the signal gets through intact */
 static inline int channel_if_min_half(const struct channel *c) { return c->if_lo_khz < c->if_hi_khz ? c->if_lo_khz : c->if_hi_khz; }
+/* takes out the neighbour 100 kHz above (1) or below (-1) from the next call on, or none (0) */
+int channel_set_cancel(struct channel *c, int side);
+void channel_free(struct channel *c);
 void channel_process(struct channel *c, const uint8_t *iq, size_t pairs);
 /* the stage-1 output of the last call (input of the IF filter), for the spectrum probe */
 void channel_if_input(const struct channel *c, const float **re, const float **im, int *n);

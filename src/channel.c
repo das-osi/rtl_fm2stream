@@ -4,6 +4,7 @@
 #include <pthread.h>
 #include "channel.h"
 #include "fir.h"
+#include "cancel.h"
 
 #include "spectrum.h"
 
@@ -30,17 +31,46 @@ static inline float dot(const float *h, const float *x, int n)
 	return (a0 + a1) + (a2 + a3);
 }
 
+static void set_osc(struct channel *c, int hz)
+{
+	c->osc_re = 1; c->osc_im = 0;
+	c->w_re = cos(2 * M_PI * hz / 1536000.0);
+	c->w_im = sin(2 * M_PI * hz / 1536000.0);
+}
+
 void channel_init(struct channel *c, int if_bw_khz, int shift_hz)
 {
+	struct cancel *cancel = c->cancel;
 	pthread_once(&u8_once, u8_init);
 	memset(c, 0, sizeof(*c));
+	c->cancel = cancel;							/* the memory for it, if there was any, is kept */
 	c->shift_hz = shift_hz;
-	c->osc_re = 1;
-	c->w_re = cos(2 * M_PI * shift_hz / 1536000.0);
-	c->w_im = sin(2 * M_PI * shift_hz / 1536000.0);
+	set_osc(c, shift_hz);
 	/* anti-alias filter for the decimation to 384 kHz: flat to 130 kHz, -58 dB at 250 kHz, -77 dB at 260 kHz */
 	fir_lowpass_win(c->decim_h, CHAN_DECIM_TAPS, 190000, 1536000, FIR_BLACKMAN);
 	if (channel_set_if_bandwidth(c, if_bw_khz) < 0) channel_set_if_bandwidth(c, 250);
+}
+
+int channel_set_cancel(struct channel *c, int side)
+{
+	if (side == c->cancel_side) return 0;
+	if (side && !c->cancel)
+	{
+		c->cancel = malloc(sizeof(*c->cancel));
+		if (!c->cancel) return -1;
+	}
+	if (side) cancel_init(c->cancel, side);
+	c->cancel_side = side;
+	set_osc(c, c->shift_hz - side * CN_MID_HZ);
+	c->hold = CHAN_DECIM_TAPS / CHAN_DECIM + CHAN_IF_TAPS + (side ? CN_LATENCY : 0);
+	return 0;
+}
+
+void channel_free(struct channel *c)
+{
+	free(c->cancel);
+	c->cancel = NULL;
+	c->cancel_side = 0;
 }
 
 int channel_valid_if_bandwidth(int if_bw_khz)
@@ -240,6 +270,30 @@ static void if_filter(struct channel *c, const float *h, const float *tre, const
 	}
 }
 
+/*
+ * Any other offset: multiply by a complex oscillator, advanced by one rotation per sample (in float inside
+ * the block, the phase carried in double between blocks and put back on the unit circle, so it neither
+ * drifts nor jumps).
+ */
+static void oscillate(struct channel *c, float *re, float *im, size_t n)
+{
+	float orr = (float) c->osc_re, oi = (float) c->osc_im, wr = (float) c->w_re, wi = (float) c->w_im;
+	double m;
+	size_t i;
+	for (i = 0; i < n; i++)
+	{
+		float x = re[i], y = im[i], t;
+		re[i] = x * orr - y * oi;
+		im[i] = x * oi + y * orr;
+		t = orr * wr - oi * wi;
+		oi = orr * wi + oi * wr;
+		orr = t;
+	}
+	m = sqrt((double) orr * orr + (double) oi * oi);
+	c->osc_re = orr / m;
+	c->osc_im = oi / m;
+}
+
 void channel_process(struct channel *c, const uint8_t *iq, size_t pairs)
 {
 	float *in_re = c->in_re + CHAN_DECIM_TAPS, *in_im = c->in_im + CHAN_DECIM_TAPS;	/* new samples after the history */
@@ -265,7 +319,13 @@ void channel_process(struct channel *c, const uint8_t *iq, size_t pairs)
 			sr += re; si += im;
 			in_re[i] = re - dr; in_im[i] = im - di;
 		}
+		if (c->cancel_side) oscillate(c, in_re, in_im, pairs);
 		if (pairs) { c->dc_re += 0.001f * (sr / (float) pairs - c->dc_re); c->dc_im += 0.001f * (si / (float) pairs - c->dc_im); }
+	}
+	else if (c->cancel_side)
+	{
+		for (i = 0; i < pairs; i++) { in_re[i] = u8_table[iq[2 * i]]; in_im[i] = u8_table[iq[2 * i + 1]]; }
+		oscillate(c, in_re, in_im, pairs);
 	}
 	else if (c->shift_hz == 1536000 / 4)
 	for (i = 0; i < pairs; i += 4)
@@ -287,23 +347,8 @@ void channel_process(struct channel *c, const uint8_t *iq, size_t pairs)
 	}
 	else
 	{
-		/* any other offset: multiply by a complex oscillator, advanced by one rotation per sample (in
-		   float inside the block, the phase carried in double between blocks and put back on the unit
-		   circle, so it neither drifts nor jumps) */
-		float orr = (float) c->osc_re, oi = (float) c->osc_im, wr = (float) c->w_re, wi = (float) c->w_im;
-		double m;
-		for (i = 0; i < pairs; i++)
-		{
-			float re = u8_table[iq[2 * i]], im = u8_table[iq[2 * i + 1]], t;
-			in_re[i] = re * orr - im * oi;
-			in_im[i] = re * oi + im * orr;
-			t = orr * wr - oi * wi;
-			oi = orr * wi + oi * wr;
-			orr = t;
-		}
-		m = sqrt((double) orr * orr + (double) oi * oi);
-		c->osc_re = orr / m;
-		c->osc_im = oi / m;
+		for (i = 0; i < pairs; i++) { in_re[i] = u8_table[iq[2 * i]]; in_im[i] = u8_table[iq[2 * i + 1]]; }
+		oscillate(c, in_re, in_im, pairs);
 	}
 
 	/* decimating FIR: one output per CHAN_DECIM inputs; the window ends at the newest sample of each group */
@@ -316,6 +361,8 @@ void channel_process(struct channel *c, const uint8_t *iq, size_t pairs)
 	}
 	memmove(c->in_re, in_re + pairs - CHAN_DECIM_TAPS, CHAN_DECIM_TAPS * sizeof(float));
 	memmove(c->in_im, in_im + pairs - CHAN_DECIM_TAPS, CHAN_DECIM_TAPS * sizeof(float));
+
+	if (c->cancel_side) cancel_process(c->cancel, mid_re, mid_im, (int) nout);
 
 	/* IF filter; after a change of the band the old and new filters are cross-faded over this block */
 	if (c->xfade)
@@ -334,6 +381,9 @@ void channel_process(struct channel *c, const uint8_t *iq, size_t pairs)
 	memmove(c->mid_re, mid_re + nout - CHAN_IF_TAPS, CHAN_IF_TAPS * sizeof(float));
 	memmove(c->mid_im, mid_im + nout - CHAN_IF_TAPS, CHAN_IF_TAPS * sizeof(float));
 	c->out_len = (int) nout;
+	c->restart = c->hold > 0;
+	if (c->hold > 0 && c->hold < (int) nout) for (i = 0; i < (size_t) c->hold; i++) { c->out_re[i] = c->out_re[c->hold]; c->out_im[i] = c->out_im[c->hold]; }
+	c->hold = 0;
 
 	/* envelope ripple and level */
 	{

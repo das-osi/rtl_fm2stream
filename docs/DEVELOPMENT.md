@@ -18,6 +18,8 @@ src/af.c/h          AF following: the check on a spare stick, the single-stick s
 src/compare.c/h     which of two receptions of one programme sounds cleaner (AF following)
 src/fft.c/h         radix-2 complex FFT (the alignment's cross-correlation, the comparison)
 src/channel.c/h     u8 IQ 1.536 MS/s -> complex 384 kHz, IF filter (two FIR stages)
+src/cancel.c/h      a stronger neighbour 100 kHz away taken out ahead of the IF filter
+src/track.c/h       near the FM threshold: a filter that follows the programme, for the mono sum
 src/demod.c/h       discriminator + inverse-sinc + decimation -> MPX 192 kHz
 src/stereo.c/h      pilot/noise resonators, blend, 16.6 kHz FIR, decimation, de-emphasis
 src/agc.c/h         software AGC on the ADC histogram
@@ -27,7 +29,8 @@ src/broadcast.c/h   refcounted buffers, per-client queues, ICY metadata insertio
 src/http.c/h        epoll HTTP server thread, routes, station lookup/creation, idle reaping, share_check (who shares whose reception)
 src/watchdog.c/h    systemd's service watchdog (sd_notify READY=1 / WATCHDOG=1 over $NOTIFY_SOCKET, no libsystemd)
 src/json.c/h        tiny JSON writer
-src/fir.c/h         windowed-sinc FIR design (Hamming / Blackman)
+src/fir.c/h         windowed-sinc FIR design (Hamming / Blackman), and the fast symmetric filter of cancel.c and track.c
+src/fastmath.h      atan2, sine and cosine for loops
 tools/              synthetic signal generators (stereo test, AF band), measurement scripts, stereo test
 contrib/            systemd unit
 ```
@@ -465,6 +468,49 @@ clock, so it sees down to 45 dB). The table is in the README. In short:
   first look that said +1 (once -3); so there is none in the first 13 s, and the
   wide view averages 31 short spectra spread over each second instead of 16
   from one 5 ms stretch, and 28 over the first 0.15 s.
+
+### Taking the neighbour out, and following the programme (2026-12-28)
+
+What started it: 106.6 (weak, 5 to 6 dB over the noise), 106.7 21 dB stronger, 106.5 2 dB
+weaker. The spectrum showed that 106.7's envelope is constant within 6 %, and one
+limiter with a five-tap fit took it from -22 to -57 dBFS, the noise floor. In cancel.c:
+
+- the first stage has the middle between the two at DC (`CN_MID_HZ`), so that both are in
+  its flat part (+-140 kHz); the output has the station at DC, 121 samples late. When it is
+  switched on or off the output is held for the filters' length (0.5 ms, `hold`), and the
+  discriminator starts anew (`restart`);
+- limiter in a band of +-75 kHz at first: wider follows the neighbour's peaks better, but
+  the station gets in. What of it is in the limiter's input comes out at half its level plus
+  a mirror image on the other side of the neighbour; the subtraction then takes half of the
+  station too. So the station as found (+-60 kHz, its envelope limited) is taken out of the
+  input for the second and third pass, with +-100 kHz. One pass gives 13 dB where three
+  give 17..21 (101.0 beside 90.1 at +21 dB); 47 taps are as good as 97;
+- the fit must be held (`FIT_HOLD`): five free taps on a neighbour that is silent for a
+  moment are only pinned at its carrier, and least squares uses the rest to take out the
+  station, whose traces the limiter's output has. 101.0 beside 100.4 at +21 dB: 0 dB of
+  programme without, 27 with. Loud neighbours gain as well (at +5 dB 18 -> 26, synthetic).
+  All first tests were with loud ones, which hid it;
+- more taps (9, 15, 25) help with late echoes (10..20 us, 24..28 dB down) only at +28 dB, by
+  3..6 dB, and cost 1..6 dB at +5; the limiter at 90 / 115 kHz for strong neighbours is 1..2 dB worse;
+- what is left is strongest near the neighbour's carrier, hence 40 kHz on its side from
+  +16 dB and 30 from +25 (101.0 beside 100.4 at +21 dB: 75 / 75 10, 55 / 55 25, 75 / 40 27);
+- the same steps hold near the threshold with track.c on (5.5 and 8 dB of carrier over noise):
+  at +10 dB 55 / 55 is level or up to 1.3 dB better than 55 / 40, at +17 between level and
+  3 dB worse, at +21 2..4 dB worse. 40 / 40, which it is when the spectrum has something on the
+  other side, costs up to 1.5 dB. Synthetic programmes say the opposite there (55 / 55 6 dB
+  better at any level): not to be trusted for the choice of a band;
+- `cancelled_noise` is the noise reading that AF following and the page compare by, by the
+  tables in the README (mono programme over the rest is about the reading less 6 dB);
+- recordings limit the test at +28 dB: the neighbour's has noise and neighbours of its own.
+
+track.c: the discriminator's output through a low-pass (8 kHz; 12 and 16 are 1..4 dB worse
+at the threshold) is the turning; +-40 kHz there (30 and 50 up to 1 dB worse). It gives
+nothing from 8 dB of carrier over noise on, so it is on from a noise reading of -28 dB
+(`track_decide`) and faded in and out over a block (`sum_mix` in stereo.c).
+
+The noise reading does not show either gain: with a neighbour in the band the probes read
+the neighbour's clean signal at times. On the air it was a listening test on 106.6 (preferred
+to the version before and to a mere 80 kHz filter) and the RDS of 93.8.
 
 ### 200 kHz away, no neighbour, gain, multipath (2026-12-27)
 

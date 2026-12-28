@@ -2,7 +2,7 @@
  * DSP benchmark: runs an rtl_sdr recording through the station pipeline stage
  * by stage and prints the CPU time each stage needs per second of signal.
  *
- *   gcc -O3 -ffast-math -std=gnu11 -Isrc tools/dspbench.c src/channel.c src/demod.c \
+ *   gcc -O3 -ffast-math -std=gnu11 -Isrc tools/dspbench.c src/channel.c src/cancel.c src/demod.c \
  *       src/stereo.c src/agc.c src/rds.c src/fir.c src/flacenc.c src/log.c \
  *       $(pkg-config --cflags --libs flac) -lm -o dspbench
  *   ./dspbench recording.bin [seconds] [shift Hz: 0, +-384000 (sign flips) or any (oscillator); default 384000]

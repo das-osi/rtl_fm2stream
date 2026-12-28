@@ -568,7 +568,9 @@ function metrics(s) {
     + '<div class="m"><div class="k">Stereo</div>' + stereoCell(s) + (!s.mono && s.blend_noise_db > s.noise_db + 1 && s.blend_noise_db > s.blend_start_db ? '<div class="s" title="a neighbour 100 kHz away gets into the stereo part of the sound: together with the noise as bad as a reading of ' + f1(s.blend_noise_db) + ' dB, so it is blended like that">held back by a neighbour</div>' : '')
       + (s.multipath_percent >= 8 ? '<div class="s">multipath ' + Math.round(s.multipath_percent) + '%</div>' : '') + '</div>'
     + '<div class="m"><div class="k">IF filter</div><div class="v">' + s.if_bandwidth_khz + ' kHz</div>'
-      + '<div class="s">' + (s.if_auto ? 'auto' : 'fixed') + (s.if_below_khz !== s.if_above_khz ? ' · <span title="the passband is moved away from the neighbour: narrow on its side, wide on the other (mono)">' + s.if_below_khz + ' below, ' + s.if_above_khz + ' above</span>' : '') + '</div>' + nb + '</div>'
+      + '<div class="s">' + (s.if_auto ? 'auto' : 'fixed') + (s.if_below_khz !== s.if_above_khz ? ' · <span title="the passband is moved away from the neighbour: narrow on its side, wide on the other (mono)">' + s.if_below_khz + ' below, ' + s.if_above_khz + ' above</span>' : '') + '</div>'
+      + (s.taken_out_mhz ? '<div class="s" title="this stronger station is rebuilt from the signal and subtracted (mono); ?cancel=0 in the stream address turns it off">' + s.taken_out_mhz.toFixed(1) + ' taken out</div>' : '')
+      + (s.tracking ? '<div class="s" title="near the reception limit a narrow filter moves along with the programme: less noise">follows the programme</div>' : '') + nb + '</div>'
     + '<div class="m"><div class="k">Gain</div><div class="v">' + f1(s.gain_db) + ' dB</div><div class="s">' + (s.agc ? 'AGC' : 'fixed') + agcNote(s) + '</div></div>'
     + '<div class="m"><div class="k">Pilot</div><div class="v">' + (s.pilot_db > 0 ? '+' : '') + f1(s.pilot_db) + ' dB</div></div>'
     + '<div class="m"><div class="k">Stream</div><div class="v">' + Math.round(s.flac_kbps) + ' <small class="dim" style="font-weight:400;font-size:12px">kbit/s</small></div>'

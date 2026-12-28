@@ -22,6 +22,7 @@ struct scan_params
 	int gain_tenth_db;			/* tuner gain for the level measurement */
 	int seek_dir;				/* seek instead of a scan: +1 up, -1 down, from start_hz to the next station */
 	uint32_t start_hz;
+	int cancel;					/* a stronger neighbour 100 kHz away would be taken out (the server's setting) */
 };
 
 int scan_start(const struct scan_params *p);		/* 0 started, -1 already running, -2 no free receiver */

@@ -137,7 +137,7 @@ static void set_band(struct rx *s, int lo, int hi)
 {
 	int m = lo < hi ? lo : hi;
 	channel_set_if_band(&s->chan, lo, hi);
-	s->st.force_mono = s->owner->cfg.mono || m <= 40;		/* 40..80 kHz (a side of 20..40) cut the subcarrier's sidebands (RF +-23..53 kHz) */
+	s->st.force_mono = s->owner->cfg.mono || m <= 40 || s->chan.cancel_side;		/* 40..80 kHz (a side of 20..40) cut the subcarrier's sidebands (RF +-23..53 kHz) */
 	s->st.use_62k = m >= 75;			/* below that the 62 kHz noise probe sits in the filter's skirt */
 }
 
@@ -174,16 +174,40 @@ static int moved_band(const int *cap, int weak, int *lo, int *hi)
 
 static int shift_band(struct rx *s, const float *power, float margin_db, int width, const int *cap, int known, int *lo, int *hi)
 {
-	return width <= 80 && moved_band(cap, s->weak_ref_db != 0, lo, hi) && channel_band_ok(power, margin_db, *lo, *hi, known);
+	return width <= 80 && moved_band(cap, s->weak_ref_db != 0 || s->tracking, lo, hi) && channel_band_ok(power, margin_db, *lo, *hi, known);
+}
+
+/*
+ * A stronger neighbour 100 kHz away is taken out of the signal instead (cancel.h), from CANCEL_FROM_DB on, until it is below
+ * CANCEL_UNTIL_DB, if nothing comparable is on the other side. What is left of it is strongest near its carrier, so its side of
+ * the band is 55 kHz wide, 40 from +16 dB on and 30 from +25 (the table in the README). Mono: the stereo part has 8..12 dB less.
+ */
+#define CANCEL_FROM_DB			5.0f
+#define CANCEL_UNTIL_DB			3.0f
+#define CANCEL_OTHER_DB			6.0f	/* the other side's one must be this much weaker */
+#define CANCEL_HYST_DB			2.0f
+static int cancelled_cap(float db, int widening)
+{
+	if (widening) db += CANCEL_HYST_DB;
+	return db >= 25 ? 60 : db >= 16 ? 80 : 110;
+}
+/* the noise reading at which the station alone sounds about as bad as with what stays of the neighbour */
+static float cancelled_noise(float db) { return db < 10 ? -35.0f : -35.0f + 0.7f * (db - 10); }
+/* which side's neighbour (dB against the station, [1] above) is taken out: 1 above, -1 below, 0 none; old: as it is now */
+static int cancel_choice(const float *near_db, int old)
+{
+	int side = near_db[1] > near_db[0], as_is = old == (side ? 1 : -1);
+	return near_db[!side] < near_db[side] - CANCEL_OTHER_DB && near_db[side] >= (as_is ? CANCEL_UNTIL_DB : CANCEL_FROM_DB) ? (side ? 1 : -1) : 0;
 }
 
 /* for the scan: the IF a station gets with neighbours at these levels, 200 and 100 kHz below, 100 and 200 above (dB against it) */
-int station_if_width(const float nb_db[4])
+int station_if_width(const float nb_db[4], int cancel)
 {
-	int cap[2] = { 250, 250 }, k, c, lo, hi;
+	int cap[2] = { 250, 250 }, k, c, lo, hi, gone = cancel ? cancel_choice(nb_db + 1, 0) : 0;
 	for (k = 0; k < 4; k++)
 	{
-		c = if_cap_for_raster((k < 2 ? k - 2 : k - 1) * 100, nb_db[k], 0.0f);
+		int khz = (k < 2 ? k - 2 : k - 1) * 100;
+		c = khz == gone * 100 ? cancelled_cap(nb_db[k], 0) : if_cap_for_raster(khz, nb_db[k], 0.0f);
 		if (c < cap[k > 1]) cap[k > 1] = c;
 	}
 	return moved_band(cap, 0, &lo, &hi) ? lo + hi : (cap[0] < cap[1] ? cap[0] : cap[1]);
@@ -219,10 +243,12 @@ static float with_neighbour(float noise_db, float nb_noise_db)
 }
 
 /* the same for the scan, by the neighbours' levels as in station_if_width() */
-float station_reception(float noise_db, const float nb_db[4])
+float station_reception(float noise_db, const float nb_db[4], int cancel)
 {
 	float near_db[2] = { nb_db[1], nb_db[2] };
-	return with_neighbour(noise_db, nb_noise(near_db, (near_db[0] >= -20 ? 1 : 0) | (near_db[1] >= -20 ? 2 : 0), station_if_width(nb_db) >= 150));
+	int gone = cancel ? cancel_choice(near_db, 0) : 0, known = (near_db[0] >= -20 && gone >= 0 ? 1 : 0) | (near_db[1] >= -20 && gone <= 0 ? 2 : 0);
+	if (gone) noise_db = with_neighbour(noise_db, cancelled_noise(near_db[gone > 0]));
+	return with_neighbour(noise_db, nb_noise(near_db, known, station_if_width(nb_db, cancel) >= 150));
 }
 
 /*
@@ -243,6 +269,18 @@ static int rds_band(const float *near_db, const int *cap, int *lo, int *hi)
 	*lo = side ? far : near;
 	*hi = side ? near : far;
 	return 1;
+}
+
+static int cancel_neighbour(struct rx *s, const float *near_db, const int *near_khz)
+{
+	int side = near_db[1] > near_db[0], old = s->chan.cancel_side, to = 0;
+	if (s->owner->cfg.cancel && s->wide_ok && abs(near_khz[side]) == 100) to = cancel_choice(near_db, old);
+	if (to == old || channel_set_cancel(&s->chan, to) < 0) return s->chan.cancel_side;
+	spectrum_init(&s->spec);					/* it is taken after that */
+	set_band(s, s->chan.if_lo_khz, s->chan.if_hi_khz);		/* for mono or not */
+	if (to) RXLOG(s, "%.1f MHz: taking out %.1f MHz (%+.0f dB)", s->freq / 1e6, (s->freq + to * 100000.0) / 1e6, near_db[side]);
+	else RXLOG(s, "%.1f MHz: %.1f MHz no longer taken out", s->freq / 1e6, (s->freq + old * 100000.0) / 1e6);
+	return to;
 }
 
 #define WEAK_NOISE_DB			-27.0f	/* 62 kHz probe: close to the FM threshold, 110 kHz */
@@ -275,11 +313,18 @@ static void auto_if_update(struct rx *s)
 	int near_khz[2] = { 0, 0 };
 	int current = s->chan.if_bw_khz, narrow = 250, wide = 250, cap, i, near_pos = 0, near_neg = 0, known = 0;
 	int cap_n[2] = { 250, 250 }, cap_w[2] = { 250, 250 };	/* per side: what the neighbours there allow, narrowing and widening */
+	int gone;							/* the side whose neighbour is taken out: 1 above, -1 below, 0 none */
 	int cur_lo = s->chan.if_lo_khz, cur_hi = s->chan.if_hi_khz, lo_n, hi_n, lo_w, hi_w, moved_n, moved_w;
 	const char *why = "adjacent channels";
 	char nbtxt[64], bandtxt[48];
 	if (spectrum_read(&s->spec, power) == 0) return;
 	channel_auto_if(power, AUTO_IF_MARGIN_DB, 0, &s->nb_khz, &s->nb_db);
+	for (i = 0; s->wide_ok && i < s->nb_count; i++)
+	{
+		int khz = s->nb_list[i].khz;
+		if (abs(khz) <= 165 && s->nb_list[i].db > near_db[khz > 0]) { near_db[khz > 0] = s->nb_list[i].db; near_khz[khz > 0] = khz; }
+	}
+	gone = cancel_neighbour(s, near_db, near_khz);
 	/* the stations around, from the wide view; 6 dB of hysteresis before widening (1.5 for one 100 kHz away) */
 	for (i = 0; s->wide_ok && i < s->nb_count; i++)
 	{
@@ -287,13 +332,12 @@ static void auto_if_update(struct rx *s)
 		float db = s->nb_list[i].db;
 		if (khz > 0 && khz <= 200) near_pos = 1;
 		if (khz < 0 && khz >= -200) near_neg = 1;
-		cap = if_cap_for_raster(khz, db, 0.0f);
-		if (cap < narrow) { narrow = cap; snprintf(nbtxt, sizeof(nbtxt), "neighbour at %+d kHz, %+.0f dB", khz, db); why = nbtxt; }
+		cap = khz == gone * 100 ? cancelled_cap(db, 0) : if_cap_for_raster(khz, db, 0.0f);
+		if (cap < narrow) { narrow = cap; snprintf(nbtxt, sizeof(nbtxt), "neighbour at %+d kHz, %+.0f dB%s", khz, db, khz == gone * 100 ? ", taken out" : ""); why = nbtxt; }
 		if (cap < cap_n[khz > 0]) cap_n[khz > 0] = cap;
-		cap = if_cap_for_raster(khz, db, hyst);
+		cap = khz == gone * 100 ? cancelled_cap(db, hyst != 0) : if_cap_for_raster(khz, db, hyst);
 		if (cap < wide) wide = cap;
 		if (cap < cap_w[khz > 0]) cap_w[khz > 0] = cap;
-		if (abs(khz) <= 165 && db > near_db[khz > 0]) { near_db[khz > 0] = db; near_khz[khz > 0] = khz; }
 	}
 	/* the IF spectrum's own reading, for what is not on the raster, and for a neighbour 100 kHz away that
 	   has dropped out of the wide view's list (below -10 dB) but is still within the hysteresis; on a side
@@ -316,7 +360,8 @@ static void auto_if_update(struct rx *s)
 	cap = channel_auto_if(power, AUTO_IF_MARGIN_DB + AUTO_IF_WIDEN_EXTRA_DB, known, NULL, NULL);
 	if (cap < wide) wide = cap;
 	/* and what these neighbours do to the sound */
-	s->st.neighbour_db = nb_noise(near_db, known, channel_if_min_half(&s->chan) >= 75);
+	s->st.neighbour_db = nb_noise(near_db, gone ? known & ~(gone > 0 ? 2 : 1) : known, channel_if_min_half(&s->chan) >= 75);
+	if (gone) s->st.neighbour_db = with_neighbour(cancelled_noise(near_db[gone > 0]), s->st.neighbour_db);
 	/*
 	 * A weak station is mono anyway, and a narrower IF lets less noise through the discriminator.
 	 * Judged with the 62 kHz probe, which only works inside a 150 kHz or wider filter, for five
@@ -353,7 +398,7 @@ static void auto_if_update(struct rx *s)
 	   (the noise reading itself is the same at any width) */
 	if (!shift_band(s, power, AUTO_IF_MARGIN_DB, narrow, cap_n, known, &s->if_nat_lo, &s->if_nat_hi))
 		s->if_nat_lo = s->if_nat_hi = (narrow < current || cur_lo != cur_hi ? narrow : current) / 2;
-	if (s->if_floor && rds_band(near_db, cap_n, &lo_n, &hi_n))
+	if (s->if_floor && !gone && rds_band(near_db, cap_n, &lo_n, &hi_n))
 	{
 		if (lo_n != cur_lo || hi_n != cur_hi) set_band(s, lo_n, hi_n);
 		return;
@@ -511,6 +556,7 @@ static void rx_free(struct rx *r)
 {
 	free(r->chunks);
 	free(r->ring);
+	channel_free(&r->chan);
 	rds_destroy(r->rds);
 }
 
@@ -535,6 +581,7 @@ static void rx_reset_chain(struct station *s, struct rx *r)
 	memset(&r->mp, 0, sizeof(r->mp));
 	r->multipath_percent = 0;
 	r->if_wider_count = r->weak_count = r->weak150 = r->weak150_count = 0;
+	r->tracking = r->track_count = 0;
 	r->weak_ref_db = 0;
 	r->nb_khz = 0; r->nb_db = -99;
 	r->wide_ok = 0; r->wide_nfft = 0; r->nb_count = 0; r->wide_station_db = r->wide_level_db = -99;
@@ -624,6 +671,39 @@ static void ring_write(struct rx *r, const float *lr, int n)
 static void wide_feed(struct rx *r, const uint8_t *chunk, size_t len, int nfft);
 static void wide_update(struct rx *r);
 
+/*
+ * The filter that follows the programme (track.h) near the FM threshold, by the noise reading: with real stations it gains 4..5 dB at
+ * -23..-25 dB, nothing at -28. The sum only, so not where stereo is kept regardless of the noise (at these readings the blend is at mono).
+ */
+#define TRACK_FROM_DB		-28.0f
+#define TRACK_UNTIL_DB		-31.0f
+#define TRACK_OFF_S			5
+static void track_decide(struct rx *r)
+{
+	int blocks_a_second = 94, on = r->tracking == 1 || r->tracking == 2;
+	if (!r->st.blend_enabled && r->st.pilot && !r->st.force_mono) { if (on) r->tracking = 3; return; }
+	if (r->st.warm < 3 || r->st.gain > 0.01f) { r->track_count = 0; if (on && r->st.gain > 0.01f) r->tracking = 3; return; }
+	if (!on)
+	{
+		/* a second of it, at once when just tuned in */
+		r->track_count = r->st.n62_db > TRACK_FROM_DB ? r->track_count + 1 : 0;
+		if (r->track_count < blocks_a_second && !(r->track_count && r->chunks_done < 2 * (unsigned) blocks_a_second)) return;
+		track_init(&r->track);
+		demod_init(&r->track_dem);
+		r->tracking = 1;
+		r->track_count = 0;
+		RXLOG(r, "%.1f MHz: near the FM threshold (noise %.1f dB): the filter follows the programme", r->freq / 1e6, r->st.n62_db);
+	}
+	else
+	{
+		r->track_count = r->st.n62_db < TRACK_UNTIL_DB ? r->track_count + 1 : 0;
+		if (r->track_count < TRACK_OFF_S * blocks_a_second) return;
+		r->tracking = 3;
+		r->track_count = 0;
+		RXLOG(r, "%.1f MHz: noise %.1f dB: the filter stands still again", r->freq / 1e6, r->st.n62_db);
+	}
+}
+
 static void rx_process(struct station *s, struct rx *r, const uint8_t *chunk, size_t len)
 {
 	int n_mpx, n_audio;
@@ -662,10 +742,22 @@ static void rx_process(struct station *s, struct rx *r, const uint8_t *chunk, si
 		spectrum_feed(&r->spec, re, im, n);
 		if (r->chunks_done == 14 || (r->chunks_done > 14 && (r->chunks_done - 14) % 94 == 0)) auto_if_update(r);	/* after 0.15 s, then once a second */
 	}
+	if (r->chan.restart) { r->dem.prev_re = r->chan.out_re[0]; r->dem.prev_im = r->chan.out_im[0]; }
 	n_mpx = demod_process(&r->dem, r->chan.out_re, r->chan.out_im, r->chan.out_len, r->mpx);
 	multipath_feed(r, r->chan.out_re, r->chan.out_im, r->dem.buf + MPX_DECIM_TAPS, r->chan.out_len);
 	if (s->dump && r == station_rx(s)) fwrite(r->mpx, sizeof(float), (size_t) n_mpx, s->dump);
 	rds_process(r->rds, r->mpx, n_mpx);
+	track_decide(r);
+	r->st.sum_mpx = NULL; r->st.sum_to = 0;
+	if (r->tracking)
+	{
+		track_process(&r->track, r->chan.out_re, r->chan.out_im, r->chan.out_len, r->track_re, r->track_im);
+		demod_process(&r->track_dem, r->track_re, r->track_im, r->chan.out_len, r->track_mpx);
+		r->st.sum_mpx = r->track_mpx;
+		if (r->tracking == 2) r->st.sum_to = 1;
+		if (r->tracking == 3) r->tracking = 0;		/* its last block fades it out */
+		else r->tracking = 2;
+	}
 	n_audio = stereo_process(&r->st, r->mpx, n_mpx, r->audio);
 	if (n_audio > 0) ring_write(r, r->audio, n_audio);
 	if (r->st.blocks != r->blocks_seen)
@@ -1659,6 +1751,8 @@ void station_json(struct station *s, struct jbuf *j)
 	jb_key(j, "if_below_khz"); jb_int(j, r->chan.if_lo_khz);		/* the passband around the carrier: equal, or moved away from a neighbour */
 	jb_key(j, "if_above_khz"); jb_int(j, r->chan.if_hi_khz);
 	jb_key(j, "if_auto"); jb_bool(j, r->if_auto);
+	jb_key(j, "tracking"); jb_bool(j, r->tracking);				/* the filter follows the programme (track.h) */
+	if (r->chan.cancel_side) { jb_key(j, "taken_out_mhz"); jb_num(j, (r->freq + r->chan.cancel_side * 100000.0) / 1e6); }	/* a stronger neighbour removed from the signal */
 	jb_key(j, "centre_tune"); jb_bool(j, d && d->src.tune_offset == 0);
 	/* the tuning decision (see auto_offset_second) and the AGC's last decision by the noise */
 	if (d && !d->is_file)

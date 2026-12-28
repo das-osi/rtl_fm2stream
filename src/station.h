@@ -24,6 +24,7 @@
 #include "channel.h"
 #include "spectrum.h"
 #include "demod.h"
+#include "track.h"
 #include "stereo.h"
 #include "agc.h"
 #include "rds.h"
@@ -66,6 +67,7 @@ struct station_config
 	int flac_blocksize;
 	int blend;
 	int mono;						/* force mono */
+	int cancel;						/* take out a much stronger neighbour 100 kHz away */
 	int flat_blend;					/* blend all of L-R equally instead of the highs first */
 	int offset_tune;				/* tune the stick 384 kHz above the station instead of onto it */
 	int tuner_bw_khz;				/* the tuner's analog IF filter, 0 = driver default */
@@ -136,6 +138,12 @@ struct rx
 	struct agc agc;
 	struct rds_state *rds;
 	float mpx[MPX_MAX_OUT];
+	/* near the FM threshold: the sum through a filter that follows the programme (track.h) */
+	struct track track;
+	struct demod track_dem;
+	float track_re[CHAN_MAX_OUT], track_im[CHAN_MAX_OUT], track_mpx[MPX_MAX_OUT];
+	int tracking;					/* 0 off, 1 on, its filters filling, 2 on, 3 the last block, fading out */
+	int track_count;				/* chunks towards the next change */
 	float audio[2 * (MPX_MAX_OUT / ST_DECIM)];
 	/* audio out */
 	float *ring;					/* RX_RING_FRAMES frames, interleaved L,R */
@@ -251,8 +259,8 @@ double station_latency_ms(struct station *s);
 void station_on_chunk(const uint8_t *iq, size_t len, void *ctx);
 
 /* for scan.c: the IF (kHz) a station gets with neighbours at these levels against it (dB), 200 and 100 kHz below, 100 and 200 above */
-int station_if_width(const float nb_db[4]);
-float station_reception(float noise_db, const float nb_db[4]);		/* and its noise reading with what the ones 100 kHz away are worth */
+int station_if_width(const float nb_db[4], int cancel);
+float station_reception(float noise_db, const float nb_db[4], int cancel);		/* and its noise reading with what the ones 100 kHz away are worth */
 
 /* for af.c (DSP thread) */
 void rx_tune(struct station *s, struct rx *r, uint32_t freq, int offset_tune);

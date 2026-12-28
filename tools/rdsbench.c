@@ -3,7 +3,7 @@
  * the blocks the decoder accepts, as received or corrected, against the blocks actually sent, so that
  * false corrections show up.
  *
- *   gcc -O2 -DRDS_TEST_HOOK -Isrc tools/rdsbench.c src/channel.c src/demod.c src/rds.c src/fir.c src/log.c -lm -lpthread -o rdsbench
+ *   gcc -O2 -DRDS_TEST_HOOK -Isrc tools/rdsbench.c src/channel.c src/cancel.c src/demod.c src/rds.c src/fir.c src/log.c -lm -lpthread -o rdsbench
  *   python3 tools/synth_af.py weak.bin --noise 1.0 --groups weak.txt
  *   ./rdsbench weak.bin weak.txt [passes]
  *

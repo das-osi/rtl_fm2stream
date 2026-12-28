@@ -83,6 +83,7 @@ A receiver is released a few seconds after its last listener leaves
       --tuner-bw KHZ    experimental: analog IF filter of the tuner (R820T: 350, 450, 550, 700, ...)
       --deemphasis US   de-emphasis time constant: 50 (Europe, default) or 75 (Americas, Korea)
       --idle S          release a receiver after S seconds without listeners (default 5)
+      --no-cancel       do not take out a stronger neighbour 100 kHz away
       --no-af           do not follow the RDS alternative frequencies
       --af-interval S   check the AFs on a spare stick every S seconds while reception is
                         poor (default 30); fair: twice, good: four times as far apart
@@ -102,7 +103,8 @@ is): `/stream/100.4.flac?if=150&blend=0&gain=28` with
 `if=auto|40|60|80|110|150|200|250`, `blend=0|1`, `hiblend=0` (equal instead
 of frequency-dependent blend), `blendstart=DB` (as `--blend-start`), `mono=1` (force mono, a DX listener's first
 move), `gain=DB` (fixed gain, disables the AGC), `agc=0|1`, `centre=0`
-(tune 384 kHz above the station), `tbw=KHZ` (tuner filter, experimental) and
+(tune 384 kHz above the station), `tbw=KHZ` (tuner filter, experimental),
+`cancel=0` (leave a stronger neighbour in, see "Automatic IF bandwidth") and
 `af=0` (no AF following: stay on this frequency).
 
 ### Status page, status JSON, band scan
@@ -326,6 +328,9 @@ first, dB against this station), and `spectrum` is that view in 6 kHz bins
 the filter shaded. Unlike `neighbour_*`, which come from the +-192 kHz of the
 IF spectrum, they show a neighbour 200 kHz away once and at its real level,
 and the ones further out at all; the automatic IF goes by them (see below).
+`taken_out_mhz` is there only while a stronger neighbour 100 kHz away is being
+taken out, `tracking` is true while the filter follows the programme (both under
+"Automatic IF bandwidth").
 
 ### AF following
 
@@ -638,8 +643,11 @@ view sees no station 100 or 200 kHz away.
 | 100 kHz                       | -15 dB or more                | 150 kHz |
 | 100 kHz                       | -6 dB or more                 | 110 kHz |
 | 100 kHz                       | -3.5 dB or more               | 75 / 40, moved away from it |
-| 100 kHz                       | +4.5 dB or more               | 75 / 30, moved away from it |
-| 100 kHz                       | +13.5 dB or more              | 75 / 20, moved away from it |
+| 100 kHz                       | +5 dB or more                 | taken out, then 110 kHz |
+| 100 kHz                       | +16 dB or more                | taken out, then 75 / 40 |
+| 100 kHz                       | +25 dB or more                | taken out, then 75 / 30 |
+| 100 kHz, not taken out        | +4.5 dB or more               | 75 / 30, moved away from it |
+| 100 kHz, not taken out        | +13.5 dB or more              | 75 / 20, moved away from it |
 | 126..165 kHz (off the raster) | +5 dB or more                 | 110 kHz |
 | 126..165 kHz (off the raster) | +15 dB or more                | 75 / 30, moved away from it |
 | 200 kHz                       | -3 dB or more                 | 200 kHz |
@@ -680,6 +688,32 @@ subcarrier does not survive a side of 40 kHz or less. The filter is the same,
 the signal is turned by half the difference before it and back after it.
 Neighbours on both sides get a narrow filter on both.
 
+From +5 dB on such a neighbour is taken out of the signal instead (`cancel.c`; with the
+automatic bandwidth only).
+An FM transmitter sends a constant level, so its signal is known once its phase
+is: a band-pass around the neighbour and a limiter give the phase, a short
+adaptive filter turns that into what the aerial delivers (echoes included), and
+the difference is subtracted; three times over, each time with the station as
+found so far removed first. What is left needs far less of a filter. It plays in
+mono. This needs a neighbour on one side only: one on the other side that is at
+most 6 dB weaker, and the bands above stay as they were. Recordings of real
+stations again, programme over noise and distortion in dB, before (moved bands)
+and with it, with little noise (30 dB down) and near the reception limit (7 dB):
+
+| neighbour | quiet neighbour, 30 dB | loud neighbour, 30 dB | quiet neighbour, 7 dB | loud neighbour, 7 dB |
+|----------:|-----------------------:|----------------------:|----------------------:|---------------------:|
+| +6 dB     | 26 -> **31**           | 24 -> **31**          | 15 -> **18**          | 15 -> **17**         |
+| +10 dB    | 25 -> **31**           | 21 -> **30**          | 15 -> **18**          | 14 -> **17**         |
+| +15 dB    | 18 -> **31**           | 17 -> **24**          | 9 -> **18**           | 8 -> **15**          |
+| +21 dB    | 18 -> **27**           | 14 -> **18**          | 9 -> **17**           | 8 -> **12**          |
+| +28 dB    | 16 -> **21**           | -                     | 8 -> **13**           | -                    |
+
+(101.0 beside 100.4, a quiet talk and music station, and beside 90.1, a loud pop
+station; 90.1 beside 100.4 comes out like the first.) On the air 93.8, 25 dB below
+93.9, lost 6 to 11 % of its RDS blocks with it and 15 to 29 % without. It takes 25 to
+30 % of a core on a Pi 3. `--no-cancel` or `?cancel=0` turns it off; the status has
+`taken_out_mhz` and the page says so under the IF width.
+
 How narrow and how wide was measured with recordings of real stations: one
 of the strong ones here, another one at a known level 100 kHz beside it and
 noise added, the station alone as the reference. Programme over noise and
@@ -700,7 +734,8 @@ a talk station (93.9) and a second pop station (90.1):
 | +14 dB    | -7, -15, -13   | 2, -3, -2      | 10, 9, 9       | 17, 18, 15     | **17, 17, 16** |
 | +20 dB    | -14, -18, -16  | -2, -9, -8     | 6, 1, 1        | 12, 8, 8       | **15, 14, 13** |
 
-(Bold: the automatic choice; noise 26 dB down.) 75 kHz on the free side is no
+(Bold: the automatic choice, from +5 dB on when the neighbour is not taken out; noise
+26 dB down.) 75 kHz on the free side is no
 compromise: 100 gives the talk station 9 dB less, 55 sounds the same and costs
 RDS (at +9 dB 77 of 100 blocks against 91). Until 2026-12-27 the choice went by the
 distortion of test tones, which put the band at 100 / 30 from -14 dB and at
@@ -708,7 +743,8 @@ distortion of test tones, which put the band at 100 / 30 from -14 dB and at
 -12 dB: 17 dB for the talk station with a neighbour at -6 dB, 9 dB from -3 dB
 up. A programme's loud passages reach far further out than a test tone's, and
 a lopsided band distorts them more the more lopsided it is.
-A weak station (the 110 kHz rule below) gets 55 kHz at most on the free side.
+A weak station (the 110 kHz rule below, or one whose filter follows the
+programme) gets 55 kHz at most on the free side.
 For a neighbour 200 kHz away the filter stays symmetric, which keeps the stereo.
 The status has `if_below_khz` and `if_above_khz`, the page shows the band
 under the IF width and shades it in the spectrum.
@@ -722,6 +758,21 @@ of the discriminator. A real recording of a station with no neighbours at
 250 kHz, 2.9 at 200 and 0.4 at 150, RDS lost 91, 28 and 24 blocks in 18 s,
 and the reading was 1.6 dB better at 150. Close to the FM threshold (62 kHz
 noise probe above -27 dB for five seconds) it goes on to 110 kHz.
+Closest to the threshold (noise reading above -28 dB) the filter also follows the
+programme (`track.c`): the signal is turned back by its own modulation up to some
+8 kHz, passes +-40 kHz there and is turned forth again, where a filter that stands
+still must let +-75 kHz of noise through for the same peaks. Fewer clicks, that is
+programme over noise in dB for three real stations with noise added (101.0, 100.4,
+90.1):
+
+| carrier over noise (200 kHz) | 110 kHz       | following the programme |
+|-----------------------------:|---------------|-------------------------|
+| 3 dB                         | 7, 2, 5       | **12, 8, 10**           |
+| 5 dB                         | 15, 10, 13    | **18, 15, 17**          |
+| 8 dB                         | 23, 19, 21    | 23, 19, 21              |
+
+It works on the mono sum only, stereo is long gone there; RDS and the noise probes
+go on with the unfiltered signal. The status has `tracking`. About 8 % of a Pi 3's core.
 Narrowing happens at once, widening after five clean seconds with
 6 dB of hysteresis (ten seconds and 1.5 dB for a neighbour 100 kHz away, where
 too narrow costs as much as too wide; none in the first 13 s); the filters are
