@@ -72,7 +72,7 @@ A receiver is released a few seconds after its last listener leaves
   -g, --gain DB         fixed tuner gain in dB instead of the software AGC
       --max-gain DB     highest gain the AGC may use (default 40.2)
       --if-bw KHZ       IF bandwidth: auto (default), 40, 60, 80, 110, 150, 200 or 250
-      --flac-level N    FLAC compression level 0..8 (default 0)
+      --flac-level N    FLAC compression level 0..8 (default 1)
       --flac-block N    FLAC block size in samples, 16..4608 (default 2048 = 43 ms)
       --no-blend        full stereo regardless of signal quality
       --mono            mono for every station
@@ -170,7 +170,7 @@ disk of the device the page is open on and nothing is written on the server.
 stream at a frame boundary, which completes the file. Running recordings are
 listed on the page of every device, so one can be stopped after a reload or
 from somewhere else. Recording a station that is playing needs no second
-receiver. The file is the FLAC stream as sent (about 6-8 MB per minute) and
+receiver. The file is the FLAC stream as sent (about 5-8 MB per minute) and
 plays anywhere; like any saved stream it has no length in its header, which
 `flac -d rec.flac -o rec.wav && flac rec.wav` adds if a player wants it.
 

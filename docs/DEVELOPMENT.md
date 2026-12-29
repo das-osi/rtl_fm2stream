@@ -633,8 +633,8 @@ kbit/s; % of one Pi 3 core, the same for all of them):
 | 5     | 1.53 % | 967   | 663   | 604          |
 | 8     | 4.71 % | 913   | 638   | 576          |
 
-The default is 0 (2 until then). Level 0 has no mid/side stereo, so a station in mono costs as
-much as two channels. Blocks of 4096 make 1 % less data at most.
+The default is 1 (2 until then): the least load that still has mid/side stereo. Without it, at
+level 0, a station in mono costs as much as two channels. Blocks of 4096 make 1 % less data at most.
 
 The station used as "strong local" in the tests is in fact 14 dB weaker than a
 station 550 kHz above it and 10 dB weaker than one 400 kHz below: the 8-bit

@@ -49,7 +49,7 @@ static void usage(const char *prog)
 		"  -g, --gain DB         fixed tuner gain in dB instead of the software AGC\n"
 		"      --max-gain DB     highest gain the AGC may use (default 40.2)\n"
 		"      --if-bw KHZ       IF bandwidth: auto (default), 40, 60, 80, 110, 150, 200 or 250\n"
-		"      --flac-level N    FLAC compression level 0..8 (default 0)\n"
+		"      --flac-level N    FLAC compression level 0..8 (default 1)\n"
 		"      --flac-block N    FLAC block size in samples, 16..4608 (default 2048 = 43 ms)\n"
 		"      --no-blend        full stereo regardless of signal quality\n"
 		"      --mono            mono for every station\n"
@@ -87,7 +87,7 @@ int main(int argc, char **argv)
 		{ "if-bw", 1, 0, 'I' }, { "flac-level", 1, 0, 'L' }, { "flac-block", 1, 0, 'B' }, { "no-blend", 0, 0, 'N' }, { "mono", 0, 0, 'm' }, { "flat-blend", 0, 0, 1001 }, { "tuner-bw", 1, 0, 1002 }, { "offset-tune", 0, 0, 1003 }, { "deemphasis", 1, 0, 'E' },
 		{ "idle", 1, 0, 'T' }, { "max-sticks", 1, 0, 'M' }, { "device", 1, 0, 'd' }, { "file", 1, 0, 'F' }, { "dump-mpx", 1, 0, 'D' }, { "verbose", 0, 0, 'v' }, { "no-af", 0, 0, 1004 }, { "no-cancel", 0, 0, 1009 }, { "af-interval", 1, 0, 1005 }, { "af-poor", 1, 0, 1006 }, { "af-reg", 0, 0, 1007 }, { "blend-start", 1, 0, 1008 },
 		{ "help", 0, 0, 'h' }, { 0, 0, 0, 0 } };
-	struct station_config cfg = { 1, 280, 402, 0, 0, 2048, 1, 0, 1, 0, 0, 0, 5.0, 50, NULL, 1, 30.0, -33.0f, 0, -45.0f };
+	struct station_config cfg = { 1, 280, 402, 0, 1, 2048, 1, 0, 1, 0, 0, 0, 5.0, 50, NULL, 1, 30.0, -33.0f, 0, -45.0f };
 	const char *bind_addr = "0.0.0.0";
 	const char *files[MAX_DEVICES];
 	int n_files = 0, port = 2346, max_sticks = 0, c;
