@@ -621,6 +621,21 @@ several independent accumulators, or a half-band pair for the decimator,
 could roughly halve the channel stage. Not needed: two stations plus
 a DAB decoder on the other stick (1.2 cores) fit comfortably in four cores at 58 C.
 
+FLAC levels (2026-12-29, `flacenc.c` alone, block 2048, 21 to 24 s of audio of each station;
+kbit/s; % of one Pi 3 core, the same for all of them):
+
+| level | CPU    | 101.0 | 100.4 | 103.6 (mono) |
+|------:|-------:|------:|------:|-------------:|
+| 0     | 0.65 % | 1119  | 799   | 1002         |
+| 1     | 0.74 % | 1112  | 742   | 687          |
+| 2     | 0.92 % | 1110  | 736   | 686          |
+| 4     | 1.04 % | 970   | 668   | 604          |
+| 5     | 1.53 % | 967   | 663   | 604          |
+| 8     | 4.71 % | 913   | 638   | 576          |
+
+The default is 0 (2 until then). Level 0 has no mid/side stereo, so a station in mono costs as
+much as two channels. Blocks of 4096 make 1 % less data at most.
+
 The station used as "strong local" in the tests is in fact 14 dB weaker than a
 station 550 kHz above it and 10 dB weaker than one 400 kHz below: the 8-bit
 ADC's dynamic range is spent on the neighbours, so the 62 kHz noise probe
