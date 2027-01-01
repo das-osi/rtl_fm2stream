@@ -491,7 +491,7 @@ finds the stream without a jump across the switch.
 The service log (journal) reports, per station: start with IF bandwidth
 and gain mode, AGC gain steps with the reason, IF bandwidth changes with the
 neighbour that caused them, stereo/mono changes (`stereo`,
-`stereo lows 95 % highs 80 %`, `mono, too much noise`, `pilot lost, mono`) with
+`stereo lows 95 % highs 80 %`, `mono, too much noise` or `a neighbour is taken out`, `pilot lost, mono`) with
 the pilot and noise readings, RDS PI and name, every RadioText, listeners
 joining and leaving, and every 30 s a summary line:
 
