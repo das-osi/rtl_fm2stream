@@ -554,6 +554,7 @@ static void parse_stream_options(const char *path, struct station_config *cfg)
 			else if (klen == 3 && !strncmp(key, "agc", 3)) cfg->agc = v != 0;
 			else if (klen == 2 && !strncmp(key, "af", 2)) cfg->af = v != 0;
 			else if (klen == 6 && !strncmp(key, "cancel", 6)) cfg->cancel = v != 0;
+			else if (klen == 5 && !strncmp(key, "smart", 5) && v >= 0 && v <= 2) cfg->smart = (int) v;
 		}
 		q = amp;
 	}
@@ -667,6 +668,24 @@ static void handle_request(struct client *c)
 		if (r == -1) { send_simple(c, 409, "Conflict", "text/plain", "a band scan is running\n"); return; }
 		c->state = CL_WAIT;
 		c->waiting_scan = 1;
+		return;
+	}
+	if (!strncmp(path, "/api/stereo", 11) && (path[11] == 0 || path[11] == '?'))
+	{
+		/* smart stereo on a playing station, at once: ?f=<home frequency, Hz or MHz> or ?id=<its id in the status>, &smart=0, 1 or 2 (side.h) */
+		char w[16], idw[16], sw[16], body[48];
+		unsigned id = query_word(path, "id", idw, sizeof(idw)) ? (unsigned) strtoul(idw, NULL, 10) : 0;
+		double f = query_word(path, "f", w, sizeof(w)) ? atof(w) : 0;
+		uint32_t want = f > 0 && f < 1000 ? (uint32_t) (f * 10 + 0.5) * 100000u : (uint32_t) f;
+		int i, level = query_word(path, "smart", sw, sizeof(sw)) ? atoi(sw) : -1;
+		struct station *s = NULL;
+		for (i = 0; i < MAX_STATIONS && !s; i++) if (H.active[i] && (id ? H.stations[i].id == id : H.stations[i].home_freq == want)) s = &H.stations[i];
+		if (!s) { send_simple(c, 404, "Not Found", "application/json", "{\"error\":\"no such station\"}\n"); return; }
+		if (level < 0 || level > 2) { send_simple(c, 400, "Bad Request", "application/json", "{\"error\":\"smart must be 0, 1 or 2\"}\n"); return; }
+		__atomic_store_n(&s->smart, level, __ATOMIC_RELAXED);
+		if (s->lead) __atomic_store_n(&s->lead->smart, level, __ATOMIC_RELAXED);		/* it sends that one's audio */
+		snprintf(body, sizeof(body), "{\"smart\":%d}\n", level);
+		send_simple(c, 200, "OK", "application/json", body);
 		return;
 	}
 	if (!strncmp(path, "/api/history", 12) && (path[12] == 0 || path[12] == '?'))

@@ -184,6 +184,8 @@ td:last-child { padding-right:0 }
 .mini .mn b { font-variant-numeric:tabular-nums; margin-right:6px }
 .mini button { height:40px; min-width:44px }
 @media (min-width:1000px) { .mini { display:none !important } }
+.smartrow { display:none; font-size:12px; color:var(--dim); margin-top:8px }
+.smartrow select { padding:3px 6px; font-size:12px; border-radius:7px }
 </style>
 </head>
 <body>
@@ -608,13 +610,15 @@ function cardNew(s) {
   const el = document.createElement('article');
   el.className = 'card rx';
   el.innerHTML = '<div class="rxhd"><div class="rxname"></div><div class="rxbtns"><button class="sm" data-a="play">▶ Play</button><button class="sm" data-a="rec" title="record">● Rec</button></div></div>'
-    + '<div class="sub"></div><div class="metrics"></div><canvas class="spec" title="what the stick sees around the station (dB against it); shaded: the IF filter"></canvas>'
+    + '<div class="sub"></div><div class="metrics"></div><div class="smartrow">Stereo <select data-a="smart" title="smart: by frequency and moment, L-R stays where it stands out of the noise; plain: all of it is turned down when the noise rises. Takes effect at once"><option value="0">plain blend</option><option value="1">smart</option><option value="2">smart, more stereo</option></select></div><canvas class="spec" title="what the stick sees around the station (dB against it); shaded: the IF filter"></canvas>'
     + '<div class="rds"></div><div class="af"></div>'
     + '<details class="cl"><summary></summary><div class="mono small"></div></details>'
     + '<details class="hist"><summary>Signal over time</summary><div class="gctl"><select data-a="span"><option value="300">last 5 min</option><option value="900">last 15 min</option><option value="3600">last hour</option></select>'
     + '<label><input type="checkbox" data-a="nb"> strongest neighbour too</label><span>(point at it or drag across it for the readings of a moment)</span></div><div class="hbox"></div></details>';
   const c = { el, id: s.id, home: 0, q: sel => el.querySelector(sel) };
   c.spec = c.q('.spec');
+  c.smart = c.q('[data-a=smart]');
+  c.smart.onchange = () => { c.smartAt = Date.now(); fetch('/api/stereo?id=' + c.id + '&smart=' + c.smart.value).catch(() => {}); c.smart.blur(); };
   c.q('[data-a=play]').onclick = () => play(c.home);
   c.q('[data-a=rec]').onclick = () => record(c.home);
   const det = c.q('details.hist');
@@ -639,6 +643,8 @@ function cardFill(c, s) {
   const tu = tuneInfo(s); if (tu) sub.push(tu);
   c.q('.sub').innerHTML = sub.join(' · ');
   c.q('.metrics').innerHTML = metrics(s);
+  c.q('.smartrow').style.display = s.pilot_db > 6 && !s.mono ? 'block' : 'none';
+  if (document.activeElement !== c.smart && Date.now() - (c.smartAt || 0) > 2500) c.smart.value = String(s.smart_stereo);
   c.spec.style.display = s.spectrum ? '' : 'none';
   if (s.spectrum) drawSpec(c.spec, s);
   c.q('.rds').innerHTML = rds(s.rds);

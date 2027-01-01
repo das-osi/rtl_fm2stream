@@ -22,6 +22,7 @@ src/cancel.c/h      a stronger neighbour 100 kHz away taken out ahead of the IF 
 src/track.c/h       near the FM threshold: a filter that follows the programme, for the mono sum
 src/demod.c/h       discriminator + inverse-sinc + decimation -> MPX 192 kHz
 src/stereo.c/h      pilot/noise resonators, blend, 16.6 kHz FIR, decimation, de-emphasis
+src/side.c/h        smart stereo: L-R by frequency and moment, its noise from the quadrature of 38 kHz
 src/agc.c/h         software AGC on the ADC histogram
 src/rds.c/h         RDS decoder (from the rtl_fm_streamer work; soft-decision block repair)
 src/flacenc.c/h     libFLAC stream encoder wrapper (header kept for late joiners)
@@ -187,6 +188,20 @@ contrib/            systemd unit
   time constants turn that into a drift of about 10 points per second
   instead of 20..90 % jumps; `?blend=0` forces full stereo on such a
   station if the listener prefers.
+- Smart stereo (2027-01-01, side.c): both 48 kHz signals, L-R and its quadrature, through one complex FFT of 512 points
+  (sine window twice, hop 256). Noise = the quadrature's power over 5 bins and some 50 ms, gain = decision-directed
+  Wiener rule (Ephraim and Malah). Constants chosen on five pieces of stereo music through a synthetic transmitter
+  (L and R against the original, weighted, dB) and on silence (evenness of what is left: kurtosis of the bins'
+  power, 3.8 = plain noise): share of the last estimate 0.96 / 0.985: L/R 17.9 / 17.9 at -41.8 (with the noise taken 1.5 /
+  1.0 times), silence 7.3 / 4.7, above 7 or so it chirps. The square root of the gain: +1 dB, but 10..12.
+  Level 2 takes the noise 0.6 times and stops at -15 dB instead of -25: +1 dB L/R, 4.1.
+  Same test, plain blend / 1 / 2: -44.7: 18.0 / 19.9 / 21.0; -41.8: 14.6 / 17.9 / 19.0; -38.9: 11.6 / 15.9 / 16.9;
+  -35.9: 9.4 / 14.1 / 15.0; -32.9: 7.6 / 12.4 / 13.0. Real programmes with noise added to the IQ samples, against the
+  recording as received: 89.4 at -41.8: 8.7 / 19.6 / 21.1, at -38.5: 4.8 / 15.6 / 17.3; 91.5 (little
+  L-R) at -41.4: 13.6 / 15.5 / 17.4, at -38.4: 10.6 / 13.7 / 15.3. Strong stations: 39 and 50 dB from full stereo at -69.
+  The delay is there at every level, and the plain blend is still computed: switching is a cross-fade of 21 ms.
+  AF following goes on by the noise reading and the plain blend's position; the log reports smart stereo by what holds
+  it back as a whole (`cap`: no pilot, echoes, a reading above -33).
   Real stations (2026-12-13, rtl_sdr recordings of seven stations at the
   service's AGC gain and IF, readings -62..-32, replayed through channel +
   demod + stereo): CNR in 200 kHz from the IQ spectrum (noise = 10th
@@ -546,6 +561,18 @@ programme (`FREE_SIDE_EASE_DB`). 55 / 55 is not worth it: up to 1.1 dB more here
 recordings at +21 dB. Before, 75 / 20 was the wrong choice for a station this weak: a plain 80 kHz
 filter had 2 to 5 dB more. `--no-cancel` still does that.
 
+Tried and dropped (2027-01-01): taking out the weaker neighbour on the other side as well (106.5 beside
+106.6). The station and that neighbour were estimated in turn (followed with +-40 kHz, constant envelope,
+soft decisions), three rounds. Synthetic, the strong one at +20 dB, 5.5 or 8 dB of carrier over noise: nothing
+with the weak one at -6 dB, 0.2 to 0.3 dB at -3.5, 0.5 to 0.7 at -1.5; without it altogether 0.2, 0.4 and 0.6
+to 1.0. On the air, three minutes of 106.6 against its web stream, 106.5 at -5.2, -3.3 and -3.7 dB:
+0.0 dB in all three (-5.8, -8.3 and -6.9 dB before and after). It only repairs what a filter too
+wide lets in (75 / 40: 0.5 dB better), and the filter in use is not.
+
+Same day: 2.304 MS/s instead of 1.536 gives weak stations nothing. The noise of 90.4, 93.8 and 103.6, five
+pairs of recordings each, changed by +0.3 to -0.9 dB, no clear direction. The Pi 3 takes it in
+beside a station on the other stick (56 bytes lost in 30 s).
+
 Tried behind it and dropped (2026-12-28): noise reduction by frequency and moment (a
 decision-directed Wiener filter on the sum, its noise level from a probe at 17 kHz between programme
 and pilot). It measured 0.8 to 1.1 dB better on 106.6 against the web stream and 1 to 3 dB on synthetic stations
@@ -793,7 +820,7 @@ shapes (75/75, 30/100, 100/30 and 20/20 kHz below/above).
    200 kHz without the crackle it had at 250 (150 kHz since 2026-12-27).
 4. Latency: defaults are 8 USB transfers in flight (only ~2 are latency),
    10.7 ms chunks, FLAC block 2048. `latency_ms_estimate` in the status
-   reports queue depth * 10.67 + block + USB. Clients buffer far more.
+   reports queue depth * 10.67 + block + USB + 10.67 (side.c). Clients buffer far more.
 5. Recording is a server-ended download (`?rec=<id>` adds
    Content-Disposition, `/api/record/stop` or `minutes=` detaches the client
    from the station and closes after the queue has drained), because the

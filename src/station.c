@@ -584,6 +584,7 @@ static void rx_reset_chain(struct station *s, struct rx *r)
 	r->st.force_mono = s->cfg.mono || r->chan.if_bw_khz <= 80;
 	r->st.use_62k = r->chan.if_bw_khz >= 150;
 	r->st.blend_enabled = s->cfg.blend;
+	r->st.smart = __atomic_load_n(&s->smart, __ATOMIC_RELAXED);
 	stereo_set_blend_start(&r->st, s->cfg.blend_start_db);
 	rds_reset(r->rds);
 	memset(&r->mp, 0, sizeof(r->mp));
@@ -766,6 +767,7 @@ static void rx_process(struct station *s, struct rx *r, const uint8_t *chunk, si
 		if (r->tracking == 3) r->tracking = 0;		/* its last block fades it out */
 		else r->tracking = 2;
 	}
+	r->st.smart = __atomic_load_n(&s->smart, __ATOMIC_RELAXED);
 	n_audio = stereo_process(&r->st, r->mpx, n_mpx, r->audio);
 	if (n_audio > 0) ring_write(r, r->audio, n_audio);
 	if (r->st.blocks != r->blocks_seen)
@@ -1556,13 +1558,16 @@ void station_history_json(struct station *s, struct jbuf *j, uint32_t after)
 static const char *stereo_text(const struct stereo *st, char *buf, size_t n)
 {
 	float lo, hi;
-	stereo_gains(st, st->gain, &lo, &hi);
+	stereo_now(st, &lo, &hi);
 	if (lo < 0.005f) snprintf(buf, n, "mono (blended)");
 	else if (hi > 0.995f) snprintf(buf, n, "stereo 100 %%");
 	else if (st->hiblend) snprintf(buf, n, "stereo lows %.0f %% highs %.0f %%", 100 * lo, 100 * hi);
 	else snprintf(buf, n, "stereo %.0f %%", 100 * lo);
 	return buf;
 }
+
+/* smart stereo has no one position: what holds it back as a whole */
+static float blend_position(const struct stereo *st) { return st->smart && st->blend_enabled ? st->side.cap : st->gain; }
 
 static int blend_class(float gain, int prev)
 {
@@ -1585,8 +1590,8 @@ static void log_state(struct station *s, double now)
 	{
 		s->logged.warm = 1;
 		s->logged.pilot = st->pilot;
-		s->logged.gain = st->gain;
-		s->logged.blend_class = blend_class(st->gain, 1);
+		s->logged.gain = blend_position(st);
+		s->logged.blend_class = blend_class(blend_position(st), 1);
 		s->logged.blend_at = now;
 		s->logged.summary_at = now;
 		if (st->pilot) LOGI("%.1f MHz: %s (pilot %+.1f dB, noise %.1f dB)", mhz, stereo_text(st, sttxt, sizeof(sttxt)), st->p19_db - st->n62_db, st->n62_db);
@@ -1597,20 +1602,20 @@ static void log_state(struct station *s, double now)
 		if (st->pilot) LOGI("%.1f MHz: pilot found, stereo (pilot %+.1f dB, noise %.1f dB)", mhz, st->p19_db - st->n62_db, st->n62_db);
 		else LOGI("%.1f MHz: pilot lost, mono (pilot %+.1f dB, noise %.1f dB)", mhz, st->p19_db - st->n62_db, st->n62_db);
 		s->logged.pilot = st->pilot;
-		s->logged.gain = st->gain;
-		s->logged.blend_class = blend_class(st->gain, 1);
+		s->logged.gain = blend_position(st);
+		s->logged.blend_class = blend_class(blend_position(st), 1);
 		s->logged.blend_at = now;
 	}
 	else if (st->pilot && now - s->logged.blend_at >= 5.0)
 	{
 		/* full stereo / blended / mono, with 25 points of change needed inside the blended range */
-		int was = s->logged.blend_class, is = blend_class(st->gain, was);
-		if (was != is || (is == 1 && fabsf(st->gain - s->logged.gain) >= 0.25f))
+		int was = s->logged.blend_class, is = blend_class(blend_position(st), was);
+		if (was != is || (is == 1 && fabsf(blend_position(st) - s->logged.gain) >= 0.25f))
 		{
 			if (is == 2) LOGI("%.1f MHz: full stereo (noise %.1f dB)", mhz, st->n62_db);
 			else if (is == 0) LOGI("%.1f MHz: blended to mono (noise %.1f dB)", mhz, st->n62_db);
 			else LOGI("%.1f MHz: %s (noise %.1f dB)", mhz, stereo_text(st, sttxt, sizeof(sttxt)), st->n62_db);
-			s->logged.gain = st->gain;
+			s->logged.gain = blend_position(st);
 			s->logged.blend_class = is;
 			s->logged.blend_at = now;
 		}
@@ -1684,6 +1689,7 @@ int station_start(struct station *s, struct device *dev, uint32_t freq, const st
 	s->id = __atomic_add_fetch(&ids, 1, __ATOMIC_RELAXED);
 	s->freq = s->home_freq = freq;
 	s->cfg = *cfg;
+	s->smart = cfg->smart;
 	pthread_mutex_init(&s->qm, NULL);
 	pthread_cond_init(&s->qc, NULL);
 	pthread_mutex_init(&s->hm, NULL);
@@ -1812,7 +1818,7 @@ double station_latency_ms(struct station *s)
 {
 	struct device *d = station_device(s);
 	double usb_ms = d && strncmp(d->name, "rtlsdr", 6) == 0 ? 2 * 10.67 : 0;	/* transfers in flight */
-	return usb_ms + station_rx(s)->qcount * 10.67 + 1000.0 * s->cfg.flac_blocksize / 48000.0;
+	return usb_ms + (station_rx(s)->qcount * 512 + SIDE_N + s->cfg.flac_blocksize) / 48.0;
 }
 
 void station_json(struct station *s, struct jbuf *j)
@@ -1919,9 +1925,10 @@ void station_json(struct station *s, struct jbuf *j)
 	jb_key(j, "blend_noise_db"); jb_num(j, r->st.blend_db);
 	jb_key(j, "noise_62k_db"); jb_num(j, r->st.n62_raw_db);
 	jb_key(j, "noise_21k_db"); jb_num(j, r->st.n21_raw_db);
-	stereo_gains(&r->st, r->st.gain, &glo, &ghi);
-	jb_key(j, "stereo_percent"); jb_num(j, 100.0 * (r->st.hiblend ? r->st.gain : glo));	/* blend position; with the flat blend the L-R gain */
-	jb_key(j, "hiblend"); jb_bool(j, r->st.hiblend);
+	stereo_now(&r->st, &glo, &ghi);
+	jb_key(j, "smart_stereo"); jb_int(j, src->smart);			/* by frequency and moment (side.h): 0 off, 1 on, 2 more stereo */
+	jb_key(j, "stereo_percent"); jb_num(j, 100.0 * (src->smart && r->st.blend_enabled ? (glo + ghi) / 2 : r->st.hiblend ? r->st.gain : glo));	/* blend position; with the flat blend the L-R gain */
+	jb_key(j, "hiblend"); jb_bool(j, r->st.hiblend || (src->smart && r->st.blend_enabled));
 	jb_key(j, "blend_start_db"); jb_num(j, r->st.stereo_db);
 	jb_key(j, "stereo_low_percent"); jb_num(j, 100.0 * glo);
 	jb_key(j, "stereo_high_percent"); jb_num(j, 100.0 * ghi);

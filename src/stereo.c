@@ -6,6 +6,8 @@
 #define PI2				6.283185307179586f
 #define BLEND_PILOT_MIN_DB	6.0f
 #define FULL_DEVIATION	75000.0f
+#define SMART_FULL_DB	-33.0f		/* smart stereo: up to this noise reading what stands out of the noise stays, */
+#define SMART_MONO_DB	-28.0f		/* and here all of it has gone to mono (clicks: a station near the FM threshold) */
 
 static inline void resonate(float x, const struct cplx2 *w, struct cplx2 *z, float b, struct cplx2 y[3])
 {
@@ -54,6 +56,7 @@ void stereo_init(struct stereo *s, int deemphasis_us)
 	s->hiblend = 1;
 	fir_lowpass(s->split_h, ST_SPLIT_TAPS, 2000, ST_OUT_RATE);
 	s->use_62k = 1;
+	side_init(&s->side);
 	s->neighbour_db = -99;
 	/*
 	 * A noise reading N means an unweighted signal-to-noise ratio of about -N - 3.6 dB in full stereo
@@ -150,11 +153,32 @@ static void blend_update(struct stereo *s)
 	if (s->warm <= 3) s->gain = target;
 	else if (target < s->gain) s->gain += 0.1f * (target - s->gain);	/* towards mono in ~1 s: the 3 s floor lags anyway */
 	else s->gain += 0.03f * (target - s->gain);							/* back to stereo in ~3 s */
+
+	/* smart stereo sees the noise itself, neighbours and echoes included, so only these are left */
+	if (!s->pilot || s->force_mono) target = 0;
+	else
+	{
+		float mp_target = (30.0f - s->multipath) / 18.0f;
+		target = (SMART_MONO_DB - s->n62_db) / (SMART_MONO_DB - SMART_FULL_DB);
+		if (mp_target < target) target = mp_target;
+		target = target < 0 ? 0 : target > 1 ? 1 : target;
+	}
+	if (s->warm <= 3) s->side.cap = target;
+	s->side.cap_to = target;
+}
+
+void stereo_now(const struct stereo *s, float *lo, float *hi)
+{
+	if (s->smart && s->blend_enabled) side_kept(&s->side, lo, hi);
+	else stereo_gains(s, s->gain, lo, hi);
 }
 
 int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
 {
-	float *sum = s->sum_buf + ST_TAPS, *dif = s->dif_buf + ST_TAPS;
+	float *sum = s->sum_buf + ST_TAPS, *dif = s->dif_buf + ST_TAPS, *quad = s->quad_buf + ST_TAPS;
+	float ls[ST_MAX_IN / ST_DECIM + 1], ds[ST_MAX_IN / ST_DECIM + 1], full[ST_MAX_IN / ST_DECIM + 1], qs[ST_MAX_IN / ST_DECIM + 1];
+	int smart = s->smart && s->blend_enabled, want_quad = smart || s->side.mix > 0;
+	ls[0] = ds[0] = full[0] = qs[0] = 0;
 	float g = s->gain_prev, gstep, mix = s->sum_mix, mix_step = n > 0 ? (s->sum_to - s->sum_mix) / (float) n : 0;
 	const float *clean = s->sum_mpx ? s->sum_mpx : mpx;
 	int i, k, nout = 0, expect_out = (n + ST_DECIM - 1) / ST_DECIM;
@@ -166,7 +190,7 @@ int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
 	{
 		float x = mpx[i];
 		struct cplx2 c;
-		float mag2, sub38;
+		float mag2, sub38, cos38;
 
 		resonate(x, &s->w19, &s->z19, s->a19, s->y19);
 		resonate(x, &s->w62, &s->z62, s->a62, s->y62);
@@ -187,21 +211,25 @@ int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
 		c.im = s->z19.re * s->y19[2].im + s->z19.im * s->y19[2].re;
 		mag2 = c.re * c.re + c.im * c.im;
 		sub38 = mag2 > 1e-12f ? -2.0f * c.re * c.im / mag2 : 0;
+		cos38 = mag2 > 1e-12f ? (c.re * c.re - c.im * c.im) / mag2 : 0;
 
 		sum[i] = x + mix * (clean[i] - x);
 		mix += mix_step;
 		dif[i] = 2.0f * x * sub38;
+		quad[i] = 2.0f * x * cos38;
 
 		if (++s->decim_phase == ST_DECIM)
 		{
-			float l = 0, d = 0, left, right;
-			const float *ps = sum + i, *pd = dif + i;
+			float l = 0, d = 0, q = 0;
+			const float *ps = sum + i, *pd = dif + i, *pq = quad + i;
 			s->decim_phase = 0;
 			for (k = 0; k < ST_TAPS; k++)
 			{
 				l += s->lpf_h[k] * ps[-k];
 				d += s->lpf_h[k] * pd[-k];
 			}
+			if (want_quad) for (k = 0; k < ST_TAPS; k++) q += s->lpf_h[k] * pq[-k];
+			full[nout] = d; qs[nout] = q;
 			if (s->hiblend)
 			{
 				/* frequency-dependent blend: L-R is split at 2 kHz with a linear-phase FIR (the high part
@@ -217,6 +245,7 @@ int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
 				dc = s->split_d[p + 1 + ST_SPLIT_TAPS / 2];								/* L-R delayed by half the filter */
 				l = s->split_l[(p + 1 + ST_SPLIT_TAPS / 2) % ST_SPLIT_TAPS];			/* L+R likewise */
 				s->split_pos = (p + 1) % ST_SPLIT_TAPS;
+				full[nout] = dc;			/* (the quadrature stays 0.3 ms ahead, which its use does not notice) */
 				d = lo * glo + (dc - lo) * ghi;
 			}
 			else
@@ -226,17 +255,23 @@ int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
 				d *= gl;
 			}
 			g += gstep;
-			left = l + d;
-			right = l - d;
-			s->de_l = s->de_g * (left - s->de_z * s->de_xl) + s->de_p * s->de_l; s->de_xl = left;
-			s->de_r = s->de_g * (right - s->de_z * s->de_xr) + s->de_p * s->de_r; s->de_xr = right;
-			out[2 * nout] = s->de_l * s->out_scale;
-			out[2 * nout + 1] = s->de_r * s->out_scale;
-			nout++;
+			ls[nout] = l;
+			ds[nout++] = d;
 		}
+	}
+	if (smart && s->smart != s->smart_set) { side_strength(&s->side, s->smart); s->smart_set = s->smart; }
+	side_process(&s->side, ls, ds, full, qs, nout, smart);
+	for (i = 0; i < nout; i++)
+	{
+		float left = ls[i] + ds[i], right = ls[i] - ds[i];
+		s->de_l = s->de_g * (left - s->de_z * s->de_xl) + s->de_p * s->de_l; s->de_xl = left;
+		s->de_r = s->de_g * (right - s->de_z * s->de_xr) + s->de_p * s->de_r; s->de_xr = right;
+		out[2 * i] = s->de_l * s->out_scale;
+		out[2 * i + 1] = s->de_r * s->out_scale;
 	}
 	memmove(s->sum_buf, sum + n - ST_TAPS, ST_TAPS * sizeof(float));
 	memmove(s->dif_buf, dif + n - ST_TAPS, ST_TAPS * sizeof(float));
+	memmove(s->quad_buf, quad + n - ST_TAPS, ST_TAPS * sizeof(float));
 
 	s->sum_mix = s->sum_to;
 	s->gain_prev = s->gain;

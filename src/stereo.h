@@ -5,6 +5,7 @@
  */
 #ifndef STEREO_H
 #define STEREO_H
+#include "side.h"
 
 #define ST_IN_RATE		192000		/* = MPX_RATE */
 #define ST_OUT_RATE		48000
@@ -39,6 +40,7 @@ struct stereo
 	/* delay lines for the sum and difference low-pass filters */
 	float sum_buf[ST_MAX_IN + ST_TAPS];
 	float dif_buf[ST_MAX_IN + ST_TAPS];
+	float quad_buf[ST_MAX_IN + ST_TAPS];	/* the quadrature of L-R: noise only (side.h) */
 	int decim_phase;
 	/* the same MPX with less noise, for the sum only (track.h), set by the station before each call: NULL = none; faded in and out over a block */
 	const float *sum_mpx;
@@ -48,6 +50,9 @@ struct stereo
 	float out_scale;
 	/* settings and readings */
 	int blend_enabled;
+	int smart;						/* stereo by frequency and moment (side.h): 0 off (the blend), 1 on, 2 more stereo */
+	int smart_set;					/* what side is set up for */
+	struct side side;
 	int force_mono;					/* set while the IF filter cuts the stereo subcarrier (narrow IF) */
 	int use_62k;					/* the 62 kHz probe is inside the IF passband (IF >= 150 kHz) */
 	float multipath;				/* modulation-correlated envelope ripple in %, set by the station (multipath_feed) */
@@ -62,6 +67,8 @@ struct stereo
 void stereo_init(struct stereo *s, int deemphasis_us);		/* 50 (Europe) or 75 (Americas, South Korea) */
 /* returns the number of stereo frames written to out (interleaved L,R floats) */
 int stereo_process(struct stereo *s, const float *mpx, int n, float *out);
+/* the gains of L-R at the moment, below and above 2 kHz */
+void stereo_now(const struct stereo *s, float *lo, float *hi);
 /* moves the blend curve so that full stereo ends at noise reading db (default -45); the rest keeps its spacing */
 void stereo_set_blend_start(struct stereo *s, float db);
 /* L-R gains of the low and the high band at blend position p */
