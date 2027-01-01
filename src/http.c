@@ -546,15 +546,12 @@ static void parse_stream_options(const char *path, struct station_config *cfg)
 			if (klen == 2 && !strncmp(key, "if", 2)) { if (!strncmp(eq + 1, "auto", 4)) cfg->if_bw_khz = 0; else if (channel_valid_if_bandwidth((int) v)) cfg->if_bw_khz = (int) v; }
 			else if (klen == 5 && !strncmp(key, "blend", 5)) cfg->blend = v != 0;
 			else if (klen == 4 && !strncmp(key, "mono", 4)) cfg->mono = v != 0;
-			else if (klen == 7 && !strncmp(key, "hiblend", 7)) cfg->flat_blend = v == 0;
-			else if (klen == 10 && !strncmp(key, "blendstart", 10) && v >= -70 && v <= -25) cfg->blend_start_db = (float) v;
 			else if (klen == 3 && !strncmp(key, "tbw", 3) && v >= 0 && v <= 8000) cfg->tuner_bw_khz = (int) v;
 			else if (klen == 6 && !strncmp(key, "centre", 6)) cfg->offset_tune = v == 0;
 			else if (klen == 4 && !strncmp(key, "gain", 4) && v >= 0 && v <= 50) { cfg->agc = 0; cfg->gain_tenth_db = (int) (v * 10 + 0.5); }
 			else if (klen == 3 && !strncmp(key, "agc", 3)) cfg->agc = v != 0;
 			else if (klen == 2 && !strncmp(key, "af", 2)) cfg->af = v != 0;
 			else if (klen == 6 && !strncmp(key, "cancel", 6)) cfg->cancel = v != 0;
-			else if (klen == 5 && !strncmp(key, "smart", 5) && v >= 0 && v <= 2) cfg->smart = (int) v;
 		}
 		q = amp;
 	}
@@ -670,24 +667,6 @@ static void handle_request(struct client *c)
 		c->waiting_scan = 1;
 		return;
 	}
-	if (!strncmp(path, "/api/stereo", 11) && (path[11] == 0 || path[11] == '?'))
-	{
-		/* smart stereo on a playing station, at once: ?f=<home frequency, Hz or MHz> or ?id=<its id in the status>, &smart=0, 1 or 2 (side.h) */
-		char w[16], idw[16], sw[16], body[48];
-		unsigned id = query_word(path, "id", idw, sizeof(idw)) ? (unsigned) strtoul(idw, NULL, 10) : 0;
-		double f = query_word(path, "f", w, sizeof(w)) ? atof(w) : 0;
-		uint32_t want = f > 0 && f < 1000 ? (uint32_t) (f * 10 + 0.5) * 100000u : (uint32_t) f;
-		int i, level = query_word(path, "smart", sw, sizeof(sw)) ? atoi(sw) : -1;
-		struct station *s = NULL;
-		for (i = 0; i < MAX_STATIONS && !s; i++) if (H.active[i] && (id ? H.stations[i].id == id : H.stations[i].home_freq == want)) s = &H.stations[i];
-		if (!s) { send_simple(c, 404, "Not Found", "application/json", "{\"error\":\"no such station\"}\n"); return; }
-		if (level < 0 || level > 2) { send_simple(c, 400, "Bad Request", "application/json", "{\"error\":\"smart must be 0, 1 or 2\"}\n"); return; }
-		__atomic_store_n(&s->smart, level, __ATOMIC_RELAXED);
-		if (s->lead) __atomic_store_n(&s->lead->smart, level, __ATOMIC_RELAXED);		/* it sends that one's audio */
-		snprintf(body, sizeof(body), "{\"smart\":%d}\n", level);
-		send_simple(c, 200, "OK", "application/json", body);
-		return;
-	}
 	if (!strncmp(path, "/api/history", 12) && (path[12] == 0 || path[12] == '?'))
 	{
 		/* a station's readings of the last hour (?f=<home frequency, Hz or MHz> or ?id=<its id in the status>, &after=<count already fetched>) */
@@ -781,7 +760,7 @@ static void handle_request(struct client *c)
 				"  /api/history?f=MHZ   JSON: a station's readings of the last hour, one a second (&after=N: only newer ones; ?id=N: by its id in the status)\n"
 				"  /api/record/stop     ends the recording with ?id=<id>\n\n"
 				"Options when a station is started, e.g. /stream/100.4.flac?if=150&blend=0&gain=28:\n"
-				"  if=auto|40|60|80|110|150|200|250  IF bandwidth   blend=0|1  stereo blend   mono=1  mono\n"
+				"  if=auto|40|60|80|110|150|200|250  IF bandwidth   blend=0  full stereo whatever the noise   mono=1  mono\n"
 				"  gain=DB  fixed tuner gain (disables the AGC)   agc=0|1   af=0  no AF following\n\n"
 				"Recording: /stream/100.4.flac?rec=<id> is sent as a download (name=<file name> names it) that\n"
 				"  /api/record/stop?id=<id> ends; minutes=N ends any stream by itself after N minutes.\n\n"
@@ -837,8 +816,8 @@ static void handle_request(struct client *c)
 			struct station_config cfg = H.cfg;
 			parse_stream_options(path, &cfg);
 			if (cfg.if_bw_khz != s->cfg.if_bw_khz || cfg.blend != s->cfg.blend || cfg.mono != s->cfg.mono || cfg.agc != s->cfg.agc || cfg.gain_tenth_db != s->cfg.gain_tenth_db || cfg.af != s->cfg.af)
-				LOGI("%s: options in %s ignored, %.1f MHz is already running (IF %d kHz%s, %s, blend %s, AF %s)", c->peer, path, freq / 1e6,
-						station_rx(s)->chan.if_bw_khz, station_rx(s)->if_auto ? " auto" : "", s->cfg.agc ? "AGC" : "fixed gain", s->cfg.blend ? "on" : "off", s->cfg.af ? "on" : "off");
+				LOGI("%s: options in %s ignored, %.1f MHz is already running (IF %d kHz%s, %s, full stereo %s, AF %s)", c->peer, path, freq / 1e6,
+						station_rx(s)->chan.if_bw_khz, station_rx(s)->if_auto ? " auto" : "", s->cfg.agc ? "AGC" : "fixed gain", s->cfg.blend ? "off" : "on", s->cfg.af ? "on" : "off");
 		}
 		if (!s && no_rx)
 		{

@@ -19,7 +19,7 @@ extern void http_wake(void);
 #define AF_GOOD_ENOUGH_DB	-50.0f	/* ... unless the current frequency reads better than this */
 #define AF_CLEANER_DB		4.0f	/* it must sound this much cleaner to be taken against the readings, */
 #define AF_DIRTIER_DB		3.0f	/* and one the readings prefer is left when it sounds this much worse */
-#define AF_STEREO_DB		2.0f	/* full stereo against mono counts as this much, by the blend's position in between */
+#define AF_STEREO_DB		2.0f	/* full stereo against mono counts as this much, by the quality (stereo.h) in between */
 #define AF_LISTEN_S			10		/* listening time against the readings, */
 #define AF_LISTEN_SHORT_S	6		/* and to confirm them */
 #define AF_LISTEN_SETTLE	560		/* chunks (6 s) after the retune: the IF rules have settled */

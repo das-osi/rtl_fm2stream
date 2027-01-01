@@ -21,8 +21,8 @@ src/channel.c/h     u8 IQ 1.536 MS/s -> complex 384 kHz, IF filter (two FIR stag
 src/cancel.c/h      a stronger neighbour 100 kHz away taken out ahead of the IF filter
 src/track.c/h       near the FM threshold: a filter that follows the programme, for the mono sum
 src/demod.c/h       discriminator + inverse-sinc + decimation -> MPX 192 kHz
-src/stereo.c/h      pilot/noise resonators, blend, 16.6 kHz FIR, decimation, de-emphasis
-src/side.c/h        smart stereo: L-R by frequency and moment, its noise from the quadrature of 38 kHz
+src/stereo.c/h      pilot/noise resonators, 16.6 kHz FIR, decimation, de-emphasis
+src/side.c/h        L-R by frequency and moment: what is only noise goes to mono, its noise from the quadrature of 38 kHz
 src/agc.c/h         software AGC on the ADC histogram
 src/rds.c/h         RDS decoder (from the rtl_fm_streamer work; soft-decision block repair)
 src/flacenc.c/h     libFLAC stream encoder wrapper (header kept for late joiners)
@@ -145,14 +145,10 @@ contrib/            systemd unit
   -45 dB, the noise floor); with the standard phase 0.676 (L-R at -22 dB).
   The generators now use sine pilot and subcarrier; left1k gives 57 dB of
   separation, the old decoder 0 dB on the same file.
-- Blend: pilot gate 6 dB above the 62 kHz noise with 2 dB hysteresis; L-R
-  blend position linear in dB between noise -45 dB (full stereo) and
-  -33 dB (mono): the highs of L-R (above 2 kHz, linear-phase split) fade
-  from -45 to -40, the lows from -40 to -33, which holds the unweighted
-  S/N at about 41 dB down to -39 and lets it improve from there (table in
-  the README; `stereo_gains()` in stereo.h is the one place that maps
-  position to gains). The flat blend runs -45..-33. `--blend-start` /
-  `?blendstart=` shift all four thresholds (`stereo_set_blend_start()`).
+- Quality (`gain` in stereo.h): pilot gate 6 dB above the 62 kHz noise with 2 dB hysteresis, then linear in dB
+  between noise -45 (1) and -33 dB (0). Until 2027-01-02 this was the blend's position (the highs of L-R above 2 kHz
+  from -45 to -40, the lows to -33; `--flat-blend`, `--blend-start`); AF following and the filter near
+  the threshold still go by it, L-R does not (see "L-R by frequency and moment").
   Calibration (2026-12-13, harness of channel + demod + stereo on
   `synth_mpx.py --mode silence` at noise 0.015..0.34): unweighted S/N in
   full stereo = -N - 3.6 dB (+-0.3) against a 75 kHz sine, 20 Hz..15 kHz;
@@ -164,7 +160,7 @@ contrib/            systemd unit
   CNR measured below if that SNR is per 200 kHz, 2..3 dB less negative if
   it is narrower) and out of reach of a stick whose ADC range
   goes to the neighbours (the "strong local" below reads -42..-45 at the
-  best gain), so locals never played full stereo. It was -51/-45/-33
+  best gain), so locals never played full stereo. The blend was at -51/-45/-33
   from 2026-12-01 to 2026-12-13, and before that
   -44/-32 until it turned out that rtl_fm_streamer, on which that
   was calibrated, decoded L-R at half gain (no factor 2 in the 38 kHz
@@ -178,30 +174,28 @@ contrib/            systemd unit
   with pilot-only signals at three noise levels (9.3 dB from the f^2 noise
   spectrum, 5.2 dB from the narrower 300 Hz probe); the 21 kHz probe
   bottoms out at the pilot leak, about -70 dB, which is irrelevant for the
-  blend. The target has a 1.2 dB dead band; the gain moves 0.1 per 85 ms
-  block towards mono (~1 s) and 0.03 towards stereo (~3 s), ramped per
-  output sample. On the DX station between two neighbours 100 kHz away
+  quality. The target has a 1.2 dB dead band; the gain moves 0.1 per 85 ms
+  block down (~1 s) and 0.03 up (~3 s). On the DX station between two neighbours 100 kHz away
   (both about 11 dB weaker) even the 21 kHz probe wanders by several dB
   over seconds: with two interferers inside the IF the discriminator's
   second-order products sweep the whole MPX, so no probe band is clean
   there, and the estimate (3 s floor) still moves -43..-35 dB. The slow
   time constants turn that into a drift of about 10 points per second
-  instead of 20..90 % jumps; `?blend=0` forces full stereo on such a
-  station if the listener prefers.
-- Smart stereo (2027-01-01, side.c): both 48 kHz signals, L-R and its quadrature, through one complex FFT of 512 points
+  instead of 20..90 % jumps.
+- L-R by frequency and moment (2027-01-01, side.c): both 48 kHz signals, L-R and its quadrature, through one complex FFT of 512 points
   (sine window twice, hop 256). Noise = the quadrature's power over 5 bins and some 50 ms, gain = decision-directed
   Wiener rule (Ephraim and Malah). Constants chosen on five pieces of stereo music through a synthetic transmitter
   (L and R against the original, weighted, dB) and on silence (evenness of what is left: kurtosis of the bins'
   power, 3.8 = plain noise): share of the last estimate 0.96 / 0.985: L/R 17.9 / 17.9 at -41.8 (with the noise taken 1.5 /
   1.0 times), silence 7.3 / 4.7, above 7 or so it chirps. The square root of the gain: +1 dB, but 10..12.
-  Level 2 takes the noise 0.6 times and stops at -15 dB instead of -25: +1 dB L/R, 4.1.
-  Same test, plain blend / 1 / 2: -44.7: 18.0 / 19.9 / 21.0; -41.8: 14.6 / 17.9 / 19.0; -38.9: 11.6 / 15.9 / 16.9;
+  Taking the noise 0.6 times and stopping at -15 dB instead of -25 keeps a little more stereo: +1 dB L/R, 4.1, but 6 dB
+  over mono in silence instead of 1; it was a setting ("more stereo") for a day.
+  Same test, blend / now / more stereo: -44.7: 18.0 / 19.9 / 21.0; -41.8: 14.6 / 17.9 / 19.0; -38.9: 11.6 / 15.9 / 16.9;
   -35.9: 9.4 / 14.1 / 15.0; -32.9: 7.6 / 12.4 / 13.0. Real programmes with noise added to the IQ samples, against the
   recording as received: 89.4 at -41.8: 8.7 / 19.6 / 21.1, at -38.5: 4.8 / 15.6 / 17.3; 91.5 (little
   L-R) at -41.4: 13.6 / 15.5 / 17.4, at -38.4: 10.6 / 13.7 / 15.3. Strong stations: 39 and 50 dB from full stereo at -69.
-  The delay is there at every level, and the plain blend is still computed: switching is a cross-fade of 21 ms.
-  AF following goes on by the noise reading and the plain blend's position; the log reports smart stereo by what holds
-  it back as a whole (`cap`: no pilot, echoes, a reading above -33).
+  The log reports what holds stereo back as a whole (`cap`: no pilot, echoes, a reading above -33). The band scan leaves
+  it out (`blend_enabled` 0): it only wants the readings.
   Real stations (2026-12-13, rtl_sdr recordings of seven stations at the
   service's AGC gain and IF, readings -62..-32, replayed through channel +
   demod + stereo): CNR in 200 kHz from the IQ spectrum (noise = 10th
@@ -795,16 +789,14 @@ shapes (75/75, 30/100, 100/30 and 20/20 kHz below/above).
 
 1. CPU on the Pi: see above; NEON intrinsics for `dot()` in channel.c and
    the stereo FIR are the next step if a third station is ever wanted.
-2. Blend thresholds: settled (2026-12-13) at -45/-40/-33 dB by car-radio
-   practice, converted with the calibration measured on real stations
+2. Blend: gone (2027-01-02), see "L-R by frequency and moment". What is left of it, the quality from -45 to -33 dB,
+   was set by car-radio practice, converted with the calibration measured on real stations
    (stereo S/N = -N - 3.6, CNR in 200 kHz = -N - 19): Si47xx defaults
    full stereo above 27 dB SNR -> -46, mono below 14 dB -> -33; Silicon
    Labs' blend patent, -40 dB of noise at the last full-stereo level ->
    -43.6. -45 lies between the two (Silicon Labs does not say in what
    bandwidth its SNR is measured; a narrower one moves that point 2..3 dB
-   towards -44). ITU figures are planning and sensitivity targets, not
-   blend rules. Kept after listening on the Pi; `--blend-start` /
-   `?blendstart=` for other tastes.
+   towards -44).
 3. Auto IF bandwidth: done (spectrum.c, channel_auto_if, auto_if_update in
    station.c); the thresholds come from recordings of real stations for a
    neighbour 100 or 200 kHz away and from the synthetic two-station tests for

@@ -2,7 +2,7 @@
 
 FM broadcast receiver for RTL-SDR sticks that streams stations as FLAC over
 HTTP, built to behave like a real tuner: software AGC, a selectable IF filter,
-noise-controlled stereo blend, an RDS decoder with the station name and
+stereo with its noise sorted out by frequency and moment, an RDS decoder with the station name and
 RadioText delivered as ICY stream titles, AF following (the station moves,
 seamlessly, to whichever of its alternative frequencies is received best),
 and low latency.
@@ -74,13 +74,8 @@ A receiver is released a few seconds after its last listener leaves
       --if-bw KHZ       IF bandwidth: auto (default), 40, 60, 80, 110, 150, 200 or 250
       --flac-level N    FLAC compression level 0..8 (default 1)
       --flac-block N    FLAC block size in samples, 16..4608 (default 2048 = 43 ms)
-      --smart-stereo 0|1|2  stereo by frequency and moment: 0 off (the plain blend), 1 on
-                        (default), 2 more stereo and a little more noise
-      --no-blend        full stereo regardless of signal quality
+      --no-blend        full stereo whatever the noise
       --mono            mono for every station
-      --flat-blend      blend all of L-R to mono equally instead of the highs first
-      --blend-start DB  noise reading up to which stereo stays full (default -45, about 41 dB
-                        signal-to-noise); the rest of the blend moves with it
       --offset-tune     tune the stick 384 kHz above the station instead of onto it (tuners with a DC spike)
       --tuner-bw KHZ    experimental: analog IF filter of the tuner (R820T: 350, 450, 550, 700, ...)
       --deemphasis US   de-emphasis time constant: 50 (Europe, default) or 75 (Americas, Korea)
@@ -102,8 +97,8 @@ A receiver is released a few seconds after its last listener leaves
 Per-station overrides can be given in the stream URL when the station is
 started (the first listener decides; later listeners share the receiver as it
 is): `/stream/100.4.flac?if=150&blend=0&gain=28` with
-`if=auto|40|60|80|110|150|200|250`, `smart=0|1|2` (see "Smart stereo" below), `blend=0|1`, `hiblend=0` (equal instead
-of frequency-dependent blend), `blendstart=DB` (as `--blend-start`), `mono=1` (force mono, a DX listener's first
+`if=auto|40|60|80|110|150|200|250`, `blend=0` (full stereo whatever the noise),
+`mono=1` (force mono, a DX listener's first
 move), `gain=DB` (fixed gain, disables the AGC), `agc=0|1`, `centre=0`
 (tune 384 kHz above the station), `tbw=KHZ` (tuner filter, experimental),
 `cancel=0` (leave a stronger neighbour in, see "Automatic IF bandwidth") and
@@ -119,16 +114,11 @@ scan, to tap and play, with a filter, sorted by frequency or by signal; the
 bars go by the noise reading when the scan identified the stations (four of
 five: good enough for full stereo), else by the level over the floor (for a
 station found by its pilot only, by that); a dimmed one is hardly receivable.
-Then a card for each running station with its noise, stereo blend, IF, gain, spectrum,
+Then a card for each running station with its noise, stereo, IF, gain, spectrum,
 RDS and AF following, and the last scan's readings as a table. On a phone a
 small player stays at the bottom while the page is scrolled, and the lock
 screen's previous and next buttons seek. The page polls `/api/status` once a
 second.
-
-A stereo station's card has a switch for smart stereo (plain blend, smart, smart with more
-stereo) that works at once, for everybody who listens to the station. It is
-`/api/stereo?f=103.6&smart=0|1|2` (or `?id=`), lasts until the station stops, and starts as
-`--smart-stereo` or `?smart=` says.
 
 In a station's card, "Signal over time" folds out a graph of its
 signal over the last hour (or 15 or 5 minutes), one reading a second (the
@@ -273,72 +263,50 @@ A client that is a recording also has `"rec": "<id>"`, and `"ends_in_s"` when
 it ends by itself.
 
 `pilot_db` is the 19 kHz pilot above the noise. `noise_db` is the receiver
-noise the blend works with: the lower of two probes, the empty band at
+noise the quality goes by: the lower of two probes, the empty band at
 62 kHz (`noise_62k_db`) and the guard band between the pilot and the stereo
 sidebands at 21.2 kHz (`noise_21k_db`, 14.5 dB lower for the same noise),
 taken as the minimum over the last 3 s. Splatter from a neighbour 100 kHz
 away reaches 62 kHz with every loud passage but not 21 kHz, multipath
-products the other way round, so the clean probe wins and the blend does not
+products the other way round, so the clean probe wins and the reading does not
 pump with somebody's programme. What such a neighbour does to the stereo
 part of the sound is counted by its level instead (automatic IF only): it is
 worth a noise reading of its level less 37 dB (39 through 110 kHz), so one at
 -6 dB counts like noise at -43 dB. `blend_noise_db` is the noise and that
-together, which the blend goes by; the page says "held back by a neighbour"
-when that is what takes some of the stereo away. In mono the same figure fits
+together. In mono the same figure fits
 what the neighbour does to the sound as a whole (mostly within 3 dB, three
 stations, neighbours from 0 to +10 dB), so it is also the noise that the page
 shows, the graph records and AF following compares.
 
 A noise reading N stands for an unweighted signal-to-noise ratio of about
 -N - 3.6 dB in full stereo (each channel, 20 Hz..15 kHz, 50 us, against a
-75 kHz deviation sine); mono is 20 dB better. Full stereo is kept down to
--45 dB (41 dB), about where car-radio tuners start to blend; then the plain blend
-(`--smart-stereo 0`) holds the audio noise at that level by giving up stereo in two steps
-(`stereo_high_percent`, `stereo_low_percent`; `stereo_percent` is the
-position along the whole range; `blend_start_db` the start in use). Measured with pilot-only synthetic signals:
-
-| noise reading | L-R above 2 kHz | L-R below 2 kHz | S/N full stereo | S/N with the blend |
-|--------------:|----------------:|----------------:|----------------:|-------------------:|
-| -51.7 dB      | 100 %           | 100 %           | 48.1 dB         | 48.1 dB            |
-| -47.7 dB      | 100 %           | 100 %           | 44.0 dB         | 44.0 dB            |
-| -44.6 dB      | 91 %            | 100 %           | 40.5 dB         | 41.2 dB            |
-| -41.6 dB      | 33 %            | 100 %           | 37.5 dB         | 41.4 dB            |
-| -38.8 dB      | 0 %             | 82 %            | 34.5 dB         | 41.5 dB            |
-| -35.7 dB      | 0 %             | 39 %            | 31.4 dB         | 44.5 dB            |
-| above -33 dB  | mono            | mono            |                 | mono               |
-
-The highs go first because they carry two thirds of the stereo noise and
-little of the image. `--flat-blend` or `?hiblend=0` blends all of L-R
-equally between -45 and -33 dB instead. `--blend-start` (or
-`?blendstart=`) moves the whole curve. Until 2026-12-13 the blend started
-at -51 (full stereo only at 47 dB), which an RTL-SDR seldom reaches even on
-a strong local, because the 8-bit ADC shares its range with
-the neighbours; `blend=0` keeps full stereo regardless. For comparison,
-ITU-R figures are weighted quasi-peak (BS.468), which reads about 11 dB
-worse than these unweighted numbers on FM stereo noise: BS.704 bases
+75 kHz deviation sine); mono is 20 dB better: nearly all the noise of a stereo
+station is in L-R. For comparison, ITU-R figures are weighted quasi-peak (BS.468), which reads about
+11 dB worse than these unweighted numbers on FM stereo noise: BS.704 bases
 stereo receiver sensitivity on 40 dB, BS.412's protection ratios aim at
 about 50 dB, a planning goal that a crowded band rarely gives.
 
-**Smart stereo** (the default) does better than turning L-R down as a whole. It looks at L-R in steps of
-94 Hz, 187 times a second (`side.c`): what stands out of the noise stays in stereo, what does not
-goes to mono. The noise is measured, not guessed: L-R is modulated on the sine of 38 kHz, so the
-cosine carries no programme, only the same noise at the same moment, whatever makes it, the
-receiver, a neighbour or echoes. The sum is not touched, so the mono part sounds as before. It
-works up to a noise reading of -33 dB and fades to mono until -28; where the IF filter or a neighbour taken out
-cuts the 38 kHz signal, the station is in mono as before. With `smart_stereo` above 0 in the status,
-`stereo_low_percent` and `stereo_high_percent` are the share of the programme's L-R that is kept
-below and above 2 kHz, `stereo_percent` their mean. Four recordings of a minute, as received, against the stations' web streams:
+Car radios turn L-R down as a whole when the noise rises, from about -45 dB on, and so did
+this program until January 2027. Now it looks at L-R in steps of 94 Hz, 187 times a second (`side.c`):
+what stands out of the noise stays in stereo, what does not goes to mono. The noise is measured, not
+guessed: L-R is modulated on the sine of 38 kHz, so the cosine carries no programme, only the same noise
+at the same moment, whatever makes it, the receiver, a neighbour or echoes. The sum is not
+touched. This works up to a noise reading of -33 dB and fades to mono until -28; where the IF filter or a
+neighbour taken out cuts the 38 kHz signal, the station is in mono. `stereo_low_percent`
+and `stereo_high_percent` are the share of the programme's L-R that is kept below and above 2 kHz,
+`stereo_percent` their mean. Four recordings of a minute, as received, against the stations' web streams:
 
-| station, noise reading | L-R kept: plain blend | smart (1) | more stereo (2) | L and R against the web stream |
-|------------------------|------:|------:|------:|------------------------:|
-| 100.8, -39.5 dB        | 40 %  | 84 %  | 90 %  | 2.7 / 3.9 / 3.9 dB      |
-| 100.8, -40.2 dB        | 50 %  | 92 %  | 95 %  | 0.0 / 0.7 / 0.7 dB      |
-| 103.6, -43.2 dB        | 74 %  | 94 %  | 97 %  | 7.7 / 8.4 / 8.4 dB      |
-| 103.6, -44.3 dB        | 83 %  | 90 %  | 94 %  | 6.7 / 7.0 / 7.1 dB      |
+| station, noise reading | L-R kept: as a whole | now  | L and R against the web stream: as a whole | now    |
+|------------------------|------:|------:|-------:|-------:|
+| 100.8, -39.5 dB        | 40 %  | 84 %  | 2.7 dB | 3.9 dB |
+| 100.8, -40.2 dB        | 50 %  | 92 %  | 0.0 dB | 0.7 dB |
+| 103.6, -43.2 dB        | 74 %  | 94 %  | 7.7 dB | 8.4 dB |
+| 103.6, -44.3 dB        | 83 %  | 90 %  | 6.7 dB | 7.0 dB |
 
 (FM and web sound are processed differently, hence the low numbers; full stereo with all its noise
-was no closer than 1.) In silence 1 leaves 1 dB more noise than mono at any reading, 2 leaves 6, the plain blend 12 at
--42 and 7 at -39. It costs about 7 % of a Pi 3 core and 10.7 ms of delay. `--no-blend` overrules it.
+was no closer.) In silence it leaves 1 dB more noise than mono at any reading, turning L-R down as a whole left 12 at
+-42 and 7 at -39. It costs about 7 % of a Pi 3 core and 10.7 ms of delay. `--no-blend` or `?blend=0` keeps
+all of L-R, noise included.
 
 `multipath_percent` is the part of the IF envelope's ripple that moves in step
 with the station's own modulation: an echo makes the envelope a function of
@@ -346,7 +314,7 @@ the instantaneous frequency, noise and neighbours do not (they show up in
 `envelope_ripple_percent`, the total, instead). With synthetic echoes 5 %
 still leaves 30 dB of separation, 20 % only 17 dB with -35 dB THD+N; noise
 up to a 13 dB pilot-to-noise ratio and neighbours up to -4 dB at 100 kHz
-read below 2 %. The blend goes towards mono between 12 and 30 %. It needs
+read below 2 %. Stereo goes to mono as a whole between 12 and 30 %. It needs
 modulation to see anything and a 150 kHz or wider IF (-1 otherwise: a
 narrower filter's skirts do the same thing to the envelope). `if_level_db` is the
 signal level after the IF filter relative to full scale. `neighbour_khz`/`neighbour_db`
@@ -450,7 +418,7 @@ opens it while it is free keeps it, and AF checks then wait). A longer
 
 With one stick only, checking an AF means retuning the stick that plays the
 programme. That is done only when the reception has been poor (noise reading
-above `--af-poor`, -33 dB, i.e. fully blended to mono with hiss) for 10 s:
+above `--af-poor`, -33 dB, i.e. where stereo begins to go, with hiss) for 10 s:
 the audio fades out, each AF is measured, the best one is kept (or the old
 frequency, if nothing is 3 dB better) and the audio fades in again. An
 empty AF costs about 0.2 s of the pause (the quick look), one with a
@@ -522,8 +490,8 @@ finds the stream without a jump across the switch.
 
 The service log (journal) reports, per station: start with IF bandwidth
 and gain mode, AGC gain steps with the reason, IF bandwidth changes with the
-neighbour that caused them, stereo/mono and blend changes (`full stereo`,
-`stereo lows 41 % highs 0 %`, `blended to mono`, `pilot lost, mono`) with
+neighbour that caused them, stereo/mono changes (`stereo`,
+`stereo lows 95 % highs 80 %`, `mono, too much noise`, `pilot lost, mono`) with
 the pilot and noise readings, RDS PI and name, every RadioText, listeners
 joining and leaving, and every 30 s a summary line:
 
@@ -633,7 +601,7 @@ u8 IQ 1.536 MS/s
   -> inverse-sinc equaliser + 48-tap FIR, decimate by 2 -> MPX 192 kHz
   -> RDS decoder (57 kHz, from the pilot phasor cubed)
   -> stereo decoder: pilot and 62 kHz noise resonators, 16.6 kHz FIR, decimate by 4,
-     smart stereo or the plain blend, de-emphasis (50 us, or 75 us with --deemphasis 75) -> 48 kHz stereo
+     what of L-R is only noise to mono (`side.c`), de-emphasis (50 us, or 75 us with --deemphasis 75) -> 48 kHz stereo
   -> FLAC encoder -> listeners (one HTTP thread, epoll, per-client queues)
 ```
 
@@ -791,7 +759,7 @@ under the IF width and shades it in the spectrum.
 
 A weak station gets 150 kHz once its noise reading is worse than -44 dB
 for five seconds (back to the other rules when it is 3 dB better for five):
-where the stereo blend begins, 150 kHz's separation (38 dB) and distortion
+where the noise begins to show in stereo, 150 kHz's separation (38 dB) and distortion
 (-48 dB) are below the noise, and it keeps the noise of the wider filters out
 of the discriminator. A real recording of a station with no neighbours at
 -32 dB (PR1, 99.0 MHz) had 81 clicks a second over 100 kHz of deviation at
@@ -831,8 +799,7 @@ with THD+N -11 dB; at 150 kHz spacing -37 dB (60 kHz) against -9 dB
 Anything within 125 kHz that is 20 dB stronger remains rough: its modulation
 peaks sweep through the channel, and no IF filter can remove that.
 
-Latency: 10.7 ms USB transfers, 10.7 ms DSP chunks, 10.7 ms smart stereo (also when it is
-off, so that it can be switched without a jump), 43 ms FLAC blocks,
+Latency: 10.7 ms USB transfers, 10.7 ms DSP chunks, 10.7 ms sorting L-R, 43 ms FLAC blocks,
 about 80 ms in total before the player's own buffer. The DSP takes about 3 %
 of an x86 core per station.
 

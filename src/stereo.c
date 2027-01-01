@@ -6,8 +6,8 @@
 #define PI2				6.283185307179586f
 #define BLEND_PILOT_MIN_DB	6.0f
 #define FULL_DEVIATION	75000.0f
-#define SMART_FULL_DB	-33.0f		/* smart stereo: up to this noise reading what stands out of the noise stays, */
-#define SMART_MONO_DB	-28.0f		/* and here all of it has gone to mono (clicks: a station near the FM threshold) */
+#define FULL_DB			-33.0f		/* up to this noise reading all of L-R that stands out of the noise stays, */
+#define MONO_DB			-28.0f		/* and here all of it has gone to mono (clicks: a station near the FM threshold) */
 
 static inline void resonate(float x, const struct cplx2 *w, struct cplx2 *z, float b, struct cplx2 y[3])
 {
@@ -53,42 +53,28 @@ void stereo_init(struct stereo *s, int deemphasis_us)
 	/* 75 kHz deviation (2.45 rad/sample) maps to -0.2 dBFS, i.e. full mono modulation (90 %) to -1.1 dBFS */
 	s->out_scale = 0.98f / (PI2 * FULL_DEVIATION / ST_IN_RATE);
 	s->blend_enabled = 1;
-	s->hiblend = 1;
-	fir_lowpass(s->split_h, ST_SPLIT_TAPS, 2000, ST_OUT_RATE);
 	s->use_62k = 1;
 	side_init(&s->side);
 	s->neighbour_db = -99;
 	/*
 	 * A noise reading N means an unweighted signal-to-noise ratio of about -N - 3.6 dB in full stereo
 	 * (each channel, 20 Hz..15 kHz, 50 us, against a 75 kHz deviation sine; measured with pilot-only
-	 * synthetic signals from -62 to -45), mono is 20 dB better. Full stereo down to -45 (41 dB), which
-	 * is where car-radio tuners blend: Silicon Labs' blend patent takes -40 dB of audio noise at the
+	 * synthetic signals from -62 to -45), mono is 20 dB better. ST_GOOD_DB, -45 (41 dB), is where car-radio
+	 * tuners leave full stereo: Silicon Labs' blend patent takes -40 dB of audio noise at the
 	 * last full-stereo level as its example, the Si47xx's default full-stereo threshold is an RF SNR
 	 * of 27 dB (-46 here if that is per 200 kHz, CNR = -N - 19 measured on real stations, see
-	 * DEVELOPMENT.md; nearer -44 if it is measured in a narrower bandwidth). Then the highs of L-R
-	 * (above 2 kHz, two thirds of its noise) go to mono until -40, which holds the noise at the -45
-	 * level, then the lows until -33 (the Si47xx's mono threshold, 14 dB RF SNR, is -33). The flat
-	 * blend runs from -45 to -33. stereo_set_blend_start() shifts the whole curve.
-	 * (-51/-45/-33 before, i.e. full stereo only at 47 dB: an RTL-SDR seldom gets there even on a
-	 * strong local, whose noise is set by the 8-bit ADC and the neighbours, so locals sat in the
-	 * blend. -44/-32 at first, calibrated on rtl_fm_streamer, whose L-R channel ran at half gain.)
+	 * DEVELOPMENT.md; nearer -44 if it is measured in a narrower bandwidth); their mono threshold, 14 dB
+	 * of RF SNR, is ST_POOR_DB, -33.
 	 */
-	s->stereo_db = -45; s->hi_mono_db = -40; s->mono_db = -33; s->flat_mono_db = -33;
 }
 
-void stereo_set_blend_start(struct stereo *s, float db)
-{
-	float d = db - s->stereo_db;
-	s->stereo_db += d; s->hi_mono_db += d; s->mono_db += d; s->flat_mono_db += d;
-}
-
-/* once per block: readings -> target L-R gain */
-static void blend_update(struct stereo *s)
+/* once per block: readings -> quality, and what holds all of L-R back */
+static void quality_update(struct stereo *s)
 {
 	float p19 = 10.0f * log10f((float) (s->p19_acc / s->acc_n) + 1e-20f);
 	float n62 = 10.0f * log10f((float) (s->n62_acc / s->acc_n) + 1e-20f);
 	float n21 = 10.0f * log10f((float) (s->n21_acc / s->acc_n) + 1e-20f);
-	float target, m;
+	float target, m, mp_target = s->multipath >= 30 ? 0 : (30.0f - s->multipath) / 18.0f;
 	s->p19_acc = s->n62_acc = s->n21_acc = 0;
 	s->acc_n = 0;
 	/* keep the oscillators on the unit circle */
@@ -139,27 +125,25 @@ static void blend_update(struct stereo *s)
 	else
 	{
 		/* multipath wrecks the subcarrier first: measured with synthetic echoes, a reading of 5 % still
-		 * gives 30 dB of separation, 20 % only 17 dB with -35 dB THD+N, so blend towards mono from 12 to 30 % */
-		float mp_target = (30.0f - s->multipath) / 18.0f;
-		target = (s->mono_db - s->blend_db) / (s->mono_db - s->stereo_db);
+		 * gives 30 dB of separation, 20 % only 17 dB with -35 dB THD+N, so to mono from 12 to 30 % */
+		target = (ST_POOR_DB - s->blend_db) / (ST_POOR_DB - ST_GOOD_DB);
 		if (target > 1) target = 1;
 		if (target < 0) target = 0;
-		if (mp_target < 0) mp_target = 0;
 		if (mp_target < target) target = mp_target;
 	}
-	/* a dead band of +-1.2 dB so the gain does not creep with every wobble of the estimate */
-	if (s->warm > 3 && fabsf(target - s->target) < 1.2f / (s->mono_db - s->stereo_db) && target > 0.001f && target < 0.999f) target = s->target;
+	/* a dead band of +-1.2 dB so the quality does not creep with every wobble of the estimate */
+	if (s->warm > 3 && fabsf(target - s->target) < 1.2f / (ST_POOR_DB - ST_GOOD_DB) && target > 0.001f && target < 0.999f) target = s->target;
 	s->target = target;
 	if (s->warm <= 3) s->gain = target;
-	else if (target < s->gain) s->gain += 0.1f * (target - s->gain);	/* towards mono in ~1 s: the 3 s floor lags anyway */
-	else s->gain += 0.03f * (target - s->gain);							/* back to stereo in ~3 s */
+	else if (target < s->gain) s->gain += 0.1f * (target - s->gain);	/* down in ~1 s: the 3 s floor lags anyway */
+	else s->gain += 0.03f * (target - s->gain);							/* up again in ~3 s */
 
-	/* smart stereo sees the noise itself, neighbours and echoes included, so only these are left */
+	/* L-R sees the noise itself, neighbours and echoes included (side.h), so only these hold it back as a whole */
 	if (!s->pilot || s->force_mono) target = 0;
+	else if (!s->blend_enabled) target = 1;
 	else
 	{
-		float mp_target = (30.0f - s->multipath) / 18.0f;
-		target = (SMART_MONO_DB - s->n62_db) / (SMART_MONO_DB - SMART_FULL_DB);
+		target = (MONO_DB - s->n62_db) / (MONO_DB - FULL_DB);
 		if (mp_target < target) target = mp_target;
 		target = target < 0 ? 0 : target > 1 ? 1 : target;
 	}
@@ -169,23 +153,20 @@ static void blend_update(struct stereo *s)
 
 void stereo_now(const struct stereo *s, float *lo, float *hi)
 {
-	if (s->smart && s->blend_enabled) side_kept(&s->side, lo, hi);
-	else stereo_gains(s, s->gain, lo, hi);
+	if (s->blend_enabled) side_kept(&s->side, lo, hi);
+	else *lo = *hi = s->side.cap;
 }
 
 int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
 {
 	float *sum = s->sum_buf + ST_TAPS, *dif = s->dif_buf + ST_TAPS, *quad = s->quad_buf + ST_TAPS;
-	float ls[ST_MAX_IN / ST_DECIM + 1], ds[ST_MAX_IN / ST_DECIM + 1], full[ST_MAX_IN / ST_DECIM + 1], qs[ST_MAX_IN / ST_DECIM + 1];
-	int smart = s->smart && s->blend_enabled, want_quad = smart || s->side.mix > 0;
-	ls[0] = ds[0] = full[0] = qs[0] = 0;
-	float g = s->gain_prev, gstep, mix = s->sum_mix, mix_step = n > 0 ? (s->sum_to - s->sum_mix) / (float) n : 0;
+	float ls[ST_MAX_IN / ST_DECIM + 1], ds[ST_MAX_IN / ST_DECIM + 1], qs[ST_MAX_IN / ST_DECIM + 1];
+	float mix = s->sum_mix, mix_step = n > 0 ? (s->sum_to - s->sum_mix) / (float) n : 0;
 	const float *clean = s->sum_mpx ? s->sum_mpx : mpx;
-	int i, k, nout = 0, expect_out = (n + ST_DECIM - 1) / ST_DECIM;
+	int i, k, nout = 0;
 
 	if (n > ST_MAX_IN) n = ST_MAX_IN;
-	gstep = expect_out > 0 ? (s->gain - g) / expect_out : 0;
-
+	ls[0] = ds[0] = qs[0] = 0;
 	for (i = 0; i < n; i++)
 	{
 		float x = mpx[i];
@@ -228,39 +209,13 @@ int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
 				l += s->lpf_h[k] * ps[-k];
 				d += s->lpf_h[k] * pd[-k];
 			}
-			if (want_quad) for (k = 0; k < ST_TAPS; k++) q += s->lpf_h[k] * pq[-k];
-			full[nout] = d; qs[nout] = q;
-			if (s->hiblend)
-			{
-				/* frequency-dependent blend: L-R is split at 2 kHz with a linear-phase FIR (the high part
-				 * is the exact remainder; a filter with phase shift would wreck the separation), L+R is
-				 * delayed to match. The highs go to mono over the first half of the blend range, the lows,
-				 * which carry most of the stereo image, over the second. */
-				float lo = 0, glo, ghi, dc;
-				int p = s->split_pos;
-				stereo_gains(s, g, &glo, &ghi);
-				s->split_d[p] = s->split_d[p + ST_SPLIT_TAPS] = d;
-				s->split_l[p] = l;
-				for (k = 0; k < ST_SPLIT_TAPS; k++) lo += s->split_h[k] * s->split_d[p + 1 + k];
-				dc = s->split_d[p + 1 + ST_SPLIT_TAPS / 2];								/* L-R delayed by half the filter */
-				l = s->split_l[(p + 1 + ST_SPLIT_TAPS / 2) % ST_SPLIT_TAPS];			/* L+R likewise */
-				s->split_pos = (p + 1) % ST_SPLIT_TAPS;
-				full[nout] = dc;			/* (the quadrature stays 0.3 ms ahead, which its use does not notice) */
-				d = lo * glo + (dc - lo) * ghi;
-			}
-			else
-			{
-				float gl, gh;
-				stereo_gains(s, g, &gl, &gh);
-				d *= gl;
-			}
-			g += gstep;
+			if (s->blend_enabled) for (k = 0; k < ST_TAPS; k++) q += s->lpf_h[k] * pq[-k];
 			ls[nout] = l;
+			qs[nout] = q;
 			ds[nout++] = d;
 		}
 	}
-	if (smart && s->smart != s->smart_set) { side_strength(&s->side, s->smart); s->smart_set = s->smart; }
-	side_process(&s->side, ls, ds, full, qs, nout, smart);
+	side_process(&s->side, ls, ds, qs, nout, s->blend_enabled);
 	for (i = 0; i < nout; i++)
 	{
 		float left = ls[i] + ds[i], right = ls[i] - ds[i];
@@ -274,7 +229,6 @@ int stereo_process(struct stereo *s, const float *mpx, int n, float *out)
 	memmove(s->quad_buf, quad + n - ST_TAPS, ST_TAPS * sizeof(float));
 
 	s->sum_mix = s->sum_to;
-	s->gain_prev = s->gain;
-	if (s->acc_n >= 16384) blend_update(s);		/* about every 85 ms */
+	if (s->acc_n >= 16384) quality_update(s);	/* about every 85 ms */
 	return nout;
 }

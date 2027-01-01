@@ -184,8 +184,6 @@ td:last-child { padding-right:0 }
 .mini .mn b { font-variant-numeric:tabular-nums; margin-right:6px }
 .mini button { height:40px; min-width:44px }
 @media (min-width:1000px) { .mini { display:none !important } }
-.smartrow { display:none; font-size:12px; color:var(--dim); margin-top:8px }
-.smartrow select { padding:3px 6px; font-size:12px; border-radius:7px }
 </style>
 </head>
 <body>
@@ -333,9 +331,8 @@ function liveFor(m) { return (lastStatus && lastStatus.stations || []).find(s =>
 function scanFor(m) { return scanStations.find(s => same(s.mhz, m)); }
 /* the noise reading, with what a neighbour 100 kHz away is worth: the probes alone do not see it */
 function reading(s) { return s.blend_noise_db ?? s.noise_db; }
-function quality(noise, start) {      /* the noise reading against the blend: full stereo below its start, mono from -33 */
-  start = start ?? -45;
-  return noise <= start ? 'good' : noise <= -33 ? 'fair' : 'poor';
+function quality(noise) {      /* good: hardly any noise even in stereo; poor: near the FM threshold, where stereo ends */
+  return noise <= -45 ? 'good' : noise <= -33 ? 'fair' : 'poor';
 }
 /* what the dial is on: the running station's RDS and readings, else what the last scan found there */
 function nowShow() {
@@ -351,8 +348,8 @@ function nowShow() {
   $('nowrt').textContent = rt;
   const chips = [];
   if (live) {
-    const q = quality(reading(live), live.blend_start_db);
-    chips.push('<span class="chip ' + q + '">' + (live.mono ? 'mono' : live.stereo_percent >= 99.5 ? 'stereo' : live.stereo_percent < 0.5 ? 'blended to mono' : live.hiblend ? 'stereo lows ' + Math.round(live.stereo_low_percent) + '%' : 'stereo ' + Math.round(live.stereo_percent) + '%') + '</span>');
+    const q = quality(reading(live));
+    chips.push('<span class="chip ' + q + '">' + (live.mono ? 'mono' : live.stereo_percent >= 99.5 ? 'stereo' : live.stereo_percent < 0.5 ? 'mono' : 'stereo ' + Math.round(live.stereo_percent) + '%') + '</span>');
     chips.push('<span class="chip ' + q + '" title="noise reading: lower is better">noise ' + f1(reading(live)) + ' dB</span>');
     chips.push('<span class="chip">IF ' + live.if_bandwidth_khz + ' kHz</span>');
   } else if (sc) {
@@ -474,11 +471,11 @@ function recRows(d) {
 }
 
 /* ---- the receivers ---- */
-/* with the frequency-dependent blend one figure says little: 44 % means lows 88 %, highs mono */
+/* how much of the stereo signal stands out of its noise and is kept, below and above 2 kHz */
 function stereoCell(s) {
   if (s.mono) return '<div class="v">mono</div>';
-  if (!s.hiblend || s.stereo_percent >= 99.5) return '<div class="v">' + Math.round(s.hiblend ? 100 : s.stereo_percent) + '%</div>' + bar(s.hiblend ? 100 : s.stereo_percent);
-  if (s.stereo_percent < 0.5) return '<div class="v">mono</div><div class="s">blended to mono</div>';
+  if (s.stereo_percent >= 99.5) return '<div class="v">100%</div>' + bar(100);
+  if (s.stereo_percent < 0.5) return '<div class="v">mono</div>';
   return '<div class="s nw" style="margin-top:3px"><span class="lbl">lows</span>' + bar(s.stereo_low_percent) + ' ' + Math.round(s.stereo_low_percent) + '%</div>'
     + '<div class="s nw"><span class="lbl">highs</span>' + bar(s.stereo_high_percent) + ' ' + Math.round(s.stereo_high_percent) + '%</div>';
 }
@@ -562,12 +559,12 @@ function afInfo(s) {
 function hms(t) { t = Math.floor(t); const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = t % 60, p = n => String(n).padStart(2, '0'); return h ? h + ':' + p(m) + ':' + p(s) : m + ':' + p(s); }
 /* the readings as tiles */
 function metrics(s) {
-  const n = reading(s), q = quality(n, s.blend_start_db), qc = q === 'good' ? 'var(--ok)' : q === 'fair' ? 'var(--mid)' : 'var(--bad)';
+  const n = reading(s), q = quality(n), qc = q === 'good' ? 'var(--ok)' : q === 'fair' ? 'var(--mid)' : 'var(--bad)';
   const qw = Math.max(4, Math.min(100, (-n - 25) / 35 * 100));
   const nb = (s.neighbours || []).length ? '<div class="s" title="stations next to this one, level against it">' + s.neighbours.slice(0, 3).map(n => f1(n.mhz) + ' ' + (n.db > 0 ? '+' : '') + Math.round(n.db) + ' dB').join(' · ') + '</div>' : '';
-  return '<div class="m" title="the noise reading: lower is better; full stereo up to ' + Math.round(s.blend_start_db ?? -45) + ' dB, mono from -33 dB"><div class="k">Noise</div><div class="v">' + f1(n) + ' dB</div>'
+  return '<div class="m" title="the noise reading: lower is better; stereo ends between -33 and -28 dB"><div class="k">Noise</div><div class="v">' + f1(n) + ' dB</div>'
       + '<div class="qbar"><i style="width:' + qw + '%;background:' + qc + '"></i></div>' + (n > s.noise_db + 1 ? '<div class="s" title="a neighbour 100 kHz away gets into the sound: it counts as noise by its level">without the neighbour ' + f1(s.noise_db) + '</div>' : '') + '<div class="s">level ' + Math.round(s.if_level_db) + ' dBFS</div></div>'
-    + '<div class="m"><div class="k">Stereo</div>' + stereoCell(s) + (!s.mono && s.blend_noise_db > s.noise_db + 1 && s.blend_noise_db > s.blend_start_db ? '<div class="s" title="a neighbour 100 kHz away gets into the stereo part of the sound: together with the noise as bad as a reading of ' + f1(s.blend_noise_db) + ' dB, so it is blended like that">held back by a neighbour</div>' : '')
+    + '<div class="m"><div class="k">Stereo</div>' + stereoCell(s)
       + (s.multipath_percent >= 8 ? '<div class="s">multipath ' + Math.round(s.multipath_percent) + '%</div>' : '') + '</div>'
     + '<div class="m"><div class="k">IF filter</div><div class="v">' + s.if_bandwidth_khz + ' kHz</div>'
       + '<div class="s">' + (s.if_auto ? 'auto' : 'fixed') + (s.if_below_khz !== s.if_above_khz ? ' · <span title="the passband is moved away from the neighbour: narrow on its side, wide on the other (mono)">' + s.if_below_khz + ' below, ' + s.if_above_khz + ' above</span>' : '') + '</div>'
@@ -610,15 +607,13 @@ function cardNew(s) {
   const el = document.createElement('article');
   el.className = 'card rx';
   el.innerHTML = '<div class="rxhd"><div class="rxname"></div><div class="rxbtns"><button class="sm" data-a="play">▶ Play</button><button class="sm" data-a="rec" title="record">● Rec</button></div></div>'
-    + '<div class="sub"></div><div class="metrics"></div><div class="smartrow">Stereo <select data-a="smart" title="smart: by frequency and moment, L-R stays where it stands out of the noise; plain: all of it is turned down when the noise rises. Takes effect at once"><option value="0">plain blend</option><option value="1">smart</option><option value="2">smart, more stereo</option></select></div><canvas class="spec" title="what the stick sees around the station (dB against it); shaded: the IF filter"></canvas>'
+    + '<div class="sub"></div><div class="metrics"></div><canvas class="spec" title="what the stick sees around the station (dB against it); shaded: the IF filter"></canvas>'
     + '<div class="rds"></div><div class="af"></div>'
     + '<details class="cl"><summary></summary><div class="mono small"></div></details>'
     + '<details class="hist"><summary>Signal over time</summary><div class="gctl"><select data-a="span"><option value="300">last 5 min</option><option value="900">last 15 min</option><option value="3600">last hour</option></select>'
     + '<label><input type="checkbox" data-a="nb"> strongest neighbour too</label><span>(point at it or drag across it for the readings of a moment)</span></div><div class="hbox"></div></details>';
   const c = { el, id: s.id, home: 0, q: sel => el.querySelector(sel) };
   c.spec = c.q('.spec');
-  c.smart = c.q('[data-a=smart]');
-  c.smart.onchange = () => { c.smartAt = Date.now(); fetch('/api/stereo?id=' + c.id + '&smart=' + c.smart.value).catch(() => {}); c.smart.blur(); };
   c.q('[data-a=play]').onclick = () => play(c.home);
   c.q('[data-a=rec]').onclick = () => record(c.home);
   const det = c.q('details.hist');
@@ -643,8 +638,6 @@ function cardFill(c, s) {
   const tu = tuneInfo(s); if (tu) sub.push(tu);
   c.q('.sub').innerHTML = sub.join(' · ');
   c.q('.metrics').innerHTML = metrics(s);
-  c.q('.smartrow').style.display = s.pilot_db > 6 && !s.mono ? 'block' : 'none';
-  if (document.activeElement !== c.smart && Date.now() - (c.smartAt || 0) > 2500) c.smart.value = String(s.smart_stereo);
   c.spec.style.display = s.spectrum ? '' : 'none';
   if (s.spectrum) drawSpec(c.spec, s);
   c.q('.rds').innerHTML = rds(s.rds);
@@ -861,7 +854,7 @@ function plAll() { download('fm_stations.m3u8', m3u8(plList())); }
 function plOne(i) { const s = scanStations[i]; download(fileName(f1(s.mhz) + '_' + plName(s)) + '.m3u8', m3u8([s])); }
 function mixTxt(s) { return s.mixing_of ? '2×' + f1(s.mixing_of[0]) + ' − ' + f1(s.mixing_of[1]) : ''; }
 const MIX_TITLE = 'probably not a station: a mixing product of two strong stations (2 × the first − the second), made in an overdriven antenna amplifier or tuner. Less gain in front of the stick makes it go away.';
-/* reception in bars: by the noise reading when the scan has it (the blend: full stereo up to -45, mono from -33), else by the
+/* reception in bars: by the noise reading when the scan has it (good up to -45, poor from -33), else by the
    level over the floor, or, where that is a stronger neighbour's (not clear), by the pilot: the noise would read about 16 minus it */
 function sigLevel(s) {
   const n = 'noise_db' in s ? reading(s) : s.clear === false ? 16 - s.pilot_dbhz : null;

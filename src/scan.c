@@ -322,6 +322,7 @@ static struct look *look_new(int ch, int offset_hz, int lo, int hi, int full)
 	if (full)
 	{
 		stereo_init(&l->st, 50);
+		l->st.blend_enabled = 0;			/* (only its readings are wanted: no need to sort L-R) */
 		l->st.use_62k = lo >= 75 && hi >= 75;
 		l->rds = rds_create(MPX_RATE);
 		if (!l->rds) { free(l); return NULL; }

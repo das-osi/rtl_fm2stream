@@ -68,8 +68,6 @@ struct station_config
 	int blend;
 	int mono;						/* force mono */
 	int cancel;						/* take out a much stronger neighbour 100 kHz away */
-	int smart;						/* stereo by frequency and moment (side.h): 0 off (the blend), 1 on, 2 more stereo */
-	int flat_blend;					/* blend all of L-R equally instead of the highs first */
 	int offset_tune;				/* tune the stick 384 kHz above the station instead of onto it */
 	int tuner_bw_khz;				/* the tuner's analog IF filter, 0 = driver default */
 	double idle_timeout_s;
@@ -79,7 +77,6 @@ struct station_config
 	double af_interval_s;			/* how often the AFs are checked on a spare receiver */
 	float af_poor_db;				/* noise reading above which reception counts as poor */
 	int af_reg;						/* 1 = only the exact PI (a car radio's REG on); 0 = regional variants too */
-	float blend_start_db;			/* noise reading up to which the stereo blend keeps full stereo */
 };
 
 struct station;
@@ -194,7 +191,6 @@ struct station
 	float *oring;					/* RX_RING_FRAMES frames, L,R */
 	uint64_t oproduced;				/* frames written to it (atomic: the followers' DSP threads read it) */
 	/* sharing, as the follower: lead, follow_req and share_pi are set by the HTTP thread (under qm) */
-	int smart;						/* stereo by frequency and moment (side.h): 0, 1 or 2; may be changed while it plays (HTTP thread) */
 	struct station *lead;			/* the station whose output this one sends, NULL = its own */
 	int follow_req;					/* HTTP -> DSP: switch over to lead's output */
 	int following;					/* DSP: switched over, the own sticks given back */

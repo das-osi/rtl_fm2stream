@@ -224,7 +224,7 @@ int station_if_width(const float nb_db[4], int cancel)
  * 45..49 dB of programme over noise and distortion through 150 kHz, full stereo 13..20 dB, as much as with noise at a
  * reading of about -43 dB. Measured like the bands above, with three stations and neighbours from -14 to -2 dB: a
  * neighbour is worth a noise reading of its level less 37 dB through 150 kHz (36.5..37.2), less 39 dB through 110
- * (38..39.6). The blend takes it as such. (That is for a neighbour that is loud as most are; 100.4, a quiet one, was
+ * (38..39.6). The quality (stereo.h) takes it as such. (That is for a neighbour that is loud as most are; 100.4, a quiet one, was
  * worth 7 dB less.)
  * In mono, in the moved bands, the same figure is about right for what the neighbour does to the sum: at 0 dB (75 / 40)
  * the station sounds like with noise at a reading of -36..-40, at +6 dB (75 / 30) -30..-32, at +10 -29..-31 or worse,
@@ -292,7 +292,7 @@ static int cancel_neighbour(struct rx *s, const float *near_db, const int *near_
 #define WEAK_NOISE_DB			-27.0f	/* 62 kHz probe: close to the FM threshold, 110 kHz */
 #define WEAK_RECOVER_DB			3.0f	/* widen again when the 21 kHz probe has improved this much */
 /*
- * First step, 150 kHz from a noise reading of -44 dB (where the stereo blend is about to start, and 150 kHz's
+ * First step, 150 kHz from a noise reading of -44 dB (where the noise begins to show in stereo, and 150 kHz's
  * distortion, -48 dB, is below the noise): less noise through the discriminator, and no clicks near the FM
  * threshold. Measured on a recording of PR1 99.0 (no neighbours, -32 dB at 250 kHz): clicks over 100 kHz
  * deviation 81/s at 250 kHz, 2.9 at 200, 0.4 at 150; RDS bad blocks 91 / 28 / 24 in 18 s; reading -32.2 /
@@ -580,12 +580,9 @@ static void rx_reset_chain(struct station *s, struct rx *r)
 	spectrum_init(&r->spec);
 	demod_init(&r->dem);
 	stereo_init(&r->st, s->cfg.deemphasis_us);
-	r->st.hiblend = !s->cfg.flat_blend;
 	r->st.force_mono = s->cfg.mono || r->chan.if_bw_khz <= 80;
 	r->st.use_62k = r->chan.if_bw_khz >= 150;
 	r->st.blend_enabled = s->cfg.blend;
-	r->st.smart = __atomic_load_n(&s->smart, __ATOMIC_RELAXED);
-	stereo_set_blend_start(&r->st, s->cfg.blend_start_db);
 	rds_reset(r->rds);
 	memset(&r->mp, 0, sizeof(r->mp));
 	r->multipath_percent = 0;
@@ -682,7 +679,7 @@ static void wide_update(struct rx *r);
 
 /*
  * The filter that follows the programme (track.h) near the FM threshold, by the noise reading: with real stations it gains 4..5 dB at
- * -23..-25 dB, nothing at -28. The sum only, so not where stereo is kept regardless of the noise (at these readings the blend is at mono).
+ * -23..-25 dB, nothing at -28. The sum only, so not where stereo is kept regardless of the noise (at these readings stereo has gone).
  */
 #define TRACK_FROM_DB		-28.0f
 #define TRACK_UNTIL_DB		-31.0f
@@ -767,7 +764,6 @@ static void rx_process(struct station *s, struct rx *r, const uint8_t *chunk, si
 		if (r->tracking == 3) r->tracking = 0;		/* its last block fades it out */
 		else r->tracking = 2;
 	}
-	r->st.smart = __atomic_load_n(&s->smart, __ATOMIC_RELAXED);
 	n_audio = stereo_process(&r->st, r->mpx, n_mpx, r->audio);
 	if (n_audio > 0) ring_write(r, r->audio, n_audio);
 	if (r->st.blocks != r->blocks_seen)
@@ -1553,21 +1549,17 @@ void station_history_json(struct station *s, struct jbuf *j, uint32_t after)
 #define SUMMARY_S		30.0		/* periodic status line */
 #define SUMMARY_DEBUG_S	5.0			/* with -v */
 
-/* 2 = full stereo, 1 = blended, 0 = mono; with hysteresis against the class reported last */
-/* "stereo 100 %", "stereo lows 75 % highs 0 %", "mono (blended)" */
+/* 2 = stereo, 1 = partly held back, 0 = mono; with hysteresis against the class reported last */
+/* "stereo 100 %", "stereo lows 95 % highs 80 %", "mono (too much noise)" */
 static const char *stereo_text(const struct stereo *st, char *buf, size_t n)
 {
 	float lo, hi;
 	stereo_now(st, &lo, &hi);
-	if (lo < 0.005f) snprintf(buf, n, "mono (blended)");
-	else if (hi > 0.995f) snprintf(buf, n, "stereo 100 %%");
-	else if (st->hiblend) snprintf(buf, n, "stereo lows %.0f %% highs %.0f %%", 100 * lo, 100 * hi);
-	else snprintf(buf, n, "stereo %.0f %%", 100 * lo);
+	if (lo < 0.005f) snprintf(buf, n, "mono (too much noise)");
+	else if (lo > 0.995f && hi > 0.995f) snprintf(buf, n, "stereo 100 %%");
+	else snprintf(buf, n, "stereo lows %.0f %% highs %.0f %%", 100 * lo, 100 * hi);
 	return buf;
 }
-
-/* smart stereo has no one position: what holds it back as a whole */
-static float blend_position(const struct stereo *st) { return st->smart && st->blend_enabled ? st->side.cap : st->gain; }
 
 static int blend_class(float gain, int prev)
 {
@@ -1576,7 +1568,7 @@ static int blend_class(float gain, int prev)
 	return gain >= 0.97f ? 2 : (gain < 0.03f ? 0 : 1);
 }
 
-/* called once a second from the DSP thread: reports stereo/mono and blend changes, RDS, and a periodic summary */
+/* called once a second from the DSP thread: reports stereo/mono changes, RDS, and a periodic summary */
 static void log_state(struct station *s, double now)
 {
 	struct rx *r = station_rx(s);
@@ -1585,13 +1577,13 @@ static void log_state(struct station *s, double now)
 	struct rds_info info;
 	double mhz = s->freq / 1e6;
 
-	if (st->warm < 3 || r->skip || r->fresh) return;	/* blend readings not settled yet (three blocks), or retuning */
+	if (st->warm < 3 || r->skip || r->fresh) return;	/* readings not settled yet (three blocks), or retuning */
 	if (!s->logged.warm)
 	{
 		s->logged.warm = 1;
 		s->logged.pilot = st->pilot;
-		s->logged.gain = blend_position(st);
-		s->logged.blend_class = blend_class(blend_position(st), 1);
+		s->logged.gain = st->side.cap;
+		s->logged.blend_class = blend_class(st->side.cap, 1);
 		s->logged.blend_at = now;
 		s->logged.summary_at = now;
 		if (st->pilot) LOGI("%.1f MHz: %s (pilot %+.1f dB, noise %.1f dB)", mhz, stereo_text(st, sttxt, sizeof(sttxt)), st->p19_db - st->n62_db, st->n62_db);
@@ -1602,20 +1594,20 @@ static void log_state(struct station *s, double now)
 		if (st->pilot) LOGI("%.1f MHz: pilot found, stereo (pilot %+.1f dB, noise %.1f dB)", mhz, st->p19_db - st->n62_db, st->n62_db);
 		else LOGI("%.1f MHz: pilot lost, mono (pilot %+.1f dB, noise %.1f dB)", mhz, st->p19_db - st->n62_db, st->n62_db);
 		s->logged.pilot = st->pilot;
-		s->logged.gain = blend_position(st);
-		s->logged.blend_class = blend_class(blend_position(st), 1);
+		s->logged.gain = st->side.cap;
+		s->logged.blend_class = blend_class(st->side.cap, 1);
 		s->logged.blend_at = now;
 	}
 	else if (st->pilot && now - s->logged.blend_at >= 5.0)
 	{
-		/* full stereo / blended / mono, with 25 points of change needed inside the blended range */
-		int was = s->logged.blend_class, is = blend_class(blend_position(st), was);
-		if (was != is || (is == 1 && fabsf(blend_position(st) - s->logged.gain) >= 0.25f))
+		/* what holds stereo back as a whole (too much noise, echoes): not at all, partly, all of it */
+		int was = s->logged.blend_class, is = blend_class(st->side.cap, was);
+		if (was != is || (is == 1 && fabsf(st->side.cap - s->logged.gain) >= 0.25f))
 		{
-			if (is == 2) LOGI("%.1f MHz: full stereo (noise %.1f dB)", mhz, st->n62_db);
-			else if (is == 0) LOGI("%.1f MHz: blended to mono (noise %.1f dB)", mhz, st->n62_db);
+			if (is == 2) LOGI("%.1f MHz: stereo (noise %.1f dB)", mhz, st->n62_db);
+			else if (is == 0) LOGI("%.1f MHz: mono, too much noise (%.1f dB)", mhz, st->n62_db);
 			else LOGI("%.1f MHz: %s (noise %.1f dB)", mhz, stereo_text(st, sttxt, sizeof(sttxt)), st->n62_db);
-			s->logged.gain = blend_position(st);
+			s->logged.gain = st->side.cap;
 			s->logged.blend_class = is;
 			s->logged.blend_at = now;
 		}
@@ -1689,7 +1681,6 @@ int station_start(struct station *s, struct device *dev, uint32_t freq, const st
 	s->id = __atomic_add_fetch(&ids, 1, __ATOMIC_RELAXED);
 	s->freq = s->home_freq = freq;
 	s->cfg = *cfg;
-	s->smart = cfg->smart;
 	pthread_mutex_init(&s->qm, NULL);
 	pthread_cond_init(&s->qc, NULL);
 	pthread_mutex_init(&s->hm, NULL);
@@ -1926,10 +1917,7 @@ void station_json(struct station *s, struct jbuf *j)
 	jb_key(j, "noise_62k_db"); jb_num(j, r->st.n62_raw_db);
 	jb_key(j, "noise_21k_db"); jb_num(j, r->st.n21_raw_db);
 	stereo_now(&r->st, &glo, &ghi);
-	jb_key(j, "smart_stereo"); jb_int(j, src->smart);			/* by frequency and moment (side.h): 0 off, 1 on, 2 more stereo */
-	jb_key(j, "stereo_percent"); jb_num(j, 100.0 * (src->smart && r->st.blend_enabled ? (glo + ghi) / 2 : r->st.hiblend ? r->st.gain : glo));	/* blend position; with the flat blend the L-R gain */
-	jb_key(j, "hiblend"); jb_bool(j, r->st.hiblend || (src->smart && r->st.blend_enabled));
-	jb_key(j, "blend_start_db"); jb_num(j, r->st.stereo_db);
+	jb_key(j, "stereo_percent"); jb_num(j, 100.0 * (glo + ghi) / 2);			/* how much of L-R is kept (side.h) */
 	jb_key(j, "stereo_low_percent"); jb_num(j, 100.0 * glo);
 	jb_key(j, "stereo_high_percent"); jb_num(j, 100.0 * ghi);
 	jb_key(j, "dsp_cpu_percent"); jb_num(j, s->cpu_percent);

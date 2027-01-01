@@ -3,29 +3,18 @@
 #include "side.h"
 #include "fft.h"
 
-#ifdef SIDE_TUNE
-float side_keep = 0.985f, side_smooth = 0.10f;
-#define KEEP side_keep
-#define SMOOTH side_smooth
-#else
 #define KEEP			0.985f		/* decision-directed: share of the last block's estimate (0.96 follows a little better, but leaves single tones in the silence) */
 #define SMOOTH			0.10f		/* noise level: about 50 ms */
-#endif
+#define OVER			1.0f		/* the noise is taken this much stronger: 0.6 keeps a little more stereo and noise */
+#define FLOOR			0.056f		/* the lowest gain, -25 dB */
 #define SPLIT_BIN		21			/* 2 kHz, for the status */
-#define FADE			(1.0f / 1024.0f)
-
-void side_strength(struct side *s, int strength)
-{
-	s->over = strength > 1 ? 0.6f : 1.0f;
-	s->floor = strength > 1 ? 0.18f : 0.056f;		/* -15, -25 dB */
-}
+#define CAP_STEP		(1.0f / 16384.0f)	/* all of it in or out in a third of a second */
 
 void side_init(struct side *s)
 {
 	int k;
 	memset(s, 0, sizeof(*s));
 	for (k = 0; k < SIDE_N; k++) s->win[k] = sinf((float) M_PI * (float) k / SIDE_N);		/* squared: Hann, adds up to 1 */
-	side_strength(s, 1);
 }
 
 static void block(struct side *s)
@@ -51,12 +40,12 @@ static void block(struct side *s)
 	{
 		float q = (raw[k] + raw[k + 4]) / 9 + (raw[k + 1] + raw[k + 3]) * 2 / 9 + raw[k + 2] / 3, p = x_re[k] * x_re[k] + x_im[k] * x_im[k], n, x, g;
 		s->noise[k] += sm * (q - s->noise[k]);
-		n = s->over * s->noise[k] + 1e-20f;
+		n = OVER * s->noise[k] + 1e-20f;
 		x = p / n - 1;
 		x = KEEP * s->power[k] / n + (1 - KEEP) * (x > 0 ? x : 0);
 		g = x / (1 + x);
 		s->power[k] = g * g * p;
-		if (g < s->floor) g = s->floor;
+		if (g < FLOOR) g = FLOOR;
 		x = p - s->noise[k];
 		q = 0.1f * s->noise[k];				/* (so that a programme in mono does not read as noise over noise) */
 		all[k >= SPLIT_BIN] += x + q; kept[k >= SPLIT_BIN] += g * g * x + q;
@@ -72,23 +61,20 @@ static void block(struct side *s)
 	for (k = 0; k < SIDE_N; k++) s->out[k] += re[k] * s->win[k] / SIDE_N;
 }
 
-void side_process(struct side *s, float *sum, float *old, const float *dif, const float *quad, int n, int on)
+void side_process(struct side *s, float *sum, float *dif, const float *quad, int n, int on)
 {
 	int i;
-	if (!on && s->mix <= 0) s->blocks = 0;
 	for (i = 0; i < n; i++)
 	{
 		int p = s->pos;
-		float l = sum[i], o = old[i], to = on && s->blocks > 4 ? 1.0f : 0.0f;
-		if (s->mix < to) { s->mix += FADE; if (s->mix > 1) s->mix = 1; }
-		else if (s->mix > to) { s->mix -= FADE; if (s->mix < 0) s->mix = 0; }
-		if (s->cap < s->cap_to) { s->cap += FADE / 16; if (s->cap > s->cap_to) s->cap = s->cap_to; }
-		else if (s->cap > s->cap_to) { s->cap -= FADE / 16; if (s->cap < s->cap_to) s->cap = s->cap_to; }
+		float l = sum[i], d = dif[i];
+		if (s->cap < s->cap_to) { s->cap += CAP_STEP; if (s->cap > s->cap_to) s->cap = s->cap_to; }
+		else if (s->cap > s->cap_to) { s->cap -= CAP_STEP; if (s->cap < s->cap_to) s->cap = s->cap_to; }
 		sum[i] = s->sum[p];
-		old[i] = s->old[p] + s->mix * (s->cap * s->out[p % SIDE_HOP] - s->old[p]);
-		s->sum[p] = l; s->old[p] = o; s->dif[p] = dif[i]; s->quad[p] = quad[i];
+		dif[i] = s->cap * (on ? s->out[p % SIDE_HOP] : s->dif[p]);
+		s->sum[p] = l; s->dif[p] = d; s->quad[p] = quad[i];
 		s->pos = (p + 1) % SIDE_N;
-		if (s->pos % SIDE_HOP == 0 && (on || s->mix > 0)) block(s);
+		if (on && s->pos % SIDE_HOP == 0) block(s);
 	}
 }
 

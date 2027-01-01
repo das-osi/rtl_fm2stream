@@ -44,6 +44,6 @@ void agc_set(struct agc *a, int index, const char *why);		/* to an entry of the 
 void agc_retuned(struct agc *a);
 void agc_process(struct agc *a, const uint8_t *iq, size_t len);
 int agc_gain(const struct agc *a);		/* tenths of dB */
-/* once a second: the demodulated noise estimate (dB, as the blend sees it) */
+/* once a second: the demodulated noise estimate (dB, as stereo.c sees it) */
 void agc_quality(struct agc *a, float noise_db);
 #endif
