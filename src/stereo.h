@@ -18,6 +18,9 @@ struct cplx2 { float re, im; };
 /* quality by the noise reading: full from ST_GOOD_DB down, none from ST_POOR_DB up (see stereo_init) */
 #define ST_GOOD_DB		-45.0f
 #define ST_POOR_DB		-33.0f
+/* up to this noise reading all of L-R that stands out of the noise stays, here it has gone to mono as a whole: about where the pilot gets lost as well */
+#define ST_FULL_DB		-26.0f
+#define ST_MONO_DB		-23.0f
 
 struct stereo
 {
@@ -35,7 +38,7 @@ struct stereo
 	float n62_hist[36];				/* last 36 block readings (3 s): the floor is their minimum */
 	int n62_pos;
 	int warm, pilot;
-	float gain, target;				/* quality of the reception as stereo goes, 1 at ST_GOOD_DB to 0 at ST_POOR_DB, linear in dB and slow: AF following and the filter near the threshold go by it */
+	float gain;						/* quality of the reception as stereo goes, 1 at ST_GOOD_DB to 0 at ST_POOR_DB, linear in dB: AF following and the filter near the threshold go by it */
 	/* delay lines for the sum and difference low-pass filters */
 	float sum_buf[ST_MAX_IN + ST_TAPS];
 	float dif_buf[ST_MAX_IN + ST_TAPS];

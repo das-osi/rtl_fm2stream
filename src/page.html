@@ -331,7 +331,7 @@ function liveFor(m) { return (lastStatus && lastStatus.stations || []).find(s =>
 function scanFor(m) { return scanStations.find(s => same(s.mhz, m)); }
 /* the noise reading, with what a neighbour 100 kHz away is worth: the probes alone do not see it */
 function reading(s) { return s.blend_noise_db ?? s.noise_db; }
-function quality(noise) {      /* good: hardly any noise even in stereo; poor: near the FM threshold, where stereo ends */
+function quality(noise) {      /* good: hardly any noise even in stereo; poor: hiss in mono as well */
   return noise <= -45 ? 'good' : noise <= -33 ? 'fair' : 'poor';
 }
 /* what the dial is on: the running station's RDS and readings, else what the last scan found there */
@@ -564,7 +564,7 @@ function metrics(s) {
   const n = reading(s), q = quality(n), qc = q === 'good' ? 'var(--ok)' : q === 'fair' ? 'var(--mid)' : 'var(--bad)';
   const qw = Math.max(4, Math.min(100, (-n - 25) / 35 * 100));
   const nb = (s.neighbours || []).length ? '<div class="s" title="stations next to this one, level against it">' + s.neighbours.slice(0, 3).map(n => f1(n.mhz) + ' ' + (n.db > 0 ? '+' : '') + Math.round(n.db) + ' dB').join(' · ') + '</div>' : '';
-  return '<div class="m" title="the noise reading: lower is better; stereo ends between -33 and -28 dB"><div class="k">Noise</div><div class="v">' + f1(n) + ' dB</div>'
+  return '<div class="m" title="the noise reading: lower is better; stereo ends between -26 and -23 dB"><div class="k">Noise</div><div class="v">' + f1(n) + ' dB</div>'
       + '<div class="qbar"><i style="width:' + qw + '%;background:' + qc + '"></i></div>' + (n > s.noise_db + 1 ? '<div class="s" title="a neighbour 100 kHz away gets into the sound: it counts as noise by its level">without the neighbour ' + f1(s.noise_db) + '</div>' : '') + '<div class="s">level ' + Math.round(s.if_level_db) + ' dBFS</div></div>'
     + '<div class="m"' + (partly(s) ? ' title="' + KEPT + '"><div class="k">Stereo kept' : '><div class="k">Stereo') + '</div>' + stereoCell(s)
       + (s.multipath_percent >= 8 ? '<div class="s">multipath ' + Math.round(s.multipath_percent) + '%</div>' : '') + '</div>'

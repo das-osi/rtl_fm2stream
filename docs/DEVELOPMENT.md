@@ -145,7 +145,9 @@ contrib/            systemd unit
   -45 dB, the noise floor); with the standard phase 0.676 (L-R at -22 dB).
   The generators now use sine pilot and subcarrier; left1k gives 57 dB of
   separation, the old decoder 0 dB on the same file.
-- Quality (`gain` in stereo.h): pilot gate 6 dB above the 62 kHz noise with 2 dB hysteresis, then linear in dB
+- Pilot: found 4 dB above the 62 kHz noise, lost at 2 (2027-01-02, 8 and 4 before): with a pilot of 6.75 kHz it reads 6.5 at a noise
+  reading of -25.6, 4.1 at -23.4, without one -6 at most at any noise.
+- Quality (`gain` in stereo.h): with a pilot, linear in dB
   between noise -45 (1) and -33 dB (0). Until 2027-01-02 this was the blend's position (the highs of L-R above 2 kHz
   from -45 to -40, the lows to -33; `--flat-blend`, `--blend-start`); AF following and the filter near
   the threshold still go by it, L-R does not (see "L-R by frequency and moment").
@@ -174,45 +176,48 @@ contrib/            systemd unit
   with pilot-only signals at three noise levels (9.3 dB from the f^2 noise
   spectrum, 5.2 dB from the narrower 300 Hz probe); the 21 kHz probe
   bottoms out at the pilot leak, about -70 dB, which is irrelevant for the
-  quality. The target has a 1.2 dB dead band; the gain moves 0.1 per 85 ms
-  block down (~1 s) and 0.03 up (~3 s). On the DX station between two neighbours 100 kHz away
+  quality. On the DX station between two neighbours 100 kHz away
   (both about 11 dB weaker) even the 21 kHz probe wanders by several dB
   over seconds: with two interferers inside the IF the discriminator's
   second-order products sweep the whole MPX, so no probe band is clean
-  there, and the estimate (3 s floor) still moves -43..-35 dB. The slow
-  time constants turn that into a drift of about 10 points per second
-  instead of 20..90 % jumps.
-- L-R by frequency and moment (2027-01-01, side.c): both 48 kHz signals, L-R and its quadrature, through one complex FFT of 512 points
-  (sine window twice, hop 256). Noise = the quadrature's power over 5 bins and some 50 ms, gain = decision-directed
-  Wiener rule (Ephraim and Malah). Constants chosen on five pieces of stereo music through a synthetic transmitter
-  (L and R against the original, weighted, dB) and on silence (evenness of what is left: kurtosis of the bins'
-  power, 3.8 = plain noise): share of the last estimate 0.96 / 0.985: L/R 17.9 / 17.9 at -41.8 (with the noise taken 1.5 /
-  1.0 times), silence 7.3 / 4.7, above 7 or so it chirps. The square root of the gain: +1 dB, but 10..12.
-  Taking the noise 0.6 times and stopping at -15 dB instead of -25 keeps a little more stereo: +1 dB L/R, 4.1, but 6 dB
-  over mono in silence instead of 1; it was a setting ("more stereo") for a day.
-  Same test, blend / now / more stereo: -44.7: 18.0 / 19.9 / 21.0; -41.8: 14.6 / 17.9 / 19.0; -38.9: 11.6 / 15.9 / 16.9;
-  -35.9: 9.4 / 14.1 / 15.0; -32.9: 7.6 / 12.4 / 13.0. Real programmes with noise added to the IQ samples, against the
-  recording as received: 89.4 at -41.8: 8.7 / 19.6 / 21.1, at -38.5: 4.8 / 15.6 / 17.3; 91.5 (little
-  L-R) at -41.4: 13.6 / 15.5 / 17.4, at -38.4: 10.6 / 13.7 / 15.3. Strong stations: 39 and 50 dB from full stereo at -69.
-- The hint of L+R (2027-01-02, HINT in side.c). How much was left to gain: with the programme's own power known in
-  every bin and block the same rule reaches 22.8 / 20.9 / 19.1 / 17.2 / 15.4 at the five readings above, 3 dB more than it
-  did. The expected L-R (power of L+R now, times the mean L-R over L+R in 9 bins and half a second), half of it, as the
-  least programme-to-noise ratio: 21.5 / 19.6 / 17.7 / 15.8 / 13.9. Hardly depends on the constants: 0.3..0.7 of it,
-  0.1..1 s, 3..21 bins all within 0.3 dB; slow and narrow ones leave chirps in silence (evenness, another measure than above: 7..14, 2.9 before,
-  3.0 now). Mono programme, a voice: 0.1..0.2 dB more noise in L and R; a voice over or in turn with stereo music:
-  0..0.4 dB better. Also tried: the gain once more from its own result (+0.4 dB, nothing on top of the hint), the part of
-  L-R that follows L+R taken from there (+0.2, panned drums +2.5, nothing for the rest). Real programmes with noise added:
-  table in the README. Against the web streams nothing to see: 103.6 at -43, where the streams line up, 6.3 before and
-  6.1 dB now; the station's other processing there is the larger error by far, and that measure rewards less L-R.
-  Better: the same programme from somebody's FM tuner with very good reception (same processing; L+R matches to 12..20 dB,
-  as does the station's own web stream; those of 100.8 and 103.6 reach 6 at best), 91.5 at -47.7 and with noise added: README. The reference brought to the tone and level received
-  per third of an octave and half second, then apart from each other what is kept (L-R in step with the reference, in all
-  bins / above 2 kHz / where it is -5..+10 dB from the noise) and what is left of the noise (bins where the reference is
-  15 dB below it), before / now:
-  -47.7: 92 / 70 / 60 % and -20.4 dB -> 96 / 83 / 78 % and -15.9; -42.6: 88 / 48 / 44 and -23.0 -> 93 / 68 / 67 and -19.3;
-  -37.7: 81 / 27 / 33 and -24.0 -> 87 / 48 / 55 and -21.5. So 2.5..4.5 dB more noise where there is no L-R is the price.
-  The station's web stream gives the same shares within 1 %.
-- The log reports what holds stereo back as a whole (`cap`: no pilot, echoes, a reading above -33). The band scan leaves
+  there, and the estimate (3 s floor) still moves -43..-35 dB.
+- L-R by frequency and moment (side.c, 2027-01-01, in this form 2027-01-02). L-R and its quadrature through one complex FFT of
+  1024 points at 48 kHz (sine window twice, hop 512), L+R through another. The gain of a bin is x / (1 + x), not below -30 dB,
+  x = programme to noise, the larger of two estimates: the decision-directed one (Ephraim and Malah, 0.993 of the last block),
+  which hardly moves on noise alone, so that no single tones are left ("chirps"), but is late where something starts; and the
+  hint of L+R: its power in this bin and block times what L-R had of it, mean of 65 bins and a quarter of a second, at most twice
+  that of the last 50 ms (the stereo may have stopped), the noise taken 1.12 times for it (else chirps in mono programmes).
+  The noise is the quadrature's power: its shape over the bins learnt over 0.7 s, its level from this block alone, over 33 bins.
+- How the settings were found. Made-up signals first (five pieces of music, known programme), then real ones: both sticks on
+  91.5 at once, one at 25.4 dB and one turned down to 12.5..0 dB (readings -42..-30), and 17 other stations as they came in
+  (-59..-23). The error against the programme without its noise can be had without knowing it (Stein 1981): mean of
+  |out - in|^2 - |noise|^2 + 2 noise * d out / d in, the last one by running it again with a little noise of the same strength added
+  (Ramani 2008), strength from the quadrature at that moment and frequency (over 3 blocks and 17 bins). Checked where the
+  programme is known: within 0.2 dB and the right order down to 0.1 dB, for steady noise, near the FM threshold and for bursts.
+  (The first probe was the quadrature half a second later: wrong for bursts, it found slow noise estimates best, which
+  are the worst.) The stations' own web streams are no use for this: other processing, 6 dB at best for 100.8 and 103.6.
+  What turned out, error in L-R in dB, mono = 0, full stereo / L-R alone / with the hint and blocks of 512 / now:
+  91.5 at -42.3: -12.5 / -10.5 / -12.7 / -12.9; at -36.9: -7.8 / -6.6 / -9.4 / -9.8; at -30.0: -2.7 / -3.2 / -5.7 / -6.2;
+  100.8 at -39.7: -13.0 / - / -13.2 / -13.5; 101.8 at -29.3: 11.2 / - / -2.0 / -2.4; 102.2 at -26.4: 5.4 / - / -2.5 / -2.9;
+  90.4 at -27.1: 7.9 / - / -1.2 / -1.3; 104.7 at -30.7: 13.6 / - / -0.2 / -0.6; 105.0 at -30.7, interference in bursts: 7.2 / - / -4.6
+  / -10.6; two of 17 are 0.2 worse than with 512 (96.9, 104.9: L-R 9 and 14 dB below its noise). L-R alone was worse than full stereo
+  on processed programmes at good reception, which the unprocessed test music had not shown.
+  Blocks of 2048 gain another 0.3 dB on tones, but noise 20 ms ahead of every attack. Nothing in it: a better curve than
+  x / (1 + x), the last 30 ms of the bin itself, neighbouring bins (+0.1..0.4 dB, all with chirps); a gain that is told the programme's
+  power would be 1..1.5 dB better.
+- Where stereo ends: -33..-28 dB with the blend. L-R is better than mono down to -23 (made-up, reading -28.7: L and R 13.6 dB against 6.1
+  in mono; -25.3: 9.5 / 5.6) and adds 0.4 dB of noise in silence, less near the threshold, and no clicks that are not in L+R as well. So
+  -26..-23 now, where the pilot goes. Share of L-R kept, lows / highs, before and now, the same reception through both:
+  90.4 (-26.9): 0 / 0 -> 77 / 82 %, 102.2 (-25.9): 0 / 0 -> 76 / 61, 101.8 (-26.9): 0 / 0 -> 68 / 70, 96.9 (-29.1): 13 / 18 -> 62 / 75,
+  104.7 (-30.1): 27 / 25 -> 71 / 63, 105.0 (-30.8): 49 / 47 -> 91 / 85, 89.8 (-32.2): 50 / 64 -> 78 / 91; 100.8, 103.6, 89.4: 0..2 more.
+- The quadrature as the measure of the noise, on real stations: 2 to 3 % of the programme's amplitude leaks into it (1..2 degrees), its
+  power is that of the noise in L-R within 0.3 % (95.1 and 105.9, hardly any L-R).
+- Logic test (tools/logic_test.c, 2027-01-02). It found: the hint outlasting the stereo by half a second; chirps in mono
+  programmes; and that the fade between stereo and mono never was one: `warm` ends at 3 and the code waited for more, so `cap` (and the
+  blend's gain before, since 2026-12-12 at the latest) followed each reading at once, in steps every 85 ms. Now 0.3 s from all
+  to nothing. The quality (`gain`) is left at once, without the dead band and the slow steps that never ran: AF following and the
+  tracking filter were tuned and tested that way.
+- The log reports what holds stereo back as a whole (`cap`: no pilot, echoes, a reading above -26). The band scan leaves
   it out (`blend_enabled` 0): it only wants the readings.
 - Real stations (2026-12-13, rtl_sdr recordings of seven stations at the
   service's AGC gain and IF, readings -62..-32, replayed through channel +
@@ -641,6 +646,7 @@ station.
 ## Testing
 
 - `tools/stereo_test.sh` - separation / THD (no hardware).
+- `tools/logic_test.sh` - what the stereo decoder has to do on any signal (no hardware, 5 s).
 - `--file rec.bin` replays a recording as a virtual receiver; several
   `--file` make several receivers, so the station sharing / 503 logic can be
   exercised with curl: three listeners on two files, a fourth station gets

@@ -679,7 +679,7 @@ static void wide_update(struct rx *r);
 
 /*
  * The filter that follows the programme (track.h) near the FM threshold, by the noise reading: with real stations it gains 4..5 dB at
- * -23..-25 dB, nothing at -28. The sum only, so not where stereo is kept regardless of the noise (at these readings stereo has gone).
+ * -23..-25 dB, nothing at -28. The sum only, so not where stereo is kept regardless of the noise (what is left of L-R at these readings comes from the wide filter).
  */
 #define TRACK_FROM_DB		-28.0f
 #define TRACK_UNTIL_DB		-31.0f
@@ -1549,7 +1549,6 @@ void station_history_json(struct station *s, struct jbuf *j, uint32_t after)
 #define SUMMARY_S		30.0		/* periodic status line */
 #define SUMMARY_DEBUG_S	5.0			/* with -v */
 
-/* 2 = stereo, 1 = partly held back, 0 = mono; with hysteresis against the class reported last */
 /* why all of L-R is held back: see the end of quality_update() in stereo.c */
 static const char *mono_why(const struct rx *r)
 {
@@ -1557,7 +1556,7 @@ static const char *mono_why(const struct rx *r)
 	if (r->owner->cfg.mono) return "as asked";
 	if (r->chan.cancel_side) return "a neighbour is taken out";
 	if (st->force_mono) return "narrow IF filter";
-	return st->multipath >= 12 && st->n62_db < ST_POOR_DB ? "echoes" : "too much noise";
+	return st->multipath >= 12 && st->n62_db < ST_FULL_DB ? "echoes" : "too much noise";
 }
 
 /* "stereo 100 %", "stereo lows 95 % highs 80 %", "mono, too much noise" */
@@ -1571,6 +1570,7 @@ static const char *stereo_text(const struct rx *r, char *buf, size_t n)
 	return buf;
 }
 
+/* 2 = stereo, 1 = partly held back, 0 = mono; with hysteresis against the class reported last */
 static int blend_class(float gain, int prev)
 {
 	if (prev == 2) return gain < 0.85f ? 1 : 2;

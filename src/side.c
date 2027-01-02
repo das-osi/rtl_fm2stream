@@ -3,16 +3,16 @@
 #include "side.h"
 #include "fft.h"
 
-#define KEEP			0.985f		/* decision-directed: share of the last block's estimate (0.96 follows a little better, but leaves single tones in the silence) */
-#define SMOOTH			0.10f		/* noise level: about 50 ms */
-#define OVER			1.0f		/* the noise is taken this much stronger: 0.6 keeps a little more stereo and noise */
-#define FLOOR			0.056f		/* the lowest gain, -25 dB */
-#ifndef HINT
-#define HINT			0.5f		/* how much of the L-R that L+R lets expect is believed */
-#endif
-#define RATIO_SMOOTH	0.01f		/* L-R against L+R: about half a second, */
-#define RATIO_BINS		4			/* and this many bins to each side */
-#define SPLIT_BIN		21			/* 2 kHz, for the status */
+#define KEEP			0.993f		/* decision-directed: share of the last block's estimate (0.96 follows a little better, but leaves single tones in the silence) */
+#define SMOOTH			0.016f		/* the shape of the noise over the frequencies: 0.7 s, */
+#define LEVEL_BINS		16			/* its level: of this block alone, over this many bins (750 Hz) to each side. Interference comes in bursts, and with loud passages */
+#define FLOOR			0.03f		/* the lowest gain, -30 dB */
+#define RATIO_SMOOTH		0.04f		/* L-R against L+R: about a quarter of a second, */
+#define RATIO_BINS		32			/* and this many bins (1.5 kHz) to each side; */
+#define RATIO_NOW		0.2f		/* but at most twice what the last 50 ms say: L-R may have stopped */
+#define RATIO_NOISE		1.12f		/* the noise is taken this much too high: what hardly stands out of it gives no hint */
+#define TINY			1e-12f		/* against division by nothing; products of two of them are still floats, whatever -ffast-math makes of it */
+#define SPLIT_BIN		42			/* 2 kHz, for the status */
 #define CAP_STEP		(1.0f / 16384.0f)	/* all of it in or out in a third of a second */
 
 void side_init(struct side *s)
@@ -24,10 +24,11 @@ void side_init(struct side *s)
 
 static void block(struct side *s)
 {
-	float re[SIDE_N], im[SIDE_N], raw[SIDE_BINS + 4], x_re[SIDE_BINS], x_im[SIDE_BINS], sm = s->blocks < 10 ? 1.0f / (float) (s->blocks + 1) : SMOOTH;
-	float pw[SIDE_BINS], mid[SIDE_BINS], rs = s->blocks < 100 ? 1.0f / (float) (s->blocks + 1) : RATIO_SMOOTH;
+	float re[SIDE_N], im[SIDE_N], raw[SIDE_BINS + 4], x_re[SIDE_BINS], x_im[SIDE_BINS], sm = fmaxf(SMOOTH, 1.0f / (float) (s->blocks + 1));
+	float qs[SIDE_BINS], pw[SIDE_BINS], mid[SIDE_BINS], level[SIDE_BINS], now[SIDE_BINS], rs = fmaxf(RATIO_SMOOTH, 1.0f / (float) (s->blocks + 1));
 	float kept[2] = { 0, 0 }, all[2] = { 0, 0 };
-	int k;
+	double sum = 0;
+	int k, from = 0, to = 0;
 	memmove(s->out, s->out + SIDE_HOP, SIDE_HOP * sizeof(float));
 	memset(s->out + SIDE_HOP, 0, SIDE_HOP * sizeof(float));
 	if (s->blocks < 1000) s->blocks++;
@@ -48,32 +49,49 @@ static void block(struct side *s)
 	raw[1] = raw[3]; raw[0] = raw[4]; raw[SIDE_BINS + 2] = raw[SIDE_BINS]; raw[SIDE_BINS + 3] = raw[SIDE_BINS - 1];
 	for (k = 0; k < SIDE_BINS; k++)
 	{
-		float q = (raw[k] + raw[k + 4]) / 9 + (raw[k + 1] + raw[k + 3]) * 2 / 9 + raw[k + 2] / 3;
+		qs[k] = (raw[k] + raw[k + 4]) / 9 + (raw[k + 1] + raw[k + 3]) * 2 / 9 + raw[k + 2] / 3;
 		pw[k] = x_re[k] * x_re[k] + x_im[k] * x_im[k];
-		s->noise[k] += sm * (q - s->noise[k]);
-		s->side_avg[k] += rs * (pw[k] - s->noise[k] - s->side_avg[k]);
-		s->mid_avg[k] += rs * (mid[k] - s->mid_avg[k]);
 	}
 	for (k = 0; k < SIDE_BINS; k++)
 	{
-		float p = pw[k], si = 0, mi = 1e-20f, q, n, x, g;
+		for (; to < SIDE_BINS && to <= k + LEVEL_BINS; to++) sum += qs[to] / (s->noise[to] + TINY);
+		for (; from < k - LEVEL_BINS; from++) sum -= qs[from] / (s->noise[from] + TINY);
+		level[k] = s->blocks < 3 ? 1 : (float) (sum / (to - from));
+	}
+	for (k = 0; k < SIDE_BINS; k++)
+	{
+		float q;
+		if (level[k] > 1e6f) level[k] = 1e6f;
+		s->noise[k] += sm * (qs[k] / (level[k] + TINY) - s->noise[k]);
+		now[k] = level[k] * s->noise[k];
+		q = pw[k] - RATIO_NOISE * now[k];
+		s->side_avg[k] += rs * (q - s->side_avg[k]);
+		s->mid_avg[k] += rs * (mid[k] - s->mid_avg[k]);
+		s->side_now[k] += RATIO_NOW * (q - s->side_now[k]);
+		s->mid_now[k] += RATIO_NOW * (mid[k] - s->mid_now[k]);
+	}
+	for (k = 0; k < SIDE_BINS; k++)
+	{
+		float p = pw[k], si = 0, mi = TINY, sn = 0, mn = TINY, q, n, x, g;
 		int j, to = k + RATIO_BINS < SIDE_BINS ? k + RATIO_BINS : SIDE_BINS - 1;
-		for (j = k > RATIO_BINS ? k - RATIO_BINS : 0; j <= to; j++) { si += s->side_avg[j]; mi += s->mid_avg[j]; }
-		n = OVER * s->noise[k] + 1e-20f;
+		for (j = k > RATIO_BINS ? k - RATIO_BINS : 0; j <= to; j++) { si += s->side_avg[j]; mi += s->mid_avg[j]; sn += s->side_now[j]; mn += s->mid_now[j]; }
+		n = now[k] + TINY;
 		x = p / n - 1;
 		x = KEEP * s->power[k] / n + (1 - KEEP) * (x > 0 ? x : 0);
 		/* what plays in L+R now is in L-R as well, by as much as it was so far: no waiting for it to stand out of the noise */
-		q = HINT * si / mi * mid[k] / n;
+		q = si / mi;
+		if (q > 2 * sn / mn) q = 2 * sn / mn;
+		q *= mid[k] / n;
 		if (x < q) x = q;
 		g = x / (1 + x);
 		s->power[k] = g * g * p;
 		if (g < FLOOR) g = FLOOR;
-		x = p - s->noise[k];
-		q = 0.1f * s->noise[k];				/* (so that a programme in mono does not read as noise over noise) */
+		x = p - now[k];
+		q = 0.1f * now[k];				/* (so that a programme in mono does not read as noise over noise) */
 		all[k >= SPLIT_BIN] += x + q; kept[k >= SPLIT_BIN] += g * g * x + q;
 		x_re[k] *= g; x_im[k] *= g;
 	}
-	for (k = 0; k < 2; k++) { s->all[k] += 0.01f * (all[k] - s->all[k]); s->kept[k] += 0.01f * (kept[k] - s->kept[k]); }
+	for (k = 0; k < 2; k++) { s->all[k] += 0.02f * (all[k] - s->all[k]); s->kept[k] += 0.02f * (kept[k] - s->kept[k]); }
 	for (k = 0; k < SIDE_BINS; k++)
 	{
 		re[k] = x_re[k]; im[k] = x_im[k];

@@ -1,7 +1,7 @@
 /*
  * Stereo by frequency and moment: L-R carries about 20 dB more noise than L+R. Turning it down as a whole when the
- * reception gets worse takes programme and noise alike (the blend until 2027-01-02). Here every 94 Hz of it are looked
- * at 187 times a second: what stands out of the noise stays, what does not goes to mono. The sum is not touched.
+ * reception gets worse takes programme and noise alike (the blend until 2027-01-02). Here every 47 Hz of it are looked
+ * at 94 times a second: what stands out of the noise stays, what does not goes to mono. The sum is not touched.
  *
  * How much noise there is comes from the same place in the MPX: L-R is modulated on the sine of 38 kHz, so the cosine
  * has no programme, only noise, of the same strength and at the same moment, whatever makes it (the
@@ -14,8 +14,8 @@
 #ifndef SIDE_H
 #define SIDE_H
 
-#define SIDE_N		512				/* frames per block, 10.7 ms at 48 kHz: also the delay */
-#define SIDE_HOP	256
+#define SIDE_N		1024			/* frames per block, 21.3 ms at 48 kHz: also the delay */
+#define SIDE_HOP	(SIDE_N / 2)
 #define SIDE_BINS	(SIDE_N / 2 + 1)
 
 struct side
@@ -24,9 +24,10 @@ struct side
 	float sum[SIDE_N];							/* ring: L+R, for the delay */
 	float dif[SIDE_N], quad[SIDE_N];			/* L-R as received, and its quadrature */
 	float out[SIDE_N];							/* overlap-add */
-	float noise[SIDE_BINS];						/* noise power by bin, smoothed */
+	float noise[SIDE_BINS];						/* noise power by bin: its shape, learnt slowly (how strong it is comes from each block) */
 	float power[SIDE_BINS];						/* the programme's power in the last block, as estimated */
-	float side_avg[SIDE_BINS], mid_avg[SIDE_BINS];	/* power of L-R without its noise, and of L+R, half a second */
+	float side_avg[SIDE_BINS], mid_avg[SIDE_BINS];	/* power of L-R beyond its noise, and of L+R, half a second */
+	float side_now[SIDE_BINS], mid_now[SIDE_BINS];	/* the same over 50 ms */
 	int pos;									/* frames so far, mod SIDE_N */
 	int blocks;									/* blocks so far, up to 1000 */
 	float cap, cap_to;							/* gain for all of it: where there is no pilot, or too bad a reception */

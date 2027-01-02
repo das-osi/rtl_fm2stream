@@ -4,10 +4,9 @@
 #include "fir.h"
 
 #define PI2				6.283185307179586f
-#define BLEND_PILOT_MIN_DB	6.0f
+#define PILOT_ON_DB		4.0f		/* the pilot over the 62 kHz noise: 3 to 7 dB with a noise reading of -23 to -26, without a pilot never above -6 */
+#define PILOT_OFF_DB	2.0f
 #define FULL_DEVIATION	75000.0f
-#define FULL_DB			-33.0f		/* up to this noise reading all of L-R that stands out of the noise stays, */
-#define MONO_DB			-28.0f		/* and here all of it has gone to mono (clicks: a station near the FM threshold) */
 
 static inline void resonate(float x, const struct cplx2 *w, struct cplx2 *z, float b, struct cplx2 y[3])
 {
@@ -74,6 +73,7 @@ static void quality_update(struct stereo *s)
 	float p19 = 10.0f * log10f((float) (s->p19_acc / s->acc_n) + 1e-20f);
 	float n62 = 10.0f * log10f((float) (s->n62_acc / s->acc_n) + 1e-20f);
 	float n21 = 10.0f * log10f((float) (s->n21_acc / s->acc_n) + 1e-20f);
+	int start = s->warm < 3;					/* the first readings: take what they say at once */
 	float target, m, mp_target = s->multipath >= 30 ? 0 : (30.0f - s->multipath) / 18.0f;
 	s->p19_acc = s->n62_acc = s->n21_acc = 0;
 	s->acc_n = 0;
@@ -93,7 +93,7 @@ static void quality_update(struct stereo *s)
 	 * down to 21 kHz, while multipath products hit 21 kHz and leave 62 kHz
 	 * alone, so whichever probe is clean wins. Two neighbours together make
 	 * products that sweep the whole MPX, so the minimum over the last 3 s
-	 * then removes what bursts remain, and the gain itself moves slowly.
+	 * then removes what bursts remain.
 	 */
 	s->n62_raw_db = n62;
 	s->n21_raw_db = n21;
@@ -114,8 +114,8 @@ static void quality_update(struct stereo *s)
 	if (s->warm < 3) { s->p19_db = p19; s->n62_db = n62; s->warm++; }
 	else { s->p19_db += 0.5f * (p19 - s->p19_db); s->n62_db += 0.5f * (n62 - s->n62_db); }
 
-	if (s->pilot && s->p19_db - s->n62_db < BLEND_PILOT_MIN_DB - 2) s->pilot = 0;
-	if (!s->pilot && s->p19_db - s->n62_db > BLEND_PILOT_MIN_DB + 2) s->pilot = 1;
+	if (s->pilot && s->p19_db - s->n62_db < PILOT_OFF_DB) s->pilot = 0;
+	if (!s->pilot && s->p19_db - s->n62_db > PILOT_ON_DB) s->pilot = 1;
 
 	/* what a neighbour lets into L-R comes in bursts, which the probes and their 3 s floor leave out on purpose */
 	s->blend_db = s->neighbour_db < -90 ? s->n62_db : 10.0f * log10f(powf(10.0f, s->n62_db / 10.0f) + powf(10.0f, s->neighbour_db / 10.0f));
@@ -131,23 +131,18 @@ static void quality_update(struct stereo *s)
 		if (target < 0) target = 0;
 		if (mp_target < target) target = mp_target;
 	}
-	/* a dead band of +-1.2 dB so the quality does not creep with every wobble of the estimate */
-	if (s->warm > 3 && fabsf(target - s->target) < 1.2f / (ST_POOR_DB - ST_GOOD_DB) && target > 0.001f && target < 0.999f) target = s->target;
-	s->target = target;
-	if (s->warm <= 3) s->gain = target;
-	else if (target < s->gain) s->gain += 0.1f * (target - s->gain);	/* down in ~1 s: the 3 s floor lags anyway */
-	else s->gain += 0.03f * (target - s->gain);							/* up again in ~3 s */
+	s->gain = target;
 
 	/* L-R sees the noise itself, neighbours and echoes included (side.h), so only these hold it back as a whole */
 	if (!s->pilot || s->force_mono) target = 0;
 	else if (!s->blend_enabled) target = 1;
 	else
 	{
-		target = (MONO_DB - s->n62_db) / (MONO_DB - FULL_DB);
+		target = (ST_MONO_DB - s->n62_db) / (ST_MONO_DB - ST_FULL_DB);
 		if (mp_target < target) target = mp_target;
 		target = target < 0 ? 0 : target > 1 ? 1 : target;
 	}
-	if (s->warm <= 3) s->side.cap = target;
+	if (start) s->side.cap = target;			/* later it fades, in 0.3 s from all to nothing */
 	s->side.cap_to = target;
 }
 

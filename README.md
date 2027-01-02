@@ -287,42 +287,34 @@ stereo receiver sensitivity on 40 dB, BS.412's protection ratios aim at
 about 50 dB, a planning goal that a crowded band rarely gives.
 
 Car radios turn L-R down as a whole when the noise rises, from about -45 dB on, and so did
-this program until January 2027. Now it looks at L-R in steps of 94 Hz, 187 times a second (`side.c`):
+this program until January 2027. Now it looks at L-R in steps of 47 Hz, 94 times a second (`side.c`):
 what stands out of the noise stays in stereo, what does not goes to mono. The noise is measured, not
 guessed: L-R is modulated on the sine of 38 kHz, so the cosine carries no programme, only the same noise
-at the same moment, whatever makes it, the receiver, a neighbour or echoes. And L+R, which has 20 dB less
-noise, tells where to expect something: when an instrument starts in it, L-R gets through at once by as much as
-it had of L+R there in the last half second, instead of only after it has risen out of the noise. Nothing of L+R
-goes into L-R, and the sum is not touched. This works up to a noise reading of -33 dB and fades to mono
-until -28; where the IF filter or a neighbour taken out cuts the 38 kHz signal, the station is in mono.
-`stereo_low_percent` and `stereo_high_percent` are the share of the programme's L-R that is kept below and above
-2 kHz, `stereo_percent` their mean: they follow the programme as much as the reception (with a voice and bass in the
-middle there is little L-R below 2 kHz, close to the noise), and say nothing about how wide it is.
+at the same moment, whatever makes it, the receiver, a neighbour or echoes, bursts included. And L+R, which has
+20 dB less noise, tells where to expect something: when an instrument starts in it, L-R gets through at once by as
+much as it had of L+R there in the last quarter of a second, instead of only after it has risen out of the noise.
+Nothing of L+R goes into L-R, and the sum is not touched. This works up to a noise reading of -26 dB and fades to
+mono until -23, about where the pilot gets lost; where the IF filter or a neighbour taken out cuts the 38 kHz
+signal, the station is in mono. `stereo_low_percent` and `stereo_high_percent` are the share of the programme's L-R
+that is kept below and above 2 kHz, `stereo_percent` their mean: they follow the programme as much as the reception
+(with a voice and bass in the middle there is little L-R below 2 kHz, close to the noise), and say nothing about how
+wide it is.
 
-Recordings of real stations with noise added to the samples, L and R against the recording without it (weighted,
-dB, higher is better):
+How far L-R is from the programme without its noise, on recordings of real stations as received (weighted, dB, mono
+is 0, lower is better; docs/DEVELOPMENT.md says how that can be known):
 
-| station, noise reading | full stereo | L-R alone | with the hint of L+R |
-|------------------------|------------:|----------:|---------------------:|
-| 100.4, -42.4 dB        | 12.8        | 16.1      | 18.0                 |
-| 101.0, -39.0 dB        | 12.1        | 10.5      | 13.3                 |
-| 101.0, -33.2 dB        | 6.0         | 7.1       | 9.3                  |
-| 89.4, -35.2 dB         | 11.7        | 16.7      | 17.2                 |
-| 103.6, -34.1 dB        | 12.5        | 9.8       | 12.6                 |
-| 91.5, -30.7 dB         | 4.1         | 11.1      | 11.8                 |
+| station, noise reading | full stereo | now   |
+|------------------------|------------:|------:|
+| 100.8, -39.7 dB        | -13.0       | -13.5 |
+| 91.5, gain turned down, -36.9 dB | -7.8 | -9.8 |
+| 91.5, gain turned down, -30.0 dB | -2.7 | -6.2 |
+| 105.0, -30.7 dB, interference in bursts | +7.2 | -10.6 |
+| 101.8, -29.3 dB        | +11.2       | -2.4  |
+| 102.2, -26.4 dB        | +5.4        | -2.9  |
 
-The same against the stream of an FM tuner with very good reception elsewhere, one minute of 91.5 taken from both at
-once (the last two lines with noise added):
-
-| noise reading | full stereo | L-R alone | with the hint of L+R | faint L-R kept: alone / with the hint |
-|---------------|------------:|----------:|---------------------:|--------------------------------------:|
-| -47.7 dB      | 10.5        | 13.5      | 13.9                 | 60 / 78 %                             |
-| -42.6 dB      | 7.1         | 12.6      | 13.3                 | 44 / 67 %                             |
-| -37.7 dB      | 2.6         | 11.0      | 11.7                 | 33 / 55 %                             |
-
-In silence it leaves 1 dB more noise than mono at any reading; turning L-R down as a whole left 12 at
--42 and 7 at -39. It costs about 9 % of a Pi 3 core and 10.7 ms of delay. `--no-blend` or `?blend=0` keeps
-all of L-R, noise included.
+In silence it leaves 0.4 dB more noise than mono at any reading. It costs about 11 % of a Pi 3 core and 21 ms of
+delay. `--no-blend` or `?blend=0` keeps all of L-R, noise included. `tools/logic_test.sh` checks what has to hold on
+any signal: nothing changes without noise, no clicks when it fades to mono and back, quiet again when the stereo stops.
 
 `multipath_percent` is the part of the IF envelope's ripple that moves in step
 with the station's own modulation: an echo makes the envelope a function of
@@ -815,7 +807,7 @@ with THD+N -11 dB; at 150 kHz spacing -37 dB (60 kHz) against -9 dB
 Anything within 125 kHz that is 20 dB stronger remains rough: its modulation
 peaks sweep through the channel, and no IF filter can remove that.
 
-Latency: 10.7 ms USB transfers, 10.7 ms DSP chunks, 10.7 ms sorting L-R, 43 ms FLAC blocks,
+Latency: 10.7 ms USB transfers, 10.7 ms DSP chunks, 21.3 ms sorting L-R, 43 ms FLAC blocks,
 about 80 ms in total before the player's own buffer. The DSP takes about 3 %
 of an x86 core per station.
 
