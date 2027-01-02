@@ -194,9 +194,19 @@ contrib/            systemd unit
   -35.9: 9.4 / 14.1 / 15.0; -32.9: 7.6 / 12.4 / 13.0. Real programmes with noise added to the IQ samples, against the
   recording as received: 89.4 at -41.8: 8.7 / 19.6 / 21.1, at -38.5: 4.8 / 15.6 / 17.3; 91.5 (little
   L-R) at -41.4: 13.6 / 15.5 / 17.4, at -38.4: 10.6 / 13.7 / 15.3. Strong stations: 39 and 50 dB from full stereo at -69.
-  The log reports what holds stereo back as a whole (`cap`: no pilot, echoes, a reading above -33). The band scan leaves
+- The hint of L+R (2027-01-02, HINT in side.c). How much was left to gain: with the programme's own power known in
+  every bin and block the same rule reaches 22.8 / 20.9 / 19.1 / 17.2 / 15.4 at the five readings above, 3 dB more than it
+  did. The expected L-R (power of L+R now, times the mean L-R over L+R in 9 bins and half a second), half of it, as the
+  least programme-to-noise ratio: 21.5 / 19.6 / 17.7 / 15.8 / 13.9. Hardly depends on the constants: 0.3..0.7 of it,
+  0.1..1 s, 3..21 bins all within 0.3 dB; slow and narrow ones leave chirps in silence (evenness, another measure than above: 7..14, 2.9 before,
+  3.0 now). Mono programme, a voice: 0.1..0.2 dB more noise in L and R; a voice over or in turn with stereo music:
+  0..0.4 dB better. Also tried: the gain once more from its own result (+0.4 dB, nothing on top of the hint), the part of
+  L-R that follows L+R taken from there (+0.2, panned drums +2.5, nothing for the rest). Real programmes with noise added:
+  table in the README. Against the web streams nothing to see: 103.6 at -43, where the streams line up, 6.3 before and
+  6.1 dB now; the station's other processing there is the larger error by far, and that measure rewards less L-R.
+- The log reports what holds stereo back as a whole (`cap`: no pilot, echoes, a reading above -33). The band scan leaves
   it out (`blend_enabled` 0): it only wants the readings.
-  Real stations (2026-12-13, rtl_sdr recordings of seven stations at the
+- Real stations (2026-12-13, rtl_sdr recordings of seven stations at the
   service's AGC gain and IF, readings -62..-32, replayed through channel +
   demod + stereo): CNR in 200 kHz from the IQ spectrum (noise = 10th
   percentile of the bins) = -N - 19 (+-0.7) on six of them (synthetic:

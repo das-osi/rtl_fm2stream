@@ -290,22 +290,26 @@ Car radios turn L-R down as a whole when the noise rises, from about -45 dB on, 
 this program until January 2027. Now it looks at L-R in steps of 94 Hz, 187 times a second (`side.c`):
 what stands out of the noise stays in stereo, what does not goes to mono. The noise is measured, not
 guessed: L-R is modulated on the sine of 38 kHz, so the cosine carries no programme, only the same noise
-at the same moment, whatever makes it, the receiver, a neighbour or echoes. The sum is not
-touched. This works up to a noise reading of -33 dB and fades to mono until -28; where the IF filter or a
-neighbour taken out cuts the 38 kHz signal, the station is in mono. `stereo_low_percent`
-and `stereo_high_percent` are the share of the programme's L-R that is kept below and above 2 kHz,
-`stereo_percent` their mean. Four recordings of a minute, as received, against the stations' web streams:
+at the same moment, whatever makes it, the receiver, a neighbour or echoes. And L+R, which has 20 dB less
+noise, tells where to expect something: when an instrument starts in it, L-R gets through at once by as much as
+it had of L+R there in the last half second, instead of only after it has risen out of the noise. Nothing of L+R
+goes into L-R, and the sum is not touched. This works up to a noise reading of -33 dB and fades to mono
+until -28; where the IF filter or a neighbour taken out cuts the 38 kHz signal, the station is in mono.
+`stereo_low_percent` and `stereo_high_percent` are the share of the programme's L-R that is kept below and above
+2 kHz, `stereo_percent` their mean. Recordings of real stations with noise added to the samples, L and R against the
+recording without it (weighted, dB, higher is better):
 
-| station, noise reading | L-R kept: as a whole | now  | L and R against the web stream: as a whole | now    |
-|------------------------|------:|------:|-------:|-------:|
-| 100.8, -39.5 dB        | 40 %  | 84 %  | 2.7 dB | 3.9 dB |
-| 100.8, -40.2 dB        | 50 %  | 92 %  | 0.0 dB | 0.7 dB |
-| 103.6, -43.2 dB        | 74 %  | 94 %  | 7.7 dB | 8.4 dB |
-| 103.6, -44.3 dB        | 83 %  | 90 %  | 6.7 dB | 7.0 dB |
+| station, noise reading | full stereo | L-R alone | with the hint of L+R |
+|------------------------|------------:|----------:|---------------------:|
+| 100.4, -42.4 dB        | 12.8        | 16.1      | 18.0                 |
+| 101.0, -39.0 dB        | 12.1        | 10.5      | 13.3                 |
+| 101.0, -33.2 dB        | 6.0         | 7.1       | 9.3                  |
+| 89.4, -35.2 dB         | 11.7        | 16.7      | 17.2                 |
+| 103.6, -34.1 dB        | 12.5        | 9.8       | 12.6                 |
+| 91.5, -30.7 dB         | 4.1         | 11.1      | 11.8                 |
 
-(FM and web sound are processed differently, hence the low numbers; full stereo with all its noise
-was no closer.) In silence it leaves 1 dB more noise than mono at any reading, turning L-R down as a whole left 12 at
--42 and 7 at -39. It costs about 7 % of a Pi 3 core and 10.7 ms of delay. `--no-blend` or `?blend=0` keeps
+In silence it leaves 1 dB more noise than mono at any reading; turning L-R down as a whole left 12 at
+-42 and 7 at -39. It costs about 9 % of a Pi 3 core and 10.7 ms of delay. `--no-blend` or `?blend=0` keeps
 all of L-R, noise included.
 
 `multipath_percent` is the part of the IF envelope's ripple that moves in step

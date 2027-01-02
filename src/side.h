@@ -8,7 +8,8 @@
  * receiver, a neighbour's splatter, echoes).
  *
  * The gain is the decision-directed Wiener rule (Ephraim and Malah), whose slowly moving estimate of the programme
- * keeps single bins from popping up ("musical noise").
+ * keeps single bins from popping up ("musical noise"). That makes it late where something starts. L+R is not: it has
+ * 20 dB less noise, so its power now, times the ratio of both over the last half second, is what to expect in L-R.
  */
 #ifndef SIDE_H
 #define SIDE_H
@@ -25,6 +26,7 @@ struct side
 	float out[SIDE_N];							/* overlap-add */
 	float noise[SIDE_BINS];						/* noise power by bin, smoothed */
 	float power[SIDE_BINS];						/* the programme's power in the last block, as estimated */
+	float side_avg[SIDE_BINS], mid_avg[SIDE_BINS];	/* power of L-R without its noise, and of L+R, half a second */
 	int pos;									/* frames so far, mod SIDE_N */
 	int blocks;									/* blocks so far, up to 1000 */
 	float cap, cap_to;							/* gain for all of it: where there is no pilot, or too bad a reception */
