@@ -349,7 +349,7 @@ function nowShow() {
   const chips = [];
   if (live) {
     const q = quality(reading(live));
-    chips.push('<span class="chip ' + q + '">' + (live.mono ? 'mono' : live.stereo_percent >= 99.5 ? 'stereo' : live.stereo_percent < 0.5 ? 'mono' : 'stereo ' + Math.round(live.stereo_percent) + '%') + '</span>');
+    chips.push('<span class="chip ' + q + '"' + (partly(live) ? ' title="' + KEPT + '"' : '') + '>' + (live.mono ? 'mono' : live.stereo_percent >= 99.5 ? 'stereo' : live.stereo_percent < 0.5 ? 'mono' : 'stereo, ' + Math.round(live.stereo_percent) + '% kept') + '</span>');
     chips.push('<span class="chip ' + q + '" title="noise reading: lower is better">noise ' + f1(reading(live)) + ' dB</span>');
     chips.push('<span class="chip">IF ' + live.if_bandwidth_khz + ' kHz</span>');
   } else if (sc) {
@@ -471,7 +471,9 @@ function recRows(d) {
 }
 
 /* ---- the receivers ---- */
-/* how much of the stereo signal stands out of its noise and is kept, below and above 2 kHz */
+/* how much of the stereo sound stands out of its noise and is kept, below and above 2 kHz: says nothing about how wide it is */
+const KEPT = 'How much of the stereo sound in the programme stands out of the noise and is kept, below and above 2 kHz. Not how wide the stereo is: with hardly any stereo in the lows, little of it is kept.';
+const partly = s => !s.mono && s.stereo_percent >= 0.5 && s.stereo_percent < 99.5;
 function stereoCell(s) {
   if (s.mono) return '<div class="v">mono</div>';
   if (s.stereo_percent >= 99.5) return '<div class="v">100%</div>' + bar(100);
@@ -564,7 +566,7 @@ function metrics(s) {
   const nb = (s.neighbours || []).length ? '<div class="s" title="stations next to this one, level against it">' + s.neighbours.slice(0, 3).map(n => f1(n.mhz) + ' ' + (n.db > 0 ? '+' : '') + Math.round(n.db) + ' dB').join(' · ') + '</div>' : '';
   return '<div class="m" title="the noise reading: lower is better; stereo ends between -33 and -28 dB"><div class="k">Noise</div><div class="v">' + f1(n) + ' dB</div>'
       + '<div class="qbar"><i style="width:' + qw + '%;background:' + qc + '"></i></div>' + (n > s.noise_db + 1 ? '<div class="s" title="a neighbour 100 kHz away gets into the sound: it counts as noise by its level">without the neighbour ' + f1(s.noise_db) + '</div>' : '') + '<div class="s">level ' + Math.round(s.if_level_db) + ' dBFS</div></div>'
-    + '<div class="m"><div class="k">Stereo</div>' + stereoCell(s)
+    + '<div class="m"' + (partly(s) ? ' title="' + KEPT + '"><div class="k">Stereo kept' : '><div class="k">Stereo') + '</div>' + stereoCell(s)
       + (s.multipath_percent >= 8 ? '<div class="s">multipath ' + Math.round(s.multipath_percent) + '%</div>' : '') + '</div>'
     + '<div class="m"><div class="k">IF filter</div><div class="v">' + s.if_bandwidth_khz + ' kHz</div>'
       + '<div class="s">' + (s.if_auto ? 'auto' : 'fixed') + (s.if_below_khz !== s.if_above_khz ? ' · <span title="the passband is moved away from the neighbour: narrow on its side, wide on the other (mono)">' + s.if_below_khz + ' below, ' + s.if_above_khz + ' above</span>' : '') + '</div>'

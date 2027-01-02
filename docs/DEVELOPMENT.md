@@ -204,6 +204,14 @@ contrib/            systemd unit
   L-R that follows L+R taken from there (+0.2, panned drums +2.5, nothing for the rest). Real programmes with noise added:
   table in the README. Against the web streams nothing to see: 103.6 at -43, where the streams line up, 6.3 before and
   6.1 dB now; the station's other processing there is the larger error by far, and that measure rewards less L-R.
+  Better: the same programme from somebody's FM tuner with very good reception (same processing; L+R matches to 12..20 dB,
+  as does the station's own web stream; those of 100.8 and 103.6 reach 6 at best), 91.5 at -47.7 and with noise added: README. The reference brought to the tone and level received
+  per third of an octave and half second, then apart from each other what is kept (L-R in step with the reference, in all
+  bins / above 2 kHz / where it is -5..+10 dB from the noise) and what is left of the noise (bins where the reference is
+  15 dB below it), before / now:
+  -47.7: 92 / 70 / 60 % and -20.4 dB -> 96 / 83 / 78 % and -15.9; -42.6: 88 / 48 / 44 and -23.0 -> 93 / 68 / 67 and -19.3;
+  -37.7: 81 / 27 / 33 and -24.0 -> 87 / 48 / 55 and -21.5. So 2.5..4.5 dB more noise where there is no L-R is the price.
+  The station's web stream gives the same shares within 1 %.
 - The log reports what holds stereo back as a whole (`cap`: no pilot, echoes, a reading above -33). The band scan leaves
   it out (`blend_enabled` 0): it only wants the readings.
 - Real stations (2026-12-13, rtl_sdr recordings of seven stations at the

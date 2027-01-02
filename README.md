@@ -296,8 +296,11 @@ it had of L+R there in the last half second, instead of only after it has risen 
 goes into L-R, and the sum is not touched. This works up to a noise reading of -33 dB and fades to mono
 until -28; where the IF filter or a neighbour taken out cuts the 38 kHz signal, the station is in mono.
 `stereo_low_percent` and `stereo_high_percent` are the share of the programme's L-R that is kept below and above
-2 kHz, `stereo_percent` their mean. Recordings of real stations with noise added to the samples, L and R against the
-recording without it (weighted, dB, higher is better):
+2 kHz, `stereo_percent` their mean: they follow the programme as much as the reception (with a voice and bass in the
+middle there is little L-R below 2 kHz, close to the noise), and say nothing about how wide it is.
+
+Recordings of real stations with noise added to the samples, L and R against the recording without it (weighted,
+dB, higher is better):
 
 | station, noise reading | full stereo | L-R alone | with the hint of L+R |
 |------------------------|------------:|----------:|---------------------:|
@@ -307,6 +310,15 @@ recording without it (weighted, dB, higher is better):
 | 89.4, -35.2 dB         | 11.7        | 16.7      | 17.2                 |
 | 103.6, -34.1 dB        | 12.5        | 9.8       | 12.6                 |
 | 91.5, -30.7 dB         | 4.1         | 11.1      | 11.8                 |
+
+The same against the stream of an FM tuner with very good reception elsewhere, one minute of 91.5 taken from both at
+once (the last two lines with noise added):
+
+| noise reading | full stereo | L-R alone | with the hint of L+R | faint L-R kept: alone / with the hint |
+|---------------|------------:|----------:|---------------------:|--------------------------------------:|
+| -47.7 dB      | 10.5        | 13.5      | 13.9                 | 60 / 78 %                             |
+| -42.6 dB      | 7.1         | 12.6      | 13.3                 | 44 / 67 %                             |
+| -37.7 dB      | 2.6         | 11.0      | 11.7                 | 33 / 55 %                             |
 
 In silence it leaves 1 dB more noise than mono at any reading; turning L-R down as a whole left 12 at
 -42 and 7 at -39. It costs about 9 % of a Pi 3 core and 10.7 ms of delay. `--no-blend` or `?blend=0` keeps
